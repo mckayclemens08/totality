@@ -42,19 +42,3 @@ struct UnsavedNote {
     var version: Date
     var photos: [NotePhoto]
 }
-
-/// Lets a sheet close before one of its buttons acts, since what it opens belongs to the page underneath.
-struct AfterSheetButtonStyle: PrimitiveButtonStyle {
-    let run: (@escaping () -> Void) -> Void
-
-    func makeBody(configuration: Configuration) -> some View {
-        Button(role: configuration.role) {
-            run { configuration.trigger() }
-        } label: {
-            configuration.label
-                .frame(maxWidth: .infinity, minHeight: Metric.headerButton, alignment: .leading)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}

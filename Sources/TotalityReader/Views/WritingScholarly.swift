@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import TotalityCore
 import TotalityUI
 
@@ -6,6 +7,9 @@ import TotalityUI
 struct CitationPicker: View {
     let references: [References.Summary]
     var style: Binding<WritingStyle>? = nil
+    /// Takes in a .bib or CSL JSON file, which is where sources come from.
+    var onNewSource: (([URL]) -> Void)? = nil
+    @State private var choosingSource = false
     let onPick: (References.Summary) -> Void
 
     @State private var query = ""
@@ -40,6 +44,7 @@ struct CitationPicker: View {
                         systemImage: "books.vertical",
                         title: "No .bib or CSL JSON files in the Reader yet"
                     )
+                    newSource.padding(Space.s4)
                 } else {
                     SearchBox("Author, year or title", text: $query)
                         .padding([.horizontal, .top], Space.s4)
@@ -75,10 +80,24 @@ struct CitationPicker: View {
                         .listStyle(.plain)
                         .scrollContentBackground(.hidden)
                     }
+                    newSource.padding(Space.s4)
                 }
             }
             .background(Backdrop())
             .sheetHeader("Citation", onClose: { dismiss() })
+            .fileImporter(
+                isPresented: $choosingSource,
+                allowedContentTypes: [.json, UTType(filenameExtension: "bib") ?? .plainText],
+                allowsMultipleSelection: true
+            ) { result in
+                if case .success(let urls) = result { onNewSource?(urls) }
+            }
+        }
+    }
+
+    @ViewBuilder private var newSource: some View {
+        if onNewSource != nil {
+            HeaderPill("New source", systemImage: "plus", expands: true) { choosingSource = true }
         }
     }
 }

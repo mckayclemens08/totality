@@ -131,7 +131,8 @@ struct WritingOutline: View {
             onFold(heading)
         }
         let name = isFolded ? "Show section" : "Fold section"
-        return Button {
+        return HStack(spacing: Space.s2) {
+        Button {
             onJump(heading)
         } label: {
             VStack(alignment: .leading, spacing: Space.s1) {
@@ -151,6 +152,16 @@ struct WritingOutline: View {
         .buttonStyle(.plain)
         .contextMenu { Button(name, systemImage: isFolded ? "chevron.down" : "chevron.right", action: fold) }
         .accessibilityAction(named: name, fold)
+            Button(action: fold) {
+                Image(systemName: isFolded ? "chevron.right" : "chevron.down")
+                    .font(Typeface.caption)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                    .frame(width: Metric.headerButton, height: Metric.headerButton)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(name)
+        }
     }
 }
 
@@ -220,8 +231,6 @@ struct WritingSettingsSheet: View {
     let docTarget: Int?
     let onDocTarget: (Int?) -> Void
     let onCitations: () -> Void
-    let onCrossRef: () -> Void
-    let more: AnyView
 
     @State private var docTargetText = ""
     @State private var dailyText = ""
@@ -255,10 +264,7 @@ struct WritingSettingsSheet: View {
                     }
                     card {
                         Button(action: onCitations) { nextRow("Citations", value: style.name) }.buttonStyle(.plain)
-                        RowLine()
-                        Button(action: onCrossRef) { nextRow("Cross-reference") }.buttonStyle(.plain)
                     }
-                    card { more }
                     card {
                         NavigationLink {
                             credits

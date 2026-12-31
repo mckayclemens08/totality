@@ -876,7 +876,7 @@ private struct FolderDropTarget: ViewModifier {
 }
 
 /// Picks where something goes. A folder can't be chosen as its own destination.
-private struct ReaderMoveSheet: View {
+struct ReaderMoveSheet: View {
     let entries: [ReaderItem]
     let library: ReaderLibrary
     let onChoose: (UUID?) -> Void
@@ -976,6 +976,8 @@ extension ReaderFolderView {
         case "read-search": path = [.find(nil)]
         case "read-trash": path = [.trash]
         case "folder": path = [.folder(ReaderModel.debugFolderID)]
+        case let route where ReaderModel.writingRoutes.contains(route):
+            if let doc = model.items.first(where: { $0.id == ReaderModel.writingSampleID }) { path = [.item(doc)] }
         case "conflict": model.requestedConflict = ReaderModel.debugCopyID
         case let route where DebugPDF.routes.contains(route):
             if let sample = model.debugPDF { path = [.item(sample.item)] }

@@ -47,6 +47,10 @@ struct ReaderItemView: View {
     @State private var chatShare: ShareRequest?
     @State private var preparingShare = false
     @State private var sharingWithPeople = false
+    @State private var showingShare = false
+    /// What a row in Share does once that sheet is gone.
+    @State private var afterShare: (() -> Void)?
+    @State private var moving = false
     @State private var remindDraft: RemindMeDraft?
     @State private var markedCopy: MarkedCopy?
     @State private var readingFocusID = UUID()
@@ -62,7 +66,8 @@ struct ReaderItemView: View {
         let along = Self.appliesReadAlong(isOn: readAlong, listen: model.listen, for: item.id)
         Group {
             if item.kind == .note {
-                NoteEditor(item: item, model: model, readAlong: along, onListen: openListen, readingHeader: { header() }) { readerActions }
+                NoteEditor(item: item, model: model, readAlong: along, onListen: openListen, readingHeader: { header() }, readerActions: { readerActions }, titleActions: { titleActions },
+                           onShare: canShare ? { showingShare = true } : nil)
             } else if item.mime == "application/pdf" {
                 PDFReader(item: item, model: model, readAlong: along, onListen: openListen, ask: ask) { header($0, hidesMore: $1) }
             } else if isBook, !plainText {
@@ -84,6 +89,25 @@ struct ReaderItemView: View {
         .sheet(isPresented: $exportBook) { BookExport(item: item, model: model) }
         .sheet(isPresented: $showingTypography) { ReadingTypographySheet(isBook: isBook) }
         .chatShareSheet(item: $chatShare)
+        .sheet(isPresented: $showingShare, onDismiss: {
+            let action = afterShare
+            afterShare = nil
+            action?()
+        }) {
+            DocShareSheet(
+                published: item.article?.publicationID != nil,
+                onPerson: model.shared?.isAvailable == true ? { closeShare { sharingWithPeople = true } } : nil,
+                onChat: chatSharePresenter != nil && model.attachment(for: item.id) != nil
+                    ? { closeShare { preparingShare = true } } : nil,
+                onGroup: groupFilePresenter != nil && model.attachment(for: item.id) != nil
+                    ? { closeShare { groupFile = model.attachment(for: item.id) } } : nil
+            )
+        }
+        .sheet(isPresented: $moving) {
+            ReaderMoveSheet(entries: [item], library: model.library) { destination in
+                Task { await model.move(item, to: destination) }
+            }
+        }
         .sheet(item: $groupFile) { file in groupFilePresenter?(file) }
         .sheet(isPresented: $sharingWithPeople) {
             if let shared = model.shared {
@@ -142,6 +166,48 @@ struct ReaderItemView: View {
             }
             banner
         })
+    }
+
+    /// The journal and other people's files are never shared or moved from here.
+    private var canShare: Bool {
+        DocShareSheet.offered(item, isBorrowed: isBorrowed, isMine: model.items.contains { $0.id == item.id })
+    }
+
+    private func closeShare(then action: @escaping () -> Void) {
+        afterShare = action
+        showingShare = false
+    }
+
+    /// A doc's own actions, under its title.
+    @ViewBuilder private var titleActions: some View {
+        if item.journal == nil, !isBorrowed {
+            Button("Remind me", systemImage: "bell") {
+                remindDraft = RemindMeDraft(
+                    target: NotificationTarget(module: .reader, kind: "item", item: item.id.uuidString),
+                    title: item.title.isEmpty ? "Untitled" : item.title, source: "Reader"
+                )
+            }
+        }
+        if model.taskMaker != nil, !isBorrowed {
+            Button("Add to Tasks", systemImage: "checkmark.circle") { model.addToTasks(item, quote: nil) }
+        }
+        if let askTotality {
+            Button("Ask Totality", systemImage: "sparkles") {
+                askTotality(AIAskContext(id: item.id.uuidString, module: .reader, allowsOneTimeRead: true))
+            }
+        }
+        if !isBorrowed {
+            Button("Add to Up next", systemImage: "text.badge.plus") {
+                Task { await model.addToQueue(item.id) }
+            }
+        }
+        if canShare, extraActions == nil {
+            Button("Move", systemImage: "folder") { moving = true }
+        }
+        if let extraActions {
+            Divider()
+            extraActions
+        }
     }
 
     @ViewBuilder private var readerActions: some View {

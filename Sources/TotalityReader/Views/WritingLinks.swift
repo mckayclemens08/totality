@@ -208,6 +208,8 @@ struct BacklinksSheet: View {
 struct TagBrowserSheet: View {
     let model: ReaderModel
     var currentItem: ReaderItem? = nil
+    /// The tag the list opens on; the first one otherwise.
+    var startTag: String? = nil
 
     private enum Phase {
         case loading
@@ -333,7 +335,7 @@ struct TagBrowserSheet: View {
             do {
                 let loaded = try await model.allTags()
                 phase = .loaded(loaded)
-                if selectedTagKey == nil { selectedTagKey = loaded.first?.key }
+                if selectedTagKey == nil { selectedTagKey = startTag ?? loaded.first?.key }
             } catch is CancellationError {
                 // Sheet closed before loading completed.
             } catch {

@@ -7,7 +7,7 @@ import UIKit
 
 /// A doc open for writing: its title, the writing page, and the format bar. Opens and saves through the
 /// same path the Reader always has, and converts an older doc to Markdown the first time it opens.
-struct NoteEditor<ReaderActions: View>: View {
+struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
     let item: ReaderItem
     let model: ReaderModel
     let readAlong: Bool
@@ -15,6 +15,10 @@ struct NoteEditor<ReaderActions: View>: View {
     /// The header every reading page has, for Read along.
     let readingHeader: () -> AnyView
     @ViewBuilder let readerActions: () -> ReaderActions
+    /// The doc's own actions under its title, after Rename and Tags.
+    @ViewBuilder let titleActions: () -> TitleActions
+    /// Everything about other people. Nil where the doc isn't the person's to share.
+    var onShare: (() -> Void)? = nil
 
     private struct Draft: Equatable {
         var title: String
@@ -56,6 +60,11 @@ struct NoteEditor<ReaderActions: View>: View {
     @State private var showsCrossRef = false
     @State private var showsDocLink = false
     @State private var showsBacklinks = false
+    /// Nil until counted, and the card stays off the page until there's something in it.
+    @State private var linkedFrom: String?
+    /// The tag that was tapped on the page, which its list opens on.
+    @State private var startTag: String?
+    @FocusState private var renaming: Bool
     @State private var showsTags = false
     @State private var showsCommands = false
     @State private var showsPhotoChooser = false
@@ -175,11 +184,11 @@ struct NoteEditor<ReaderActions: View>: View {
                 readingHeader()
             } else {
                 PageBar(onBack: { dismiss() }) {
-                    Text(saveStatus)
-                        .font(Typeface.tileDetail)
-                        .foregroundStyle(Theme.current.textSecondary.color)
-                        .lineLimit(1)
+                    titleMenu
                 } trailing: {
+                    if let onShare {
+                        HeaderButton("Share", systemImage: "person.2", action: onShare)
+                    }
                     HeaderMenu("More doc actions", systemImage: "ellipsis") {
                         if saved != nil {
                             Button("Outline", systemImage: "list.bullet") { showsOutline.toggle() }
@@ -193,7 +202,7 @@ struct NoteEditor<ReaderActions: View>: View {
                             Toggle("Focus", systemImage: "eye", isOn: settings.focus)
                             Button("Writing settings", systemImage: "gearshape") { showsSettings = true }
                             Button("Export", systemImage: "square.and.arrow.down") { showsExport = true }
-                            if model.publishArticle != nil {
+                            if model.publishArticle != nil, item.journal == nil {
                                 Button("Publish", systemImage: "globe") { openArticle() }
                             }
                         } else {
@@ -219,6 +228,27 @@ struct NoteEditor<ReaderActions: View>: View {
             .halfSheet()
             .inspectorColumnWidth(min: 220, ideal: 280, max: 360)
         }
+    }
+
+    /// The doc's name, which opens the doc's own menu, as Apple's apps do.
+    private var titleMenu: some View {
+        Menu {
+            Button("Rename", systemImage: "pencil") { renaming = true }
+            Button("Tags", systemImage: "number") { startTag = nil; showsTags = true }
+            titleActions()
+        } label: {
+            HStack(spacing: Space.s1) {
+                PageBarTitle(title.isEmpty ? item.displayTitle : title, detail: saveStatus == "Saved" ? nil : saveStatus)
+                Image(systemName: "chevron.down")
+                    .font(Typeface.micro)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: Metric.headerButton)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(saved == nil)
     }
 
     private func sheets(_ view: some View) -> some View {
@@ -247,22 +277,14 @@ struct NoteEditor<ReaderActions: View>: View {
                 onDocTarget: { target in
                     Task { if await model.setWordTarget(target, of: item.id) { docTarget = target } }
                 },
-                onCitations: { closeSettings { showsCite = true } },
-                onCrossRef: { closeSettings { showsCrossRef = true } },
-                more: AnyView(VStack(alignment: .leading, spacing: 0) {
-                    Button("Insert block", systemImage: "plus.rectangle.on.rectangle") { showsCommands = true }
-                    Button("Linked from", systemImage: "link") { showsBacklinks = true }
-                    Button("Tags", systemImage: "number") { showsTags = true }
-                    readerActions()
-                }
-                .buttonStyle(AfterSheetButtonStyle(run: closeSettings)))
+                onCitations: { closeSettings { showsCite = true } }
             )
         }
         .sheet(isPresented: $showsCite) {
             CitationPicker(
                 references: references,
                 style: Binding(get: { editor.style }, set: { editor.run("style", $0.rawValue) })
-            ) { reference in editor.run("cite", reference.id) }
+            , onNewSource: { urls in Task { await model.importFiles(urls) } }) { reference in editor.run("cite", reference.id) }
         }
         .sheet(isPresented: $showsCrossRef) {
             CrossReferencePicker(
@@ -301,7 +323,7 @@ struct NoteEditor<ReaderActions: View>: View {
             Text(photoNotice ?? "")
         }
         .sheet(isPresented: $showsTags) {
-            TagBrowserSheet(model: model, currentItem: item)
+            TagBrowserSheet(model: model, currentItem: item, startTag: startTag)
         }
         .sheet(isPresented: $showsExport) {
             ExportSheet(
@@ -387,7 +409,24 @@ struct NoteEditor<ReaderActions: View>: View {
             else { return }
             Task { await reload() }
         }
+        .task(id: item.id) {
+            let links = (try? await model.indexedBacklinks(to: item.id))?.count ?? 0
+            linkedFrom = LinkedFromCard.label(links: links, sameTitled: model.duplicateTitleSiblings(of: item).count)
+        }
         .onChange(of: saved != nil) {
+            #if DEBUG
+            if saved != nil, ReaderModel.writingRoutes.contains(model.debugPDFRoute ?? "") {
+                switch model.debugPDFRoute {
+                case "outline": showsOutline = true
+                case "writing": showsSettings = true
+                case "cite": showsCite = true
+                case "versions": showsVersions = true
+                case "export": showsExport = true
+                default: break
+                }
+                model.debugPDFRoute = nil
+            }
+            #endif
             if saved != nil && model.requestedArticleEditor == item.id {
                 model.requestedArticleEditor = nil
                 showsArticle = true
@@ -428,6 +467,7 @@ struct NoteEditor<ReaderActions: View>: View {
             if saved != nil {
                 TextField("Title", text: $title, prompt: .prompt("Title"))
                     .font(Typeface.display)
+                    .focused($renaming)
                     .textFieldStyle(.plain)
                     .foregroundStyle(theme.textPrimary.color)
                     .padding(.horizontal, Space.s4)
@@ -442,7 +482,32 @@ struct NoteEditor<ReaderActions: View>: View {
                         .padding(.horizontal, Space.s4)
                 }
             }
-            if saved != nil, model.publishArticle != nil {
+            if saved != nil, !focus {
+                let tags = WikiLinks.tags(in: editor.text)
+                if !tags.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: Space.s2) {
+                            ForEach(tags, id: \.self) { tag in
+                                Button {
+                                    startTag = WikiLinks.tagKey(tag)
+                                    showsTags = true
+                                } label: {
+                                    Text("#" + tag.drop { $0 == "#" })
+                                        .font(Typeface.caption.weight(.medium))
+                                        .foregroundStyle(theme.textPrimary.color)
+                                        .padding(.horizontal, Space.s3)
+                                        .padding(.vertical, Space.s1)
+                                        .background(theme.chip.color, in: Capsule())
+                                        .touchTarget()
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, Space.s4)
+                    }
+                }
+            }
+            if saved != nil, articleDraft != nil, model.publishArticle != nil {
                 HStack(spacing: Space.s2) {
                     FilterPill("Writing", isSelected: !showsArticle) { editor.focus() }
                     FilterPill("Article", isSelected: showsArticle) { openArticle() }
@@ -495,6 +560,10 @@ struct NoteEditor<ReaderActions: View>: View {
                             .background(Backdrop())
                     }
                 }
+            if let linkedFrom, !focus {
+                LinkedFromCard(value: linkedFrom) { showsBacklinks = true }
+                    .padding(.horizontal, Space.s4)
+            }
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: Space.s2) {
@@ -528,27 +597,29 @@ struct NoteEditor<ReaderActions: View>: View {
                         .padding(.bottom, Space.s2)
                     }
                 } else if saved != nil, editor.phase == .ready {
-                    HStack(spacing: Space.s2) {
-                        HeaderButton("Listen", systemImage: "play.fill") { listen() }
-                        WritingFormatBar(
-                            controller: editor,
-                            sourceMode: settings.sourceMode,
-                            compact: true,
-                            onCommands: { showsCommands = true },
-                            onCite: scholarly ? { showsCite = true } : nil,
-                            onCrossRef: scholarly ? { showsCrossRef = true } : nil,
-                            onDocLink: { showsDocLink = true }
-                        )
+                    WritingToolRow(controller: editor, onInsert: { showsCommands = true }) {
+                        ForEach(1...3, id: \.self) { level in
+                            Button("Heading \(level)") { editor.run("heading", level) }
+                        }
+                        Button("Numbered list") { editor.run("numbered") }
+                        Button("Callout") { editor.run("callout") }
+                        Button("Code block") { editor.run("codeBlock") }
+                        Button("Divider") { editor.run("divider") }
+                        Button("Footnote") { editor.run("footnote") }
+                        Button("Cite") { showsCite = true }
+                        Button("Cross-reference") { showsCrossRef = true }
+                        Button("Link to a doc") { showsDocLink = true }
+                        Toggle("Markdown source", isOn: settings.sourceMode)
+                        Button("Undo") { editor.run("undo") }
+                        Button("Redo") { editor.run("redo") }
+                        #if os(iOS)
+                        Button("Hide keyboard") { editor.run("blur") }
+                        #endif
                     }
-                    .padding(.horizontal, Space.s4)
                     .padding(.bottom, Space.s2)
                 }
             }
         }
-    }
-
-    private var scholarly: Bool {
-        WritingReveal.scholarlyTools(text: editor.text, labels: editor.labels.count)
     }
 
     private func listen() {
@@ -821,25 +892,39 @@ struct WritingBar: View {
     }
 
     private func groupTools(_ begin: @escaping () -> Void) -> some View {
+        WritingToolRow(controller: controller, begin: begin, onInsert: { showsCommands = true }) {
+            ForEach(1...3, id: \.self) { level in
+                Button("Heading \(level)") { begin(); controller.run("heading", level) }
+            }
+            Button("Numbered list") { begin(); controller.run("numbered") }
+            Button("Footnote") { begin(); controller.run("footnote") }
+            if journal {
+                Button("Callout") { controller.run("callout") }
+                Button("Code block") { controller.run("codeBlock") }
+                Button("Divider") { controller.run("divider") }
+            }
+            Button("Undo") { begin(); controller.run("undo") }
+            Button("Redo") { begin(); controller.run("redo") }
+            #if os(iOS)
+            Button("Hide keyboard") { controller.run("blur") }
+            #endif
+        }
+    }
+}
+
+/// The plain row of writing buttons: Insert, formatting, and the common marks.
+struct WritingToolRow<Formatting: View>: View {
+    let controller: WritingEditorController
+    var begin: () -> Void = {}
+    let onInsert: () -> Void
+    @ViewBuilder let formatting: () -> Formatting
+
+    var body: some View {
         let format = controller.format
         return HStack(spacing: 0) {
-            tool("Insert block", "plus") { begin(); showsCommands = true }
+            tool("Insert block", "plus") { begin(); onInsert() }
             Menu {
-                ForEach(1...3, id: \.self) { level in
-                    Button("Heading \(level)") { begin(); controller.run("heading", level) }
-                }
-                Button("Numbered list") { begin(); controller.run("numbered") }
-                Button("Footnote") { begin(); controller.run("footnote") }
-                if journal {
-                    Button("Callout") { controller.run("callout") }
-                    Button("Code block") { controller.run("codeBlock") }
-                    Button("Divider") { controller.run("divider") }
-                }
-                Button("Undo") { begin(); controller.run("undo") }
-                Button("Redo") { begin(); controller.run("redo") }
-                #if os(iOS)
-                Button("Hide keyboard") { controller.run("blur") }
-                #endif
+                formatting()
             } label: {
                 Image(systemName: "textformat").frame(maxWidth: .infinity, minHeight: Metric.headerButton)
             }.accessibilityLabel("Formatting")
