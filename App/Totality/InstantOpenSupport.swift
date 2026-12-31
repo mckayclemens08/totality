@@ -153,7 +153,8 @@ struct DebugScreenLaunch: Equatable, Sendable {
     /// Parses a full `ContentRef`-style target (`module:kind:id`) when supplied.
     var contentTarget: (module: ModuleID, kind: String?, id: String?)? {
         let parts = screen.split(separator: ":", maxSplits: 2).map(String.init)
-        guard let first = parts.first, let mod = ModuleID(rawValue: first) else { return nil }
+        // Music's screen is called by its name; the module behind it is the player.
+        guard let first = parts.first, let mod = first == "music" ? .player : ModuleID(rawValue: first) else { return nil }
         return (mod, parts.count > 1 ? parts[1] : nil, parts.count > 2 ? parts[2] : nil)
     }
 

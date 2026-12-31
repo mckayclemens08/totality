@@ -95,6 +95,16 @@ public final class MusicAudioPlayer {
         return min(1, max(0, currentTime / duration))
     }
 
+    #if DEBUG
+    /// Shows a song as playing for sample screens. No sound, and nothing is counted.
+    func showSample(_ track: MusicTrack, at time: TimeInterval) {
+        currentTrack = track
+        duration = track.duration
+        currentTime = time
+        isPlaying = true
+    }
+    #endif
+
     public func playLocalFile(url: URL, track: MusicTrack, artwork: Data?) {
         stopPlayback(clearTrack: false)
         errorMessage = nil

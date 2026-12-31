@@ -21,6 +21,12 @@ public final class MusicModel {
     private var catalogRead = UUID()
     private var closed = false
     public private(set) var activeTab = MusicFilterTab.library
+    /// Set by the failed sample state only.
+    var sampleRefreshFailed = false
+    /// True once made-up sample songs are showing. Nothing is read from or written to the library after that.
+    private(set) var isSample = false
+    /// The sample screen `-show music -at …` asked for.
+    var debugRoute: String?
     /// Music's settings screen: connections, files and servers.
     public var showingConnections = false
     public var selectedSourceFilter: MusicSourceKind? = nil
@@ -318,20 +324,40 @@ public final class MusicModel {
 
     // MARK: Lifecycle
 
+    private func saveCatalog() async throws -> MusicCatalog {
+        guard !isSample else { return catalog }
+        return try await vault.saveCatalog(catalog)
+    }
+
+    #if DEBUG
+    /// Called before any sample data goes in.
+    func holdSample() {
+        isSample = true
+        catalogRead = UUID()
+    }
+
+    func showSampleQueue(_ tracks: [MusicTrack]) {
+        queue = tracks
+        queueIndex = 0
+        if let first = tracks.first { player.showSample(first, at: 98) }
+    }
+    #endif
+
     public func load() async {
-        guard !closed, phase == .idle else { return }
+        guard !closed, !isSample, phase == .idle else { return }
         player.listeningHistory.prune()
         phase = .loading
         let read = UUID()
         catalogRead = read
         let loaded = (try? await vault.loadCatalog()) ?? MusicCatalog()
+        guard !isSample else { return }
         guard catalogRead == read else { return }
         catalog = loaded
         keptTrackIDs = await vault.keptTrackIDs()
         await dropRemovedDownloads()
         // An earlier sync could save a Spotify entry with no name; it showed as a blank row that couldn't play.
         // Each is marked removed, so saving doesn't merge it back in from the copy on disk.
-        if dropTracks(where: Self.isBrokenSpotifyEntry) { _ = try? await vault.saveCatalog(catalog) }
+        if dropTracks(where: Self.isBrokenSpotifyEntry) { _ = try? await saveCatalog() }
         if catalogRead == read {
             phase = .ready
             await fulfillPendingPlay()
@@ -372,7 +398,7 @@ public final class MusicModel {
     }
 
     public func reload() async {
-        guard !closed else { return }
+        guard !closed, !isSample else { return }
         if phase == .idle { await load(); return }
         let read = UUID()
         catalogRead = read
@@ -402,6 +428,7 @@ public final class MusicModel {
         lowDataDownload = nil
         failedDownloads = []
         await vault.close()
+        isSample = false
         phase = .idle
     }
 
@@ -424,6 +451,7 @@ public final class MusicModel {
     // MARK: Importing Audio Files
 
     public func importFiles(_ urls: [URL]) async {
+        guard !isSample else { return }
         guard !urls.isEmpty else { return }
         isImporting = true
         defer { isImporting = false }
@@ -455,7 +483,7 @@ public final class MusicModel {
         guard let index = catalog.tracks.firstIndex(where: { $0.id == track.id }) else { return }
         catalog.tracks[index].isLiked.toggle()
         catalog.tracks[index].updatedAt = Date()
-        _ = try? await vault.saveCatalog(catalog)
+        _ = try? await saveCatalog()
     }
 
     /// Toggles whether an uploaded track's audio file joins the sealed store sync (MUS-01, GAP-38).
@@ -471,7 +499,7 @@ public final class MusicModel {
                 catalog.removedAudioDates[blobID] = now
             }
         }
-        _ = try? await vault.saveCatalog(catalog)
+        _ = try? await saveCatalog()
     }
 
     /// Toggles syncing all uploaded audio files to the sealed store (MUS-01).
@@ -486,7 +514,7 @@ public final class MusicModel {
                 catalog.removedAudioDates[blobID] = on ? nil : now
             }
         }
-        _ = try? await vault.saveCatalog(catalog)
+        _ = try? await saveCatalog()
     }
 
     public func deleteTrack(_ track: MusicTrack) async {
@@ -507,7 +535,7 @@ public final class MusicModel {
         if track.source == .upload {
             await vault.deleteUploadedBlobs(for: track)
         }
-        _ = try? await vault.saveCatalog(catalog)
+        _ = try? await saveCatalog()
     }
 
     // MARK: Unified Playlists (Mix Any Source)
@@ -522,7 +550,7 @@ public final class MusicModel {
             updatedAt: now
         )
         catalog.playlists.insert(playlist, at: 0)
-        _ = try? await vault.saveCatalog(catalog)
+        _ = try? await saveCatalog()
     }
 
     public func add(_ track: MusicTrack, to playlistID: UUID) async {
@@ -530,7 +558,7 @@ public final class MusicModel {
         if !catalog.playlists[idx].trackIDs.contains(track.id) {
             catalog.playlists[idx].trackIDs.append(track.id)
             catalog.playlists[idx].updatedAt = Date()
-            _ = try? await vault.saveCatalog(catalog)
+            _ = try? await saveCatalog()
         }
     }
 
@@ -568,13 +596,13 @@ public final class MusicModel {
         guard let index = catalog.playlists.firstIndex(where: { $0.id == id }) else { return }
         change(&catalog.playlists[index])
         catalog.playlists[index].updatedAt = Date()
-        _ = try? await vault.saveCatalog(catalog)
+        _ = try? await saveCatalog()
     }
 
     public func deletePlaylist(_ playlist: MusicPlaylist) async {
         catalog.playlists.removeAll { $0.id == playlist.id }
         catalog.removedPlaylistDates[playlist.id] = Date()
-        _ = try? await vault.saveCatalog(catalog)
+        _ = try? await saveCatalog()
     }
 
     // MARK: Queue & Playback
@@ -838,7 +866,7 @@ public final class MusicModel {
             catalog.servers.append(updated)
             let fetched = try await subsonic.fetchLibrary(server: updated, password: password)
             mergeRemoteTracks(fetched, source: .openSubsonic, serverID: updated.id)
-            _ = try? await vault.saveCatalog(catalog)
+            _ = try? await saveCatalog()
         } catch {
             notice = error.localizedDescription
         }
@@ -883,7 +911,7 @@ public final class MusicModel {
         mergeRemoteTracks(fetched, source: .openSubsonic, serverID: server.id)
         catalog.servers[index].lastSyncedAt = Date()
         catalog.servers[index].updatedAt = Date()
-        try await vault.saveCatalog(catalog)
+        try await saveCatalog()
     }
 
     public func removeOpenSubsonicServer(_ server: OpenSubsonicServer) async {
@@ -897,7 +925,7 @@ public final class MusicModel {
             keptTrackIDs.remove(track.id)
         }
         catalog.tracks.removeAll { $0.serverID == server.id }
-        _ = try? await vault.saveCatalog(catalog)
+        _ = try? await saveCatalog()
     }
 
     /// Asks each connected server's own search and adds what it finds to the library, so it can be played and kept.
@@ -916,7 +944,7 @@ public final class MusicModel {
             }
         }
         if let failure, found.isEmpty { throw failure }
-        if !found.isEmpty { _ = try? await vault.saveCatalog(catalog) }
+        if !found.isEmpty { _ = try? await saveCatalog() }
         return found
     }
 
@@ -988,7 +1016,7 @@ public final class MusicModel {
             guard !closed, epoch == connectionEpoch[.appleMusic] else { return }
             providers.setAppleMusicDisconnected(false)
             mergeRemoteTracks(fetched, source: .appleMusic)
-            _ = try? await vault.saveCatalog(catalog)
+            _ = try? await saveCatalog()
         } catch {
             notice = error.localizedDescription
         }
@@ -1002,7 +1030,7 @@ public final class MusicModel {
         queue.removeAll { $0.source == .appleMusic }
         queueIndex = min(queueIndex, max(0, queue.count - 1))
         dropTracks { $0.source == .appleMusic }
-        _ = try? await vault.saveCatalog(catalog)
+        _ = try? await saveCatalog()
         notice = "Totality forgot your Apple Music songs. The permission itself is in iPhone Settings."
     }
 
@@ -1014,7 +1042,7 @@ public final class MusicModel {
             let fetched = try await providers.fetchSpotifySavedTracks()
             guard !closed, epoch == connectionEpoch[.spotify] else { return }
             mergeRemoteTracks(fetched, source: .spotify)
-            _ = try? await vault.saveCatalog(catalog)
+            _ = try? await saveCatalog()
         } catch {
             notice = error.localizedDescription
         }
@@ -1032,7 +1060,7 @@ public final class MusicModel {
             catalog.removedTrackDates[track.id] = now
         }
         catalog.tracks.removeAll { $0.source == .spotify }
-        _ = try? await vault.saveCatalog(catalog)
+        _ = try? await saveCatalog()
     }
 
     public func syncYouTubeMusic() async {
@@ -1043,7 +1071,7 @@ public final class MusicModel {
             let fetched = try await providers.fetchYouTubeLikedTracks()
             guard !closed, epoch == connectionEpoch[.youTubeMusic] else { return }
             mergeRemoteTracks(fetched, source: .youTubeMusic)
-            _ = try? await vault.saveCatalog(catalog)
+            _ = try? await saveCatalog()
         } catch {
             notice = error.localizedDescription
         }
@@ -1057,7 +1085,7 @@ public final class MusicModel {
             catalog.removedTrackDates[track.id] = now
         }
         catalog.tracks.removeAll { $0.source == .youTubeMusic }
-        _ = try? await vault.saveCatalog(catalog)
+        _ = try? await saveCatalog()
     }
 
     /// Removes tracks and marks each removed, so a save's merge with the stored catalog keeps them gone.

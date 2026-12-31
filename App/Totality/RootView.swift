@@ -3834,6 +3834,9 @@ struct RootView: View {
             default: break
             }
         }
+        if launch.module == .player, launch.state != .normal {
+            music?.applyDebugRoute(launch.scrollPosition, state: launch.state.rawValue)
+        }
     }
     #endif
 
