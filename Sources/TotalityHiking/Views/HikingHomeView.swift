@@ -199,8 +199,10 @@ public struct HikingHomeView: View {
         }
     }
 
+    /// The front-page header. Home is in the bar at the foot, and swiping from the left edge still goes back.
     private var header: some View {
-        ModuleHeader("Hiking", onBack: onClose) {
+        HStack(spacing: Space.s2) {
+            ScreenTitle("Hiking").lineLimit(1).minimumScaleFactor(0.7)
             if model.phase == .ready {
                 HeaderMenu("Add", systemImage: "plus") {
                     Button("Bring in a GPX file", systemImage: "square.and.arrow.down") { showsImporter = true }
@@ -227,12 +229,12 @@ public struct HikingHomeView: View {
             recoveryCard(draft)
         } else {
             ZStack(alignment: .bottom) {
-                TrailArt()
+                TrailArt(height: Space.s8 * 3)
                 Group {
                     if model.recording != nil {
-                        HeaderPill("View recording", systemImage: "record.circle", isProminent: true, expands: true) { showsRecording = true }
+                        HeaderPill("View recording", systemImage: "record.circle", isProminent: true, expands: true, isOnPicture: true) { showsRecording = true }
                     } else {
-                        StartHikePill(model: model, title: "Record a hike", expands: true) { model.startRecording() }
+                        StartHikePill(model: model, title: "Record a hike", expands: true, isOnPicture: true) { model.startRecording() }
                     }
                 }
                 .padding(Space.s4)
@@ -410,7 +412,11 @@ public struct HikingHomeView: View {
                                 }
                                 if match.timed {
                                     Button { openBoard = match.trail } label: {
-                                        SettingsRow("Timed climb", detail: "Public · Not encrypted", systemImage: "flag")
+                                        Label("Timed climb · Public · Not encrypted", systemImage: "flag")
+                                            .font(Typeface.caption)
+                                            .foregroundStyle(theme.textSecondary.color)
+                                            .frame(maxWidth: .infinity, minHeight: Metric.headerButton, alignment: .leading)
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(SoftPress())
                                 }

@@ -75,6 +75,9 @@ public struct NewsHomeView: View {
             }
         }
         .background(Backdrop().ignoresSafeArea())
+        // While a story is read the app's bar makes way for Listen.
+        .hidesModuleBar(model.reading != nil)
+        .edgeSwipeBack(model.reading == nil && model.page == .today ? onClose : nil)
         .onHomeShortcut(.savedNews) { show(.saved) }
         .onHomeShortcut(.searchNews) { show(.search) }
         .foregroundStyle(theme.textPrimary.color)
@@ -140,19 +143,17 @@ public struct NewsHomeView: View {
                 saveButton(article)
                 HeaderMenu("More story options", systemImage: "ellipsis") { storyActions(article) }
             }
+        } else if model.page == .today {
+            // The front-page header. Home and Ask are in the bar at the foot.
+            HStack(spacing: Space.s2) {
+                ScreenTitle("News").lineLimit(1).minimumScaleFactor(0.7)
+                HeaderButton("Search", systemImage: "magnifyingglass") { show(.search) }
+                HeaderButton("Sources", systemImage: "plus") { show(.sources) }
+            }
         } else {
             let page = model.page
-            ModuleHeader(
-                page == .today ? "News" : page == .search ? "Search news" : page == .saved ? "Saved" : "Sources",
-                backTitle: page == .today ? "Home" : "Back to Today",
-                onBack: { if page == .today { onClose() } else { show(.today) } }
-            ) {
-                AskTotalityButton(context: AIAskContext(module: .news))
-                if page == .today {
-                    HeaderButton("Search", systemImage: "magnifyingglass") { show(.search) }
-                    HeaderButton("Sources", systemImage: "plus") { show(.sources) }
-                }
-            }
+            ModuleHeader(page == .search ? "Search news" : page == .saved ? "Saved" : "Sources",
+                         backTitle: "Back to Today", onBack: { show(.today) })
         }
     }
 
@@ -444,7 +445,7 @@ public struct NewsHomeView: View {
     private func topStory(_ article: NewsArticle) -> some View {
         Button { model.read(article) } label: {
             NewsStoryArtwork(article: article, featured: true, homeScene: NewsHomeTile.newsScene(for: article),
-                             fill: Space.s8 * 5)
+                             fill: Space.s8 * 3 + Space.s7)
                 .overlay {
                     LinearGradient(colors: [Color.black.opacity(0.35), Color.black.opacity(0.35), Color.black.opacity(0.85)],
                                    startPoint: .top, endPoint: .bottom)
@@ -505,9 +506,9 @@ public struct NewsHomeView: View {
                 .font(Typeface.display)
                 .accessibilityAddTraits(.isHeader)
             if let text = model.kept(article).text {
-                Text(text).font(Typeface.body).textSelection(.enabled)
+                Text(text).font(Typeface.reading()).lineSpacing(Space.s1).textSelection(.enabled)
             } else if !article.trimmedSummary.isEmpty {
-                Text(article.trimmedSummary).font(Typeface.body)
+                Text(article.trimmedSummary).font(Typeface.reading()).lineSpacing(Space.s1)
             }
             wideButton("Read it at " + article.source, systemImage: "globe") { onOpen(model.reference(article)) }
             gdeltCredit([article])

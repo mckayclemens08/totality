@@ -97,6 +97,7 @@ private func scatter(_ index: Int, _ salt: Int) -> Double {
 public struct WeatherSky: View {
     private let scene: SkyScene
     private let snowCap: Bool
+    private let discAcross: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var isShown = false
@@ -104,9 +105,11 @@ public struct WeatherSky: View {
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
     /// Pass `snowCap: false` where words lie across the far ridge, which white snow would hide.
-    public init(_ scene: SkyScene, snowCap: Bool = true) {
+    /// `discAcross` moves the sun or moon along, where words lie beside it.
+    public init(_ scene: SkyScene, snowCap: Bool = true, discAcross: CGFloat = 0.6) {
         self.scene = scene
         self.snowCap = snowCap
+        self.discAcross = discAcross
     }
 
     private var isStill: Bool { reduceMotion || lowPower }
@@ -185,7 +188,7 @@ public struct WeatherSky: View {
     private func disc(_ context: inout GraphicsContext, size: CGSize, time: Double) {
         let tone = scene.showsMoon ? SkyTone.moon : SkyTone.sun
         // Low enough that the middle ridge's peak stands in front of it.
-        let centre = CGPoint(x: size.width * 0.6, y: size.height * (scene.showsMoon ? 0.44 : (scene.isDusk ? 0.5 : 0.48)))
+        let centre = CGPoint(x: size.width * discAcross, y: size.height * (scene.showsMoon ? 0.44 : (scene.isDusk ? 0.5 : 0.48)))
         let radius = min(size.width, size.height) * (scene.showsMoon ? 0.075 : 0.105)
         glow(&context, at: centre, radius: radius * (3 + 0.15 * sin(time / 3)), tone.color.opacity(0.45))
         context.fill(Path(ellipseIn: CGRect(x: centre.x - radius, y: centre.y - radius, width: radius * 2, height: radius * 2)),

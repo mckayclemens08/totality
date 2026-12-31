@@ -67,12 +67,14 @@ public struct HeaderPill: View {
     let expands: Bool
     let isDestructive: Bool
     let primaryText: Bool
+    let isOnPicture: Bool
     let action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
 
     /// `iconOnly` shows just the icon (the title stays as the accessibility label) for a row that is tight.
     public init(_ title: String, systemImage: String? = nil, isProminent: Bool = false, iconOnly: Bool = false, expands: Bool = false,
-                isDestructive: Bool = false, primaryText: Bool = false, action: @escaping () -> Void) {
+                isDestructive: Bool = false, primaryText: Bool = false, isOnPicture: Bool = false, action: @escaping () -> Void) {
+        self.isOnPicture = isOnPicture
         self.title = title
         self.systemImage = systemImage
         self.isProminent = isProminent
@@ -86,7 +88,7 @@ public struct HeaderPill: View {
     public var body: some View {
         let prominent = isProminent && isEnabled
         Button(role: isDestructive ? .destructive : nil, action: action) {
-            PillFace(title: title, systemImage: systemImage, isProminent: prominent, iconOnly: iconOnly, expands: expands, isDestructive: isDestructive, primaryText: primaryText)
+            PillFace(title: title, systemImage: systemImage, isProminent: prominent, iconOnly: iconOnly, expands: expands, isDestructive: isDestructive, primaryText: primaryText, isOnPicture: isOnPicture)
         }
         .buttonStyle(SoftPress())
         .accessibilityLabel(title)
@@ -102,6 +104,8 @@ struct PillFace: View {
     var expands = false
     var isDestructive = false
     var primaryText = false
+    /// White with black words in both appearances, for the main button lying on a drawing.
+    var isOnPicture = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -114,7 +118,7 @@ struct PillFace: View {
             if let systemImage {
                 Image(systemName: systemImage)
                     .dynamicTypeSize(...(iconOnly ? DynamicTypeSize.xxxLarge : .accessibility5))
-                    .foregroundStyle(isProminent ? theme.accentOn.color : isEnabled ? theme.accent.color : theme.textSecondary.color)
+                    .foregroundStyle(isOnPicture && isEnabled ? SkyTone.pictureInk.color : isProminent ? theme.accentOn.color : isEnabled ? theme.accent.color : theme.textSecondary.color)
                     .accessibilityHidden(true)
             }
             if !iconOnly {
@@ -126,14 +130,14 @@ struct PillFace: View {
             }
         }
         .font(Typeface.callout.weight(.semibold))
-        .foregroundStyle(isProminent ? theme.accentOn.color : isDestructive ? theme.danger.color : primaryText ? theme.textPrimary.color : theme.textSecondary.color)
+        .foregroundStyle(isOnPicture && isEnabled ? SkyTone.pictureInk.color : isProminent ? theme.accentOn.color : isDestructive ? theme.danger.color : primaryText ? theme.textPrimary.color : theme.textSecondary.color)
         // Two lines of large words need more room, or the round ends cut into them.
         .padding(.horizontal, typeSize.isAccessibilitySize && !iconOnly ? Space.s5 : Space.s4)
         .padding(.vertical, typeSize.isAccessibilitySize ? Space.s2 : 0)
         .frame(maxWidth: expands ? .infinity : nil, minHeight: Metric.headerButton)
         .background {
             if isProminent {
-                Capsule().fill(theme.accent.color)
+                Capsule().fill(isOnPicture ? SkyTone.ink.color : theme.accent.color)
             }
         }
         .modifier(RaisedUnless(isFlat: isProminent, shape: Capsule()))

@@ -102,13 +102,15 @@ public struct WeatherHomeView: View {
         }
     }
 
-    /// The canvas header: back, "Weather" centred, Places, and a More menu holding Ask, the map and
-    /// settings, so the title stays centred.
+    /// The front-page header: the big title at the left, Places and More at the right. Home is in the bar at
+    /// the foot, and swiping from the left edge still goes back.
     private var header: some View {
         let ask = model.current.map { AIAskContext(id: $0.key, module: .weather) }
             ?? AIAskContext(module: .weather)
-        return ModuleHeader("Weather", onBack: onClose) {
+        return HStack(spacing: Space.s2) {
+            ScreenTitle("Weather").lineLimit(1).minimumScaleFactor(0.7)
             if model.phase == .ready {
+                HeaderButton("Places", systemImage: "list.bullet") { showsPlaces = true }
                 HeaderMenu("More", systemImage: "ellipsis") {
                     AskTotalityMenuButton(context: ask)
                     Divider()
@@ -116,7 +118,6 @@ public struct WeatherHomeView: View {
                     Button("Units", systemImage: "gearshape") { showsUnits = true }
                     Button("Alert me", systemImage: "bell") { showsSettings = true }
                 }
-                HeaderButton("Places", systemImage: "list.bullet") { showsPlaces = true }
             } else {
                 AskTotalityButton(context: ask)
             }

@@ -260,12 +260,13 @@ struct StartHikePill: View {
     let title: String
     var systemImage: String?
     var expands = false
+    var isOnPicture = false
     let action: () -> Void
 
     var body: some View {
         #if os(iOS)
         if model.locationAccess == .denied, let settings = URL(string: UIApplication.openSettingsURLString) {
-            HeaderPill("Open Settings", systemImage: "gear", isProminent: true, expands: expands) { UIApplication.shared.open(settings) }
+            HeaderPill("Open Settings", systemImage: "gear", isProminent: true, expands: expands, isOnPicture: isOnPicture) { UIApplication.shared.open(settings) }
         } else {
             pill
         }
@@ -275,7 +276,7 @@ struct StartHikePill: View {
     }
 
     private var pill: some View {
-        HeaderPill(title, systemImage: systemImage, isProminent: true, expands: expands, action: action)
+        HeaderPill(title, systemImage: systemImage, isProminent: true, expands: expands, isOnPicture: isOnPicture, action: action)
             .disabled(model.locationAccess == .denied)
     }
 }
