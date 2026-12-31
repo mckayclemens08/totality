@@ -9,6 +9,15 @@ public struct ActivityView: View {
     private let module: ModuleID?
     private let title: String
     private let transient: [ActivityLog.Entry]
+    private let localLog: ActivityLog?
+    private let localAction: ((NotificationTarget, NotificationAction) async -> Void)?
+    /// Opened on one module's pill (Social's). Every other way in is as before.
+    private let selected: ModuleID?
+    /// What "Mark all read" covers: the pill in view when opened on one, else the whole screen.
+    private var readScope: ModuleID? {
+        if selected != nil, case .module(let shown) = filter { return shown }
+        return module
+    }
     private let onOpen: (ActivityLog.Entry) -> Void
     private let onClose: () -> Void
     @State private var filter: Filter = .all
@@ -20,15 +29,21 @@ public struct ActivityView: View {
         case all, mentions, module(ModuleID)
     }
 
-    public init(module: ModuleID? = nil, title: String = "Activity", transient: [ActivityLog.Entry] = [], onOpen: @escaping (ActivityLog.Entry) -> Void, onClose: @escaping () -> Void) {
+    public init(module: ModuleID? = nil, title: String = "Activity",
+                transient: [ActivityLog.Entry] = [], selected: ModuleID? = nil, localLog: ActivityLog? = nil,
+                localAction: ((NotificationTarget, NotificationAction) async -> Void)? = nil, onOpen: @escaping (ActivityLog.Entry) -> Void, onClose: @escaping () -> Void) {
         self.module = module
         self.title = title
         self.transient = transient
+        self.localLog = localLog
+        self.localAction = localAction
+        self.selected = selected
+        _filter = State(initialValue: selected.map(Filter.module) ?? .all)
         self.onOpen = onOpen
         self.onClose = onClose
     }
 
-    private var log: ActivityLog { NotificationHub.shared.activity }
+    private var log: ActivityLog { localLog ?? NotificationHub.shared.activity }
 
     private var scoped: [ActivityLog.Entry] {
         let saved = log.entries.filter { module == nil || $0.module == module }
@@ -55,7 +70,8 @@ public struct ActivityView: View {
     /// All, Mentions when there are any, then one per module that has something, in the order Home uses.
     private var filters: [Filter] {
         guard module == nil else { return [] }
-        let present = Set(scoped.map(\.module))
+        // The pill it opened on stays even with nothing in it.
+        let present = Set(scoped.map(\.module)).union(selected.map { [$0] } ?? [])
         let modules = ModuleEntry.all.map(\.id).filter(present.contains)
         return [.all] + (scoped.contains(where: \.isMention) ? [.mentions] : []) + modules.map(Filter.module)
     }
@@ -74,9 +90,9 @@ public struct ActivityView: View {
             Backdrop().ignoresSafeArea()
             VStack(spacing: Space.s3) {
                 ModuleHeader(title, backTitle: "Close", onBack: onClose) {
-                    if log.unreadCount(module: module) > 0 {
+                    if log.unreadCount(module: readScope) > 0 {
                         HeaderPill("Mark all read") {
-                            let changed = withMotion(Motion.snappy) { log.markAllRead(module: module) }
+                            let changed = withMotion(Motion.snappy) { log.markAllRead(module: readScope) }
                             guard !changed.isEmpty else { return }
                             undoIDs = changed
                             Haptics.play(.done)
@@ -88,7 +104,7 @@ public struct ActivityView: View {
                 .padding(.top, Space.s2)
                 // The pills, and the list without them, bring some of the usual gap themselves.
                 .padding(.bottom, -Space.s1)
-                if filters.count > 2 {
+                if filters.count > 2 || selected != nil {
                     FilterPills(filters, selection: $filter, title: name)
                         .padding(.horizontal, Space.s4)
                 }
@@ -109,7 +125,19 @@ public struct ActivityView: View {
                                 GlassGroup {
                                     ForEach(Array(section.entries.enumerated()), id: \.element.id) { index, entry in
                                         if index > 0 { Divider().overlay(theme.textPrimary.color.opacity(Glass.chip)) }
-                                        row(entry)
+                                        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                                        layout {
+                                            row(entry)
+                                            if entry.module == .social, entry.target.kind == "request", entry.target.event != nil {
+                                                HeaderPill("Approve", isProminent: true) {
+                                                    Task {
+                                                        let target = entry.target.owned(by: log.owner)
+                                                        if let localAction { await localAction(target, .approve) }
+                                                        else if localLog == nil { await NotificationHub.shared.respond(to: target, action: .approve, text: nil) }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -119,15 +147,19 @@ public struct ActivityView: View {
                     .padding(.top, Space.s2)
                     .padding(.bottom, Space.s6)
                 }
-                .refreshable { await Self.refresh() }
+                .refreshable { if localLog == nil { await Self.refresh() } }
             }
         }
         .task {
             // What's already here shows at once; a slow module (a Matrix sync) fills in as it arrives,
             // and the loading card gives way after a few seconds either way.
+            guard localLog == nil else { return }
             refreshing = true
             await Self.refresh()
             refreshing = false
+        }
+        .onChange(of: log.unreadCount(module: .social)) { _, _ in
+            if localLog == nil { Task { await NotificationHub.shared.updateBadge() } }
         }
         .onChange(of: filters) { if !filters.contains(filter) { filter = .all } }
         .toastNotice($notice, onUndo: {
@@ -155,7 +187,12 @@ public struct ActivityView: View {
     private func row(_ entry: ActivityLog.Entry) -> some View {
         let theme = Theme.current
         let symbol = ModuleEntry.all.first { $0.id == entry.module }?.systemImage ?? "bell"
-        let text = entry.shownBody(showsPrivateText: NotificationHub.shared.preferences.showsPrivateText)
+        #if DEBUG
+        let showsPrivate = localLog != nil || NotificationHub.shared.preferences.showsPrivateText
+        #else
+        let showsPrivate = NotificationHub.shared.preferences.showsPrivateText
+        #endif
+        let text = entry.shownBody(showsPrivateText: showsPrivate)
         return Button {
             if !transient.contains(where: { $0.id == entry.id }) { log.markRead(entry.id) }
             onOpen(entry)

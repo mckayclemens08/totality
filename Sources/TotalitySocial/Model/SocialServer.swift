@@ -88,6 +88,8 @@ public protocol SocialServer: Sendable {
     func save(_ settings: SocialSettings) async throws
     func followRequests() async throws -> [String]
     func approveFollower(_ username: String) async throws
+    func pendingRequest(_ username: String, id: UUID) async throws -> Bool
+    func declineRequest(_ username: String, id: UUID) async throws
     func removeFollower(_ username: String) async throws
     func setMuted(_ muted: Bool, _ person: UUID) async throws
     func setBlocked(_ blocked: Bool, _ person: UUID) async throws
@@ -714,6 +716,28 @@ public struct RestSocialServer: SocialServer {
         try await rpc("social_follow_requests", as: HandleRow.self).map(\.handle)
     }
 
+    private func pendingFilters(_ username: String, id: UUID) async throws -> [URLQueryItem] {
+        guard let actor = try await profile(username)?.id else { throw SocialError.noSuchPerson(username) }
+        // Only the two endpoints can see a pending edge. The actor must be the other endpoint.
+        guard let me = await self.username(), me.lowercased() != username.lowercased(),
+              let recipient = try await profile(me)?.id else { throw SocialError.signedOut }
+        return [URLQueryItem(name: "id", value: "eq." + id.uuidString),
+                URLQueryItem(name: "owner_id", value: "eq." + actor.uuidString),
+                URLQueryItem(name: "followee_id", value: "eq." + recipient.uuidString),
+                URLQueryItem(name: "approved", value: "eq.false")]
+    }
+
+    public func pendingRequest(_ username: String, id: UUID) async throws -> Bool {
+        let filters = try await pendingFilters(username, id: id)
+        let data = try await request("social_follows", method: "GET", query: filters + [.init(name: "select", value: "id")])
+        return try JSONDecoder().decode([[String: UUID]].self, from: data).first?["id"] == id
+    }
+
+    public func declineRequest(_ username: String, id: UUID) async throws {
+        let filters = try await pendingFilters(username, id: id)
+        _ = try await request("social_follows", method: "DELETE", query: filters)
+    }
+
     public func approveFollower(_ username: String) async throws { try await call("social_approve_follower", ["p_handle": username]) }
     public func removeFollower(_ username: String) async throws { try await call("social_remove_follower", ["p_handle": username]) }
 
@@ -946,4 +970,10 @@ public extension SocialServer {
 
 extension SocialServer {
     public func posts(withIDs ids: [UUID]) async throws -> [SocialPost] { throw SocialError.refused("not available") }
+}
+
+public extension SocialServer {
+    // Servers without stable request IDs still support review in the requests screen.
+    func pendingRequest(_ username: String, id: UUID) async throws -> Bool { false }
+    func declineRequest(_ username: String, id: UUID) async throws { throw SocialError.refused("Open follow requests to review this request.") }
 }

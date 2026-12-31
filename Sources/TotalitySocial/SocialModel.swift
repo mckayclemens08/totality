@@ -118,6 +118,16 @@ public final class SocialModel {
     #if DEBUG
     var debugPage: String?
     var sampleScreen: String?
+    var samplePosts: [String: [SocialPost]] = [:]
+    var samplePeople: [SocialPerson] = []
+    var sampleProfiles: [String: SocialProfile] = [:]
+    func seedSampleRelationships(following: Set<String>) {
+        closeFriends = ["dana_w"]
+        followingSet = following
+        followRequests = Array(sampleRequests.keys)
+    }
+    var sampleRequests: [String: UUID] = [:]
+    var sampleSubscriptions: Set<String> = []
     #endif
     /// Whether the server keeps earlier words. Edit stays hidden for a public post until it does.
     var keepsPostVersions = false
@@ -207,6 +217,7 @@ public final class SocialModel {
     /// kept on this phone: it is never sent to the server.
     public internal(set) var savedPrivate: Set<UUID> = []
     /// Who you follow, for the Following feed and for which rooms' invites to accept.
+    private(set) var outgoingRequests: Set<String> = []
     public private(set) var followingSet: Set<String> = [] {
         didSet { if followingSet != oldValue { alertRevision += 1 } }
     }
@@ -586,6 +597,7 @@ public final class SocialModel {
         savedPrivate = []
         blockedAuthors = []
         mutedAuthors = []
+        outgoingRequests = []
         followingSet = []
         followRequests = []
         saved = []
@@ -953,7 +965,15 @@ public final class SocialModel {
     func rememberWaiting(_ data: Data, at path: String) { remember(data, at: path) }
 
     public func articleSubscription(_ handle: String, subscribe: Bool? = nil) async throws -> Bool {
-        try await server.articleSubscription(handle, subscribe: subscribe)
+        #if DEBUG
+        if usesHomeSample {
+            if let subscribe {
+                if subscribe { sampleSubscriptions.insert(handle) } else { sampleSubscriptions.remove(handle) }
+            }
+            return sampleSubscriptions.contains(handle)
+        }
+        #endif
+        return try await server.articleSubscription(handle, subscribe: subscribe)
     }
 
     public func publishArticle(_ article: ArticleSubmission) async throws -> UUID {
@@ -1447,6 +1467,14 @@ public final class SocialModel {
     // MARK: People
 
     public func profile(_ username: String) async throws -> SocialProfile {
+        #if DEBUG
+        if usesHomeSample {
+            if case .failed(let message) = phase { throw SocialError.failed(message) }
+            if let profile = sampleProfiles[username] { return profile }
+            if let person = samplePeople.first(where: { $0.username == username }) { return person.profile }
+            return SocialProfile(username: username, displayName: nil, bio: nil)
+        }
+        #endif
         guard let profile = try await server.profile(username) else { throw SocialError.noSuchPerson(username) }
         if photos[username] == nil, let found = try? await profiles?.profile(of: username), let photo = found.photo {
             photos[username] = photo
@@ -1460,6 +1488,9 @@ public final class SocialModel {
     /// never shows, not even as a gap. The first page reads the rooms again, so it isn't left to whatever
     /// the feed last managed to read.
     public func posts(by username: String, before: Date? = nil) async throws -> [SocialPost] {
+        #if DEBUG
+        if usesHomeSample { return before == nil ? samplePosts[username] ?? [] : [] }
+        #endif
         if before == nil {
             do { try await loadPrivate() } catch {
                 if !error.isStop { notice = "Friends posts didn't load: \((error as? SharedRoomError)?.message ?? "try again")." }
@@ -1504,9 +1535,30 @@ public final class SocialModel {
     public func setFollowing(_ follow: Bool, _ username: String) async -> Bool {
         if me == nil, savedShowing { notice = savedRefusal; return false }
         do {
+            #if DEBUG
+            if usesHomeSample {
+                var person = try await profile(username)
+                person.requested = follow && person.privateAccount
+                person.iFollow = follow && !person.privateAccount
+                sampleProfiles[username] = person
+                if let i = samplePeople.firstIndex(where: { $0.username == username }) {
+                    samplePeople[i].iFollow = person.iFollow
+                    samplePeople[i].requested = person.requested
+                }
+                return true
+            }
+            #endif
+            let viewer = me
             try await server.setFollowing(follow, username)
+            let current = follow ? (try? await server.profile(username)) : nil
+            guard viewer == me else { return false }
+            outgoingRequests.remove(username)
             if follow {
-                followingSet.insert(username)
+                if current?.iFollow == true { followingSet.insert(username) }
+                else {
+                    followingSet.remove(username)
+                    if current?.requested == true { outgoingRequests.insert(username) }
+                }
             } else {
                 followingSet.remove(username)
                 following.removeAll { Self.same($0.repostedBy?.handle ?? $0.author, username) }
@@ -1597,6 +1649,9 @@ public final class SocialModel {
 
     /// Close friends are chosen from the people you follow. They're the members of your Close-friends room.
     public func setCloseFriends(_ people: Set<String>) async -> Bool {
+        #if DEBUG
+        if usesHomeSample { closeFriends = people; return true }
+        #endif
         guard let privatePosts, privateReason == nil else {
             notice = privateReason
             return false
@@ -1638,22 +1693,72 @@ public final class SocialModel {
         followRequests = found
     }
 
-    public func answerRequest(_ username: String, approve: Bool) async {
+    var requestLog: ActivityLog?
+    private var answering: Set<String> = []
+
+    @discardableResult
+    public func answerRequest(_ username: String, approve: Bool, event: UUID? = nil) async -> Bool {
+        guard answering.insert(username).inserted else { return false }
+        defer { answering.remove(username) }
+        let account = accountID
         do {
-            if approve { try await server.approveFollower(username) } else { try await server.removeFollower(username) }
+            #if DEBUG
+            if usesHomeSample {
+                guard sampleRequests[username] == event, sampleRequests[username] != nil else { return false }
+                sampleRequests[username] = nil
+                sampleProfiles[username]?.followsMe = approve
+            } else {
+                try await answerPending(username, approve: approve, event: event, account: account)
+            }
+            #else
+            try await answerPending(username, approve: approve, event: event, account: account)
+            #endif
+            guard accountID == account else { return false }
             followRequests.removeAll { $0 == username }
+            invalidateSharedAudience()
+            if let log = requestLog, log.owner == account {
+                for entry in log.entries where entry.module == .social && entry.target.kind == "request"
+                    && entry.target.item == username && (event == nil || entry.target.event == event?.uuidString) {
+                    log.resolveRequest(entry.id, profile: NotificationTarget(module: .social, kind: "profile", item: username, owner: account))
+                }
+            }
+            return true
         } catch {
-            notice = Self.message(error)
+            if account == accountID { notice = Self.message(error) }
+            return false
         }
+    }
+
+    private func answerPending(_ username: String, approve: Bool, event: UUID?, account: String?) async throws {
+        guard try await server.followRequests().contains(username) else {
+            followRequests.removeAll { $0 == username }
+            throw SocialError.refused("This request is no longer here.")
+        }
+        if let event, try await server.pendingRequest(username, id: event) == false {
+            throw SocialError.refused("This request is no longer here.")
+        }
+        guard accountID == account, !Task.isCancelled else { throw CancellationError() }
+        if approve { try await server.approveFollower(username) }
+        else if let event { try await server.declineRequest(username, id: event) }
+        else { try await server.removeFollower(username) }
     }
 
     /// Stops someone following you. They aren't told; they just stop seeing a private account's posts.
     /// They also leave your encrypted Friends room and your Close friends straight away, so your next
     /// Friends or Close-friends post doesn't reach them.
     public func removeFollower(_ username: String) async -> Bool {
+        #if DEBUG
+        if usesHomeSample {
+            sampleProfiles[username]?.followsMe = false
+            if let i = samplePeople.firstIndex(where: { $0.username == username }) { samplePeople[i].followsMe = false }
+            return true
+        }
+        #endif
         do { try await server.removeFollower(username) } catch { notice = Self.message(error); return false }
+        invalidateSharedAudience()
+        friends.remove(username)
         if let privatePosts, privateReason == nil {
-            friends = Set((try? await server.friends()) ?? Array(friends.subtracting([username])))
+            friends = Set((try? await server.friends()) ?? Array(friends))
             if closeFriends.contains(username) { _ = await setCloseFriends(closeFriends.subtracting([username])) }
             if (try? await privatePosts.members(.friends))?.contains(username) == true {
                 try? await privatePosts.setMembers(friends, of: .friends)
@@ -1664,6 +1769,9 @@ public final class SocialModel {
 
     /// Muting hides their posts from your feeds. They aren't told.
     public func setMuted(_ muted: Bool, _ profile: SocialProfile) async -> Bool {
+        #if DEBUG
+        if usesHomeSample { sampleProfiles[profile.username] = profile; sampleProfiles[profile.username]?.muted = muted; return true }
+        #endif
         guard let id = profile.id else { return false }
         do {
             try await server.setMuted(muted, id)
@@ -1687,6 +1795,12 @@ public final class SocialModel {
     /// Blocking is Totality-wide: neither of you sees the other's posts, likes, comments or follows, and it
     /// covers Messages too. They aren't told. Blocking also takes them out of your encrypted rooms.
     public func setBlocked(_ blocked: Bool, _ profile: SocialProfile) async -> Bool {
+        #if DEBUG
+        if usesHomeSample {
+            if blocked { blockedAuthors.insert(profile.username) } else { blockedAuthors.remove(profile.username) }
+            return true
+        }
+        #endif
         guard let id = profile.id else { return false }
         let account = me ?? ""
         do {
@@ -1753,6 +1867,9 @@ public final class SocialModel {
     /// Friends and Close-friends posts are end-to-end encrypted, so the moderator gets only the person's
     /// name and the reason, never the post.
     public func report(_ username: String, post: SocialPost?, comment: SocialComment?, reason: ReportReason) async -> Bool {
+        #if DEBUG
+        if usesHomeSample { return true }
+        #endif
         let publicPost = post?.audience == .everyone ? post?.id : nil
         do {
             try await server.report(username, post: publicPost, comment: publicPost == nil ? nil : comment?.id, reason: reason.rawValue)

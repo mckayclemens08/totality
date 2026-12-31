@@ -1,5 +1,7 @@
 #if DEBUG
 import Foundation
+import SwiftUI
+import UserNotifications
 import TotalityCore
 import TotalityUI
 
@@ -39,6 +41,40 @@ extension SocialModel {
                           iFollow: false, followsMe: false)
         }
         me = "maya_c"
+        if ["profile", "profile-me", "follows", "m-profile", "m-follow"].contains(page ?? "") {
+            me = "mckayclemens"
+        }
+        for (handle, name, bio) in [("ana_reyes", "Ana Reyes", "Trail notes and early mornings."),
+                                   (me ?? "maya_c", "McKay Clemens", "Building Totality. Mostly outside.")] {
+            let mine = handle == me
+            sampleProfiles[handle] = SocialProfile(username: handle, displayName: name, bio: bio, posts: 6,
+                followers: 214, following: 96, iFollow: !mine, followsMe: !mine)
+            samplePosts[handle] = ["dawn1", "lake1", "dusk1", "pine1", "night1", "storm1"].enumerated().map { i, scene in
+                post((mine ? 30 : 20) + i, handle, name, ["Sunrise at the pass", "Morning lake", "Last light",
+                     "Into the pines", "Moonrise", "Snow coming"][i], scene, minutes: Double(i + 1) * 60)
+            }
+        }
+        samplePeople = [
+            SocialPerson(username: "dana_w", displayName: "Dana Whitfield", iFollow: true, followsMe: true),
+            SocialPerson(username: "sam_okafor", displayName: "Sam Okafor", followsMe: true),
+            SocialPerson(username: "priya_nair", displayName: "Priya Nair", iFollow: true, followsMe: true),
+            SocialPerson(username: "river_guide", displayName: "@river_guide", followsMe: true, requested: true)
+        ]
+        if page == "article" || page == "mail" {
+            var article = post(45, "ana_reyes", "Ana Reyes",
+                "The first real storm of the year does not arrive so much as settle. By noon the ridge is gone and the lots are full.\n\nWhat follows is what we carry, and why each thing earned its place.",
+                "storm4", minutes: 60)
+            article.title = "Winter on the Wasatch front"
+            article.articleSubtitle = ""
+            article.groupName = "Trail Crew"
+            forYou = [article]
+            if page == "mail" { sampleSubscriptions.insert(article.author) }
+        }
+        sampleRequests = ["priya_nair": UUID()]
+        seedSampleRelationships(following: page == "article" ? ["dana_w", "priya_nair"] : ["dana_w", "ana_reyes", "priya_nair"])
+        onEditProfile = { [weak self] in self?.notice = "Edit profile" }
+        onShareProfile = { [weak self] in self?.notice = "Share profile" }
+        onMessage = { [weak self] _ in self?.notice = "Message" }
         stories = [("ana_reyes", "Ana Reyes", "dusk4"), ("dana_w", "Dana Whitfield", "forest"), ("sam_okafor", "Sam Okafor", "lake"),
                    ("priya_nair", "Priya Nair", "dawn4")]
             .enumerated().map { n, s in
@@ -83,6 +119,110 @@ extension SocialModel {
         }
         me = me ?? "maya_c"
         debugPage = page
+    }
+}
+
+extension SocialModel {
+    public static func isolatedSample(_ state: String, page: String?) -> SocialModel {
+        let server = RestSocialServer(base: URL(string: "https://social.invalid")!, publishableKey: "",
+                                      token: { throw SocialError.signedOut }, username: { nil })
+        let model = SocialModel(server: server)
+        model.applyDebugState(state, page: page)
+        return model
+    }
+
+    public func sampleArticleMail() throws -> [ArticleInboxItem] {
+        guard usesHomeSample else { return [] }
+        return try forYou.filter { $0.isArticle && sampleSubscriptions.contains($0.author) }.map { post in
+            let fields = ["id": post.id.uuidString, "handle": post.author, "title": post.headline,
+                          "subtitle": post.articleSubtitle ?? "", "excerpt": post.body,
+                          "publishedAt": ISO8601DateFormatter().string(from: post.date), "groupName": post.groupName ?? ""]
+            return try JSONDecoder().decode(ArticleInboxItem.self, from: JSONEncoder().encode(fields))
+        }
+    }
+
+    func sampleLog() -> ActivityLog {
+        if let requestLog { return requestLog }
+        let log = ActivityLog(directory: nil)
+        let owner = "sample"
+        accountID = owner
+        log.activate(owner: owner)
+        requestLog = log
+        if let id = sampleRequests["priya_nair"], let post = following.first {
+            let now = Date()
+            let like = SocialActivity(kind: .like, id: UUID(), username: "ana_reyes", displayName: "Ana and 3 others",
+                                      post: post.id, postSnippet: "Sunrise at the pass", date: now.addingTimeInterval(-720))
+            let request = SocialActivity(kind: .request, id: id, username: "priya_nair", displayName: "Priya", date: now.addingTimeInterval(-86400))
+            log.record([SocialNotifications.note(like), SocialNotifications.note(request)], owner: owner)
+            log.recordDelivered(id: "mention", title: "Sam mentioned you in gear", body: "Can you bring the stove?",
+                                target: .init(module: .messages, kind: "room", item: "sample"), kind: "mention", date: now.addingTimeInterval(-2400))
+        }
+        return log
+    }
+}
+
+/// A local request passes through the same category, payload decoder and handler as iOS.
+/// No notification centre, persistent cursor or account session is involved.
+public struct SocialDebugAlerts: View {
+    let model: SocialModel
+    let page: String
+    let close: () -> Void
+    @State private var expanded: Bool
+    private let log: ActivityLog
+
+    public init(model: SocialModel, page: String, close: @escaping () -> Void) {
+        self.model = model
+        self.page = page
+        self.close = close
+        log = model.sampleLog()
+        _expanded = State(initialValue: page == "m-ntf2")
+    }
+
+    public var body: some View {
+        if page == "activity" {
+            ActivityView(localLog: log, localAction: { target, action in
+                await SocialNotifications.respond(action, target: target, model: model, owner: log.owner)
+            }, onOpen: { entry in
+                if entry.module == .social { Task { _ = await model.open(entry.target, request: UUID()) } }
+                close()
+            }, onClose: close)
+        } else {
+            ZStack {
+                Backdrop().ignoresSafeArea()
+                VStack(spacing: Space.s3) {
+                    Text("Friday, December 25").font(Typeface.headline)
+                    Text("9:41").font(Typeface.heroNumber)
+                    Spacer()
+                    if let entry = log.entries.first(where: { $0.target.kind == "request" }) {
+                        let category = NotificationHub.category([.approve])
+                        let request = AlertRequest.make(id: entry.id, title: entry.title, from: "Social", body: "",
+                            thread: "people", target: entry.target.owned(by: log.owner), category: category.identifier, at: nil)
+                        if expanded {
+                            VStack(spacing: 0) {
+                                ForEach(category.actions, id: \.identifier) { button in
+                                    Button(button.title, systemImage: button.identifier == NotificationAction.approve.identifier ? "checkmark" : "xmark") {
+                                        guard let target = NotificationTarget(userInfo: request.content.userInfo),
+                                              let action = NotificationAction(identifier: button.identifier) else { return }
+                                        Task { await SocialNotifications.respond(action, target: target, model: model, owner: log.owner) }
+                                    }
+                                }
+                            }.buttonStyle(PostMenuButton()).labelStyle(PostMenuLabel())
+                                .frame(width: Metric.headerButton * 6).neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile))
+                        } else {
+                            Text("Social · Ana and 3 others liked your post").itemCard()
+                            Button { expanded = true } label: {
+                                VStack(alignment: .leading) {
+                                    Text("Social · " + request.content.title).font(Typeface.headline)
+                                    Text("Hold to approve").font(Typeface.caption)
+                                }.frame(maxWidth: .infinity, alignment: .leading).itemCard()
+                            }.onLongPressGesture { expanded = true }
+                        }
+                    }
+                    Spacer()
+                    HeaderPill("Close", action: close)
+                }.padding(Space.s4)
+            }.foregroundStyle(Theme.current.textPrimary.color)
+        }
     }
 }
 

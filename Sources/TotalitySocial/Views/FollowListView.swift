@@ -9,6 +9,8 @@ struct FollowListView: View {
     let model: SocialModel
     let username: String
     let open: (SocialHomeView.Route) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var scene
     @Environment(\.dismiss) private var dismiss
     @State private var refresher = Refresher()
     @State private var list: FollowList
@@ -40,14 +42,19 @@ struct FollowListView: View {
     var body: some View {
         page(scrolling: true)
         .hidesNavigationBar()
-        .task { profile = try? await model.profile(username) }
+        .onChange(of: scene) { _, next in
+            guard !list.isMine else { return }
+            if next == .active { Task { await list.reload(query: query) } }
+            else { list.discard() }
+        }
+        .onChange(of: model.me) { _, _ in list.discard() }
         .task(id: Request(followers: list.showingFollowers, query: query)) {
             refresher.add("follow list") { await list.reload(query: query, reportNotice: false) }
             if !query.isEmpty { try? await Task.sleep(for: Motion.askingPause) }
             guard !Task.isCancelled else { return }
             await list.reload(query: query)
         }
-        .onDisappear { refresher.remove("follow list") }
+        .onDisappear { refresher.remove("follow list"); if !list.isMine { list.discard() } }
         .sheet(item: $acting) { person in
             PersonActionsSheet(list: list, person: person, onFollowers: list.showingFollowers) { acting = nil }
         }
@@ -64,13 +71,17 @@ struct FollowListView: View {
     func page(scrolling: Bool) -> some View {
         VStack(spacing: Space.s3) {
             header
-            tabs
-            SearchBox(list.showingFollowers ? "Search followers" : "Search following", text: $query)
+            if list.restricted, let current = list.profile {
+                Text("\(current.followers) followers   \(current.following) following").font(Typeface.callout)
+            } else {
+                SearchBox(list.showingFollowers ? "Search followers" : "Search following", text: $query)
+            }
             if scrolling {
                 PageScroll {
                     RefreshStatusLine(refresher)
                     content.padding(.bottom, Space.s5)
                 }
+                .clippedAboveBar()
                 .topScrollFade()
                 .scrollDismissesKeyboard(.interactively)
                 .pullsToRefresh(with: refresher)
@@ -88,27 +99,11 @@ struct FollowListView: View {
         let theme = Theme.current
         return HStack(spacing: Space.s3) {
             HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
-            VStack(spacing: 0) {
-                Text(profile?.name ?? username).font(Typeface.title).foregroundStyle(theme.textPrimary.color)
-                    .accessibilityAddTraits(.isHeader)
-                Text(Handle.display(username)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-            }
-            .lineLimit(1)
-            .frame(maxWidth: .infinity)
-            .accessibilityElement(children: .combine)
+            Text(list.showingFollowers ? "Followers" : "Following")
+                .font(Typeface.screenTitle).foregroundStyle(theme.textPrimary.color)
+                .accessibilityAddTraits(.isHeader).frame(maxWidth: .infinity)
             Color.clear.frame(width: Metric.headerButton, height: Metric.headerButton).accessibilityHidden(true)
         }
-    }
-
-    private var tabs: some View {
-        WordTabs([true, false], selection: Binding(get: { list.showingFollowers }, set: { list.showingFollowers = $0 })) { followers in
-            followers ? count(profile?.followers, profile?.followers == 1 ? "Follower" : "Followers") : count(profile?.following, "Following")
-        }
-    }
-
-    private func count(_ value: Int?, _ label: String) -> String {
-        guard let value else { return label }
-        return "\(value) \(label)"
     }
 
     @ViewBuilder
@@ -121,19 +116,24 @@ struct FollowListView: View {
                 Task { await list.reload(query: query) }
             }
         case .ready:
-            if list.people.isEmpty {
+            if list.restricted {
+                EmptyFeed(systemImage: "lock", title: "This account is private")
+            } else if list.people.isEmpty {
                 empty
             } else {
-                LazyVStack(spacing: Space.s3) {
+                GlassGroup {
+                LazyVStack(spacing: 0) {
                     if !query.isEmpty {
                         Text(list.people.count == 1 ? "1 match" : "\(list.people.count)\(list.hasMore ? "+" : "") matches")
                             .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     ForEach(list.people) { person in
+                        if person.id != list.people.first?.id { Divider() }
                         row(person)
                             .onAppear { if person == list.people.last { Task { await list.loadMore() } } }
                     }
+                }
                 }
                 // Leave room for the cards' shadows at the edge of the scroll view.
                 .padding(.vertical, Space.s2)
@@ -158,21 +158,19 @@ struct FollowListView: View {
         let theme = Theme.current
         let relationship = Relationship(person, me: model.me)
         let tags = Self.tags(person, isMine: list.isMine, closeFriends: model.closeFriends)
-        return HStack(spacing: Space.s2) {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2))
+            : AnyLayout(HStackLayout(spacing: Space.s2))
+        return layout {
             Button { open(.profile(person.username)) } label: {
                 HStack(spacing: Space.s3) {
                     PersonFace(photo: list.photos[person.username] ?? model.photos[person.username], name: person.name, diameter: Metric.headerButton)
                     VStack(alignment: .leading, spacing: Space.s1 / 2) {
                         Text(person.name).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
-                            .lineLimit(1)
-                        Text(Handle.display(person.username)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        if !tags.isEmpty {
-                            HStack(spacing: Space.s1) {
-                                ForEach(tags, id: \.self) { TagBadge(tag: $0) }
-                            }
-                            .padding(.top, Space.s1 / 2)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                        if person.requested {
+                            Text("Private").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                        } else if tags.contains(.closeFriend) || tags.contains(.muted) {
+                            Text(tags.map(\.title).joined(separator: " · ")).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                         }
                     }
                     .layoutPriority(1)
@@ -182,14 +180,20 @@ struct FollowListView: View {
             }
             .buttonStyle(SoftPress())
             .accessibilityElement(children: .combine)
-            relationshipButton(relationship, person)
-            if list.isMine {
-                HeaderButton("More for \(person.name)", systemImage: "ellipsis") { acting = person }
+            if tags.contains(.closeFriend) {
+                HeaderButton("More for \(person.name)", systemImage: "star") { acting = person }
+            } else {
+                relationshipButton(relationship, person)
             }
         }
-        .padding(.vertical, Space.s3)
-        .padding(.horizontal, Space.s4)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+        .padding(.vertical, Space.s2)
+        .contextMenu {
+            if list.isMine {
+                Button("More", systemImage: "ellipsis") { acting = person }
+                if person.iFollow { Button("Unfollow", role: .destructive) { confirmingUnfollow = person } }
+            }
+        }
+        .accessibilityAction(named: "More") { if list.isMine { acting = person } }
     }
 
     /// The small tags under a row's @username. Close friend comes only from your own Close-friends set,
@@ -238,7 +242,7 @@ struct FollowListView: View {
         case .follow:
             RowButton(title: relationship.title, style: .accentText) { Task { await list.setFollowing(true, person) } }
         case .followBack:
-            RowButton(title: relationship.title, style: .filled) { Task { await list.setFollowing(true, person) } }
+            RowButton(title: "Follow", style: .filled) { Task { await list.setFollowing(true, person) } }
         }
     }
 }

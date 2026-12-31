@@ -15,6 +15,7 @@ public struct SocialFollowerDirectory: FollowerDirectory {
     public func followers(matching typed: String, limit: Int) async throws -> [ProfileSuggestion] {
         guard let me = await username() else { return [] }
         let found = try await server.people(of: me, followers: true, query: typed, after: nil, limit: min(max(limit, 1), 20))
+        guard await username() == me, !Task.isCancelled else { return [] }
         return found.map { ProfileSuggestion(handle: $0.username, displayName: $0.displayName) }
     }
 
@@ -25,6 +26,7 @@ public struct SocialFollowerDirectory: FollowerDirectory {
             let found = try await server.people(of: me, followers: true, query: name, after: nil, limit: 20)
             if found.contains(where: { $0.username == name }) { follow.insert(name) }
         }
+        guard await username() == me, !Task.isCancelled else { return [] }
         return follow
     }
 }

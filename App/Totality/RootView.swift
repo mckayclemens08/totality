@@ -231,7 +231,9 @@ struct RootView: View {
         let mailFixture = request.module == .mail && [.empty, .loading, .failed, .offline].contains(request.state)
         let peopleFixture = request.module == .contacts && [.empty, .loading, .failed, .offline].contains(request.state)
         let docsFixture = request.module == .groups && (request.scrollPosition == "gdocs" || request.scrollPosition == "access") && request.state != .normal
-        guard docsFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
+        let socialFixture = request.state != .normal && (request.module == .social || request.screen == "activity"
+            || (request.screen == "notifications" && ["lock", "m-ntf2"].contains(request.scrollPosition ?? "")))
+        guard docsFixture || socialFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
         return DebugScreenLaunch(screen: request.screen, state: .sample,
                                  scrollPosition: request.scrollPosition, facesPath: request.facesPath)
     }
@@ -1990,10 +1992,14 @@ struct RootView: View {
                         applyDebugState(DebugScreenLaunch(screen: "home", state: .sample, scrollPosition: nil, facesPath: debugLaunch.facesPath))
                         showingHandoverDebug = true
                     case "activity":
-                        showingActivity = true
+                        if debugLaunch.state == .sample {
+                            social = makeSocial()
+                            showingNotificationsDebug = true
+                        } else { showingActivity = true }
                     case "outbox":
                         showingOutbox = true
                     case "notifications":
+                        if debugLaunch.state == .sample { social = makeSocial() }
                         showingNotificationsDebug = true
                     case "report":
                         showingReportDebug = true
@@ -2007,7 +2013,10 @@ struct RootView: View {
                         if let target = debugLaunch.contentTarget {
                             prepareContent()
                             applyDebugState(debugLaunch)
-                            if let documentPage, let debugDocument {
+                            if target.module == .reader, debugLaunch.scrollPosition == "article", debugLaunch.state == .sample {
+                                if social == nil { social = makeSocial() }
+                                open = .social
+                            } else if let documentPage, let debugDocument {
                                 debugDocumentSheet = DebugDocumentSheet(id: documentPage, model: debugDocument)
                             } else if target.module == .groups, debugLaunch.scrollPosition != nil {
                                 homeGroup = GroupsModel.debugTrailCrew
@@ -2243,6 +2252,12 @@ struct RootView: View {
             MailHomeView(
                 model: mail.current, onClose: closeModule, onOpenLink: openMailLink,
                 loadArticles: {
+                    #if DEBUG
+                    if let debugLaunch, debugLaunch.state != .normal {
+                        if social == nil { social = makeSocial() }
+                        return try social?.sampleArticleMail() ?? []
+                    }
+                    #endif
                     guard let server = makeArticleServer() else { return [] }
                     return try await server.articleMail()
                 },
@@ -2252,6 +2267,12 @@ struct RootView: View {
                     bringUp(.social)
                 },
                 unsubscribeArticle: { handle in
+                    #if DEBUG
+                    if let debugLaunch, debugLaunch.state != .normal {
+                        _ = try await social?.articleSubscription(handle, subscribe: false)
+                        return
+                    }
+                    #endif
                     guard let server = makeArticleServer() else { throw SocialError.signedOut }
                     _ = try await server.articleSubscription(handle, subscribe: false)
                 },
@@ -2465,6 +2486,12 @@ struct RootView: View {
                 contacts?.sampleSettings { showingContactsSettingsDebug = false }
             }
             .sheet(isPresented: $showingNotificationsDebug) {
+                if let social, let launch = debugLaunch, launch.state == .sample,
+                   launch.screen == "activity" || ["lock", "m-ntf2"].contains(launch.scrollPosition ?? "") {
+                    SocialDebugAlerts(model: social, page: launch.scrollPosition ?? "activity") {
+                        showingNotificationsDebug = false
+                    }
+                } else {
                 NavigationStack {
                     NotificationsSettingsView(hub: .shared)
                         .toolbar {
@@ -2472,6 +2499,7 @@ struct RootView: View {
                                 Button("Close") { showingNotificationsDebug = false }
                             }
                         }
+                }
                 }
             }
             .sheet(isPresented: $showingReportDebug) {
@@ -4487,10 +4515,11 @@ struct RootView: View {
         #if DEBUG
         // With `-as`, Social is given an address that goes nowhere and no Messages, so nothing reaches the
         // network or the account. Seeded before any Home refresh can start, and again if it's recreated.
-        if let debugLaunch, debugLaunch.state != .normal, let nowhere = URL(string: "https://social.invalid") {
-            let still = SocialModel(server: RestSocialServer(base: nowhere, publishableKey: "", token: { "" }, username: { nil }))
-            still.applyDebugState(debugLaunch.state.rawValue,
-                                  page: debugLaunch.module == .social ? debugLaunch.scrollPosition : nil)
+        if let debugLaunch, debugLaunch.state != .normal {
+            let page = debugLaunch.module == .mail ? "mail" : debugLaunch.scrollPosition
+            let state = debugLaunch.module == .social || debugLaunch.isSpecialScreen
+                ? requestedDebugLaunch?.state ?? debugLaunch.state : debugLaunch.state
+            let still = SocialModel.isolatedSample(state.rawValue, page: page)
             return still
         }
         #endif

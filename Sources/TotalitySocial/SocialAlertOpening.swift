@@ -53,6 +53,14 @@ extension SocialModel: AlertOpening {
             return .notHere
         case "request", "followRequest":
             guard !target.item.isEmpty else { return .gone("This request is no longer here.") }
+            if !followRequests.contains(target.item), !usesHomeSample {
+                if let current = try? await server.profile(target.item), current.followsMe {
+                    guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
+                    requestedProfile = target.item
+                    return .opened
+                }
+                await loadFollowRequests()
+            }
             if followRequests.contains(target.item) {
                 guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
                 requestedFollowRequest = target.item

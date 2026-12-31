@@ -24,7 +24,7 @@ public struct NotificationKind: Hashable, Codable, Sendable, Identifiable {
 /// What a lock-screen button does. A module offers only the ones that make sense for it, and handles
 /// them itself.
 public enum NotificationAction: String, Codable, Sendable, CaseIterable {
-    case reply, markRead, done, snoozeShort, snoozeMorning, approve, snoozeTen, open
+    case reply, markRead, done, snoozeShort, snoozeMorning, approve, decline, snoozeTen, open
 
     /// The identifier iOS knows the button by.
     public var identifier: String { "totality.action." + rawValue }
@@ -42,13 +42,14 @@ public enum NotificationAction: String, Codable, Sendable, CaseIterable {
         case .snoozeShort: "Snooze 15 minutes"
         case .snoozeMorning: "Snooze until 9 AM"
         case .approve: "Approve"
+        case .decline: "Decline"
         case .snoozeTen: "Snooze 10 min"
         case .open: "Open"
         }
     }
 
     /// Whether the button needs the phone unlocked. Replying and approving act for the person, so they do.
-    public var needsUnlock: Bool { self == .reply || self == .approve }
+    public var needsUnlock: Bool { self == .reply || self == .approve || self == .decline }
 }
 
 /// Where tapping an alert goes: a module and one thing in it, such as a chat, a post or a profile. Only

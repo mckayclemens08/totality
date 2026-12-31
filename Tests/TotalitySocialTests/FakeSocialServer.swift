@@ -29,6 +29,9 @@ final class FakeSocialWorld: @unchecked Sendable {
     var blocks: [String: Set<UUID>] = [:]
     var reports: [(from: String, about: String, post: UUID?, comment: UUID?, reason: String)] = []
     var requests: [String: Set<String>] = [:]
+    var requestIDs: [[String]: UUID] = [:]
+    var subscriptions: Set<[String]> = []
+    var mail: [String: [UUID]] = [:]
     var ids: [String: UUID] = [:]
     /// Display names, for lists that show them.
     var names: [String: String] = [:]
@@ -169,6 +172,16 @@ struct FakeSocial: SocialServer {
     }
 
     /// As `private.group_article_guard` does: the page's list counts at that moment, for a new article and for a change.
+    func articleSubscription(_ handle: String, subscribe: Bool?) async throws -> Bool {
+        world.lock.withLock {
+            let key = [me, handle]
+            if let subscribe {
+                if subscribe { world.subscriptions.insert(key) } else { world.subscriptions.remove(key) }
+            }
+            return world.subscriptions.contains(key)
+        }
+    }
+
     func publishArticle(title: String, subtitle: String, body: String, tags: [String], media: [PostMedia],
                         replacing: UUID?, group: UUID?) async throws -> UUID {
         try world.lock.withLock {
@@ -191,6 +204,9 @@ struct FakeSocial: SocialServer {
             post.groupName = group.flatMap { world.groupPages[$0]?.name }
             world.posts[id] = .init(post: post)
             world.articleGroups[id] = group
+            for pair in world.subscriptions where pair[1] == me {
+                world.mail[pair[0], default: []].append(id)
+            }
             return id
         }
     }
@@ -297,7 +313,9 @@ struct FakeSocial: SocialServer {
         try world.lock.withLock {
             guard world.people.contains(username) else { throw SocialError.refused("That person isn't on Totality.") }
             if follow, world.settings[username]?.privateAccount == true {
-                world.requests[username, default: []].insert(me)
+                if world.requests[username, default: []].insert(me).inserted {
+                    world.requestIDs[[me, username]] = UUID()
+                }
             } else if follow {
                 world.follows.insert([me, username])
             } else {
@@ -345,6 +363,16 @@ struct FakeSocial: SocialServer {
 
     func settings() async throws -> SocialSettings { world.lock.withLock { world.settings[me] ?? SocialSettings() } }
     func save(_ settings: SocialSettings) async throws { world.lock.withLock { world.settings[me] = settings } }
+    func pendingRequest(_ username: String, id: UUID) async throws -> Bool {
+        world.lock.withLock { world.requests[me]?.contains(username) == true && world.requestIDs[[username, me]] == id }
+    }
+
+    func declineRequest(_ username: String, id: UUID) async throws {
+        world.lock.withLock {
+            if world.requestIDs[[username, me]] == id { world.requests[me]?.remove(username) }
+        }
+    }
+
     func followRequests() async throws -> [String] { world.lock.withLock { (world.requests[me] ?? []).sorted() } }
     func approveFollower(_ username: String) async throws {
         world.lock.withLock {

@@ -387,8 +387,10 @@ public final class NotificationHub: NSObject {
         _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
     }
 
-    nonisolated static func category(_ actions: [NotificationAction]) -> UNNotificationCategory {
-        let buttons: [UNNotificationAction] = actions.map { action in
+    public nonisolated static func category(_ actions: [NotificationAction]) -> UNNotificationCategory {
+        // Keep the installed category identifier, including for notifications already delivered.
+        let choices = actions == [.approve] ? [NotificationAction.approve, .decline] : actions
+        let buttons: [UNNotificationAction] = choices.map { action in
             var options: UNNotificationActionOptions = action.needsUnlock ? [.authenticationRequired] : []
             if action == .open { options.insert(.foreground) }
             if action == .reply {
@@ -487,6 +489,11 @@ extension NotificationHub: UNUserNotificationCenterDelegate {
         let text = (response as? UNTextInputNotificationResponse)?.userText
         Task { @MainActor in
             if resolvedAction != nil { await AppRefresh.shared.beginBackgroundWork() }
+            if target.module == .social, resolvedAction == nil, target.owner == self.owner,
+               identifier.hasPrefix("totality.social.") {
+                self.activity.markRead(String(identifier.dropFirst("totality.".count)))
+                await self.updateBadge()
+            }
             await self.respond(to: target, action: resolvedAction, text: text)
             // A button finished the job, so the alert leaves the lock screen.
             if resolvedAction != nil {
