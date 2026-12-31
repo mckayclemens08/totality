@@ -211,9 +211,9 @@ struct PublicFormSheet: View {
         loaded = true
     }
 
-    /// Asked from the room just before a form opens to the public, as for a page.
+    /// Asked from the room just before a form opens to the public. Editors may open one (docs/publishing-spec.md).
     private func mayOpen() async -> Bool {
-        guard let refusal = await RightsCheck.ask(freshLevel, atLeast: 75).refusal else { return true }
+        guard let refusal = await RightsCheck.ask(freshLevel, atLeast: 50).refusal else { return true }
         problem = refusal
         return false
     }
