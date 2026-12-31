@@ -7,6 +7,13 @@ enum ExportFormat: String, CaseIterable, Identifiable {
     case pdf, word, markdown
 
     var id: String { rawValue }
+    var shortName: String {
+        switch self {
+        case .pdf: "PDF"
+        case .word: "Word"
+        case .markdown: "Markdown"
+        }
+    }
     var name: String {
         switch self {
         case .pdf: "PDF"
@@ -88,44 +95,32 @@ struct ExportSheet: View {
     var body: some View {
         let theme = Theme.current
         NavigationStack {
-            VStack(spacing: 0) {
-                ModuleHeader("Export", backTitle: "Cancel", onBack: { dismiss() }) {
-                    if case .working = phase {
-                        ProgressView().accessibilityLabel("Making the file")
-                    } else {
-                        HeaderPill("Export", isProminent: true) {
-                            if isJournal { confirmsCopy = true }
-                            else { Task { await export() } }
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    HStack(spacing: Space.s2) {
+                        ForEach(ExportFormat.allCases) { choice in
+                            FilterPill(choice.shortName, isSelected: selectedFormat == choice) {
+                                if isJournal { journalFormat = choice } else { format = choice }
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    if !isJournal, format != .markdown {
+                        GlassGroup {
+                            VStack(spacing: 0) {
+                                ForEach(ExportTemplate.allCases) { choice in
+                                    if choice != ExportTemplate.allCases.first { RowLine() }
+                                    templateRow(choice)
+                                }
+                            }
+                        }
+                        GlassGroup {
+                            PickerRow("Paper", selection: $paper) {
+                                ForEach(PaperSize.allCases) { Text($0.name).tag($0) }
+                            }
+                            .padding(.vertical, Space.s2)
                         }
                     }
-                }
-                .padding(.horizontal, Space.s4)
-                .padding(.top, Space.s2)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Space.s3) {
-                        VStack(alignment: .leading, spacing: Space.s2) {
-                            GlassGroup {
-                                VStack(alignment: .leading, spacing: Space.s3) {
-                                    PickerRow("Format", selection: isJournal ? $journalFormat : $format) {
-                                        ForEach(ExportFormat.allCases) { Text($0.name).tag($0) }
-                                    }
-                                    if !isJournal, format != .markdown {
-                                        PickerRow("Layout", selection: $template) {
-                                            ForEach(ExportTemplate.allCases) { Text($0.name).tag($0) }
-                                        }
-                                        PickerRow("Paper", selection: $paper) {
-                                            ForEach(PaperSize.allCases) { Text($0.name).tag($0) }
-                                        }
-                                    }
-                                }
-                                .padding(.vertical, Space.s2)
-                            }
-                            if !isJournal {
-                                Text(format == .markdown ? "Exports the doc's raw Markdown text as a .md file." : template.detail)
-                                .font(Typeface.caption)
-                                .foregroundStyle(Theme.current.textSecondary.color)
-                            }
-                        }
                         if let first = journalDays.first.flatMap(Self.date), let last = journalDays.last.flatMap(Self.date) {
                             VStack(alignment: .leading, spacing: Space.s2) {
                                 GlassGroup {
@@ -152,7 +147,7 @@ struct ExportSheet: View {
                                 GlassGroup {
                                     Toggle("Every doc in this folder", isOn: $chapters)
                                 }
-                                Text("The \(siblings.count) docs in this folder go in as chapters, in title order, each on a new page. Number their titles, like 01 Opening, to set the order.")
+                                Text("\(siblings.count) docs, as chapters in title order.")
                                     .font(Typeface.caption)
                                     .foregroundStyle(Theme.current.textSecondary.color)
                             }
@@ -181,8 +176,21 @@ struct ExportSheet: View {
                     .padding(Space.s4)
                 }
                 .topScrollFade()
-            }
+                .safeAreaInset(edge: .bottom) {
+                    Group {
+                        if case .working = phase {
+                            ProgressView().accessibilityLabel("Making the file")
+                        } else {
+                            HeaderPill("Export", isProminent: true, expands: true) {
+                                if isJournal { confirmsCopy = true }
+                                else { Task { await export() } }
+                            }
+                        }
+                    }
+                    .padding(Space.s4)
+                }
             .background(Backdrop())
+            .sheetHeader("Export", onClose: { dismiss() })
             .tint(Theme.current.accent.color)
             #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
@@ -196,9 +204,26 @@ struct ExportSheet: View {
             .savesFile(
                 isPresented: $saving, file,
                 named: "\(Self.filename(isJournal ? "Journal" : item.displayTitle)).\(selectedFormat.fileExtension)",
-                type: selectedFormat.contentType, onSaved: { dismiss() }
+                type: selectedFormat.contentType, onDone: { file = nil }, onSaved: { dismiss() }
             )
         }
+    }
+
+    private func templateRow(_ choice: ExportTemplate) -> some View {
+        Button { template = choice } label: {
+            HStack {
+                Text(choice.name)
+                Spacer()
+                Image(systemName: template == choice ? "checkmark.circle.fill" : "circle")
+                    .font(Typeface.title)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: Metric.headerButton)
+            .padding(.vertical, Space.s2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(template == choice ? .isSelected : [])
     }
 
     private func export(confirmed: Bool = false) async {

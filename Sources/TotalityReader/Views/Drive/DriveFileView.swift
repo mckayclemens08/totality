@@ -198,6 +198,7 @@ struct DriveTextEditor: View {
                     Button("Keep Editing", role: .cancel) {}
                 }
                 .alert("Not saved", isPresented: failureShown) {
+                    Button("Try again") { Task { await save() } }
                     Button("OK", role: .cancel) { failure = nil }
                 } message: {
                     Text(failure ?? "")

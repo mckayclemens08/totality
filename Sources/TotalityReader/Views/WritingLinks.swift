@@ -363,6 +363,9 @@ struct VersionHistorySheet: View {
     }
 
     @State private var phase = Phase.loading
+    @State private var shown: DocVersion?
+    @State private var restoring: DocVersion?
+    @State private var restoreFailed = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -386,16 +389,22 @@ struct VersionHistorySheet: View {
                     )
                 case .loaded(let versions):
                     List {
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            Text("Now").font(Typeface.headline)
+                            Text("You").font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                        }
+                        .glassGroupRow(.first)
                         ForEach(versions) { version in
-                            NavigationLink {
-                                VersionView(item: item, version: version, model: model) {
-                                    await onRestored()
-                                    dismiss()
+                            HStack(spacing: Space.s2) {
+                                Button { shown = version } label: {
+                                    VersionRow(version: version, current: item)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
                                 }
-                            } label: {
-                                VersionRow(version: version, current: item)
+                                .buttonStyle(.plain)
+                                HeaderPill("Restore") { restoring = version }
                             }
-                            .glassGroupRow(GlassGroupPosition(version, in: versions))
+                            .glassGroupRow(version.id == versions.last?.id ? .last : .middle)
                         }
                         ListNote("Versions are sealed and sync across your devices. Recent ones are all here. Further back, fewer are kept.")
                     }
@@ -404,8 +413,43 @@ struct VersionHistorySheet: View {
                     .scrollContentBackground(.hidden)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Backdrop())
-            .sheetHeader("Version history", close: "Done", onClose: { dismiss() })
+            .safeAreaInset(edge: .top) {
+                ModuleHeader("Versions", backTitle: "Back", onBack: { dismiss() }) { EmptyView() }
+                    .padding(.horizontal, Space.s4)
+                    .padding(.top, Space.s2)
+            }
+            #if os(iOS)
+            .toolbar(.hidden, for: .navigationBar)
+            #endif
+            .navigationDestination(item: $shown) { version in
+                VersionView(item: item, version: version, model: model) {
+                    await onRestored()
+                    dismiss()
+                }
+            }
+            .confirmationDialog(
+                "Restore this version?", isPresented: Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } }),
+                titleVisibility: .visible, presenting: restoring
+            ) { version in
+                Button("Restore") {
+                    Task {
+                        if await model.restoreVersion(version, of: item.id) {
+                            await onRestored()
+                            dismiss()
+                        } else {
+                            restoreFailed = true
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("What the doc says now is kept as a version first.")
+            }
+            .alert("That version couldn't be restored", isPresented: $restoreFailed) {
+                Button("OK", role: .cancel) {}
+            }
         }
         .task {
             do {
@@ -417,9 +461,7 @@ struct VersionHistorySheet: View {
     }
 
     static func detail(_ version: DocVersion, current: ReaderItem) -> String {
-        let words = version.words == 1 ? "1 word" : "\(version.words.formatted()) words"
-        var parts = [words]
-        if let author = version.author, !author.isEmpty { parts.append(author) }
+        var parts = [version.author.flatMap { $0.isEmpty ? nil : $0 } ?? "You"]
         if version.title != current.title && !version.title.isEmpty { parts.append("titled \(version.title)") }
         return parts.joined(separator: " · ")
     }
@@ -458,8 +500,8 @@ struct VersionRow: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s1) {
-            Text(version.savedAt.formatted(date: .abbreviated, time: .shortened))
-                .font(Typeface.body)
+            Text(VersionDate.label(version.savedAt))
+                .font(Typeface.headline)
                 .foregroundStyle(theme.textPrimary.color)
             Text(VersionHistorySheet.detail(version, current: current))
                 .font(Typeface.caption)

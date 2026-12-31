@@ -85,7 +85,7 @@ import TotalityUI
             let tools = VStack(alignment: .leading, spacing: Space.s4) {
                 WritingFindBar(controller: WritingEditorController(), onClose: {})
                 WritingCountsLine(stats: counts, docTarget: 80_000, goals: goals)
-                WritingOutline(headings: [], onJump: { _ in }, onFold: { _ in }, onClose: {})
+                WritingOutline(headings: [], onJump: { _ in }, onFold: { _ in }, onClose: {}, folded: .constant([]))
                     .frame(height: 260)
             }
             .padding(.top, Space.s4)

@@ -830,6 +830,11 @@ public final class ReaderModel {
         return found
     }
 
+    // MARK: Unsaved writing
+
+    /// Docs whose last save failed. In memory only, for as long as this account is open.
+    var unsavedNotes: [UUID: UnsavedNote] = [:]
+
     // MARK: Versions
 
     public func versions(of id: UUID) async throws -> [DocVersion] {
