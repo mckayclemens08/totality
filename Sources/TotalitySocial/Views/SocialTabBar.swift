@@ -45,69 +45,10 @@ enum SocialTab: CaseIterable, Identifiable, Hashable {
     }
 }
 
-/// A floating glass capsule with the current tab highlighted and compose in the middle.
-struct SocialTabBar: View {
-    let selected: SocialTab
-    let feedTitle: String
-    let me: String?
-    let onSelect: (SocialTab) -> Void
-
-    var body: some View {
-        capsule
-            .padding(.horizontal, Space.s4)
-            .padding(.top, Space.s2)
-            .padding(.bottom, Space.s1)
-            .frame(maxWidth: .infinity)
-    }
-
-    /// Five plain icons, the current one in a filled circle; the + is an icon like the rest
-    /// (approved redesign, 2026-12-05). Icons never turn into words (owner, 2026-12-06).
-    private var capsule: some View {
-        HStack(spacing: Space.s2) {
-            ForEach(SocialTab.allCases) { tab in
-                TabItem(
-                    tab: tab,
-                    title: tab == .feed ? feedTitle : tab.title,
-                    isSelected: tab == selected
-                ) { onSelect(tab) }
-                .disabled(tab.destination(me: me) == nil)
-            }
-        }
-        .padding(Space.s1)
-        .neumorphic(.raised, in: Capsule())
-    }
-}
-
-private struct TabItem: View {
-    let tab: SocialTab
-    let title: String
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        let theme = Theme.current
-        Button(action: action) {
-            Image(systemName: tab.systemImage)
-                .font(Typeface.headline)
-                .fixedIcon()
-                .frame(width: Metric.headerButton)
-            .foregroundStyle(isSelected ? theme.accentOn.color : theme.textPrimary.color)
-            .frame(minHeight: Metric.headerButton)
-            .background {
-                if isSelected { Capsule().fill(theme.accent.color) }
-            }
-            .contentShape(Capsule())
-        }
-        .buttonStyle(SoftPress())
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-/// The public posts you saved, on their own as the Saved tab. Only you see them. A timeline like a profile:
-/// each post keeps its own form and its author, newest save first (approved redesign, 2026-12-05).
+/// The posts you saved, as a grid. Only you see them.
 struct SavedPostsView: View {
     let model: SocialModel
+    let onBack: () -> Void
     let open: (SocialHomeView.Route) -> Void
     @State private var filter = Filter.all
 
@@ -126,31 +67,105 @@ struct SavedPostsView: View {
     var body: some View {
         let shown = model.saved.filter(filter.includes)
         ScrollView {
-            VStack(alignment: .leading, spacing: Space.s4) {
-                ScreenTitle("Saved")
-                RefreshStatusLine(model.savedRefresher)
-                WordTabs(Filter.allCases, selection: $filter) { $0.rawValue }
-                if !model.savedLoaded && model.saved.isEmpty {
-                    LoadingGrid()
-                } else if shown.isEmpty {
-                    EmptyFeed(systemImage: "bookmark", title: filter == .all ? "Nothing saved yet" : "No saved \(filter.rawValue.lowercased()) yet",
-                              detail: "Only you can see what you saved.")
-                        .frame(maxWidth: .infinity)
-                } else {
-                    LazyVStack(spacing: Space.s5) {
-                        ForEach(shown) { post in
-                            PostTile(model: model, post: post,
-                                     onAuthor: { open(.profile(post.author)) }, onOpen: { open(.post(post.id)) })
+            VStack(spacing: Space.s4) {
+                ModuleHeader("Saved", backTitle: "Back", onBack: onBack) {
+                    HeaderMenu("More", systemImage: "ellipsis") {
+                        Picker("Show", selection: $filter) {
+                            ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                         }
                     }
                 }
+                RefreshStatusLine(model.savedRefresher)
+                Text("Only you can see these.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                if !model.savedLoaded && model.saved.isEmpty {
+                    LoadingGrid()
+                } else if shown.isEmpty {
+                    EmptyFeed(systemImage: "bookmark", title: filter == .all ? "Nothing saved yet" : "No saved \(filter.rawValue.lowercased()) yet")
+                } else {
+                    PostSquares(model: model, posts: shown) { open(.post($0.id)) }
+                }
             }
-            .padding([.horizontal, .top], Space.s4)
-            .padding(.bottom, Space.s4)
+            .padding(Space.s4)
         }
         .topScrollFade()
         .background(Backdrop().ignoresSafeArea())
         .pullsToRefresh(with: model.savedRefresher)
         .task { await model.loadSaved() }
+    }
+}
+
+/// Posts as three squares across: the picture, or the start of the words.
+struct PostSquares: View {
+    let model: SocialModel
+    let posts: [SocialPost]
+    let open: (SocialPost) -> Void
+
+    var body: some View {
+        let theme = Theme.current
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s1), count: 3), spacing: Space.s1) {
+            ForEach(posts) { post in
+                Button { open(post) } label: {
+                    Color.clear
+                        .aspectRatio(1, contentMode: .fit)
+                        .overlay {
+                            if post.media.isEmpty {
+                                Text(post.headline).font(Typeface.caption).foregroundStyle(theme.textPrimary.color)
+                                    .padding(Space.s2)
+                            } else {
+                                GridCover(model: model, post: post)
+                            }
+                        }
+                        .background(theme.highlight.color)
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(SoftPress())
+                .accessibilityLabel("\(Handle.display(post.author)): \(post.headline)")
+            }
+        }
+    }
+}
+
+/// One #tag's posts on their own page.
+struct TagPostsView: View {
+    let model: SocialModel
+    let name: String
+    let onBack: () -> Void
+    let open: (SocialHomeView.Route) -> Void
+    @State private var posts: [SocialPost]?
+    @State private var failure: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: Space.s4) {
+                ModuleHeader("#" + name, backTitle: "Back", onBack: onBack)
+                if let posts, !posts.isEmpty {
+                    PostSquares(model: model, posts: posts) { open(.post($0.id)) }
+                } else if posts != nil {
+                    EmptyFeed(systemImage: "number", title: "No posts yet")
+                } else if let failure {
+                    ProblemView(systemImage: "exclamationmark.triangle", title: "Couldn't load", detail: failure) { Task { await load() } }
+                } else {
+                    LoadingGrid()
+                }
+            }
+            .padding(Space.s4)
+        }
+        .topScrollFade()
+        .background(Backdrop().ignoresSafeArea())
+        .hidesNavigationBar()
+        .task { await load() }
+    }
+
+    private func load() async {
+        do {
+            posts = try await model.tagPosts(name)
+        } catch {
+            // Offline shows what's already here with that tag.
+            let kept = model.loadedPosts(tagged: name)
+            if kept.isEmpty { failure = SocialModel.message(error) } else { posts = kept }
+        }
     }
 }

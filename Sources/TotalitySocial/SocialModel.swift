@@ -44,6 +44,8 @@ public final class SocialModel {
     @ObservationIgnored var droppedPictures: Set<String> = []
     /// The saved feed is still the one on screen, and whether the reader has seen it.
     @ObservationIgnored var savedShowing = false
+    /// Something newer is waiting behind the saved feed.
+    public internal(set) var newPostsWaiting = false
     @ObservationIgnored var readerLooking = false
     /// Posts that are only the saved copy: to read, and nothing else.
     public internal(set) var savedOnly: Set<UUID> = []
@@ -109,6 +111,11 @@ public final class SocialModel {
     public var isLoading: Bool { loadingCount > 0 }
     #if DEBUG
     var usesHomeSample = false
+    /// People to offer on Find people before a search.
+    var suggestedPeople: [SocialProfile] = []
+    #if DEBUG
+    var debugPage: String?
+    #endif
     #endif
     private var loading: Task<RefreshOutcome, Never>?
     private var lastFeedLoad: ContinuousClock.Instant?
@@ -302,7 +309,10 @@ public final class SocialModel {
     }
     /// Your saved public posts, newest first.
     public internal(set) var saved: [SocialPost] = [] {
-        didSet { if saved.map(\.id) != oldValue.map(\.id) { alertRevision += 1 } }
+        didSet {
+            if saved.map(\.id) != oldValue.map(\.id) { alertRevision += 1 }
+            if saved != oldValue { updateSaved() }
+        }
     }
 
     let server: any SocialServer
@@ -353,11 +363,17 @@ public final class SocialModel {
     @ObservationIgnored var blueskyActivity: (@MainActor (String) async throws -> BlueskyActivity)?
     var blueskyPhotoHandles: Set<String> = []
     public internal(set) var blueskyPosts: [SocialPost] = [] {
-        didSet { if blueskyPosts.map(\.id) != oldValue.map(\.id) { alertRevision += 1 } }
+        didSet {
+            if blueskyPosts.map(\.id) != oldValue.map(\.id) { alertRevision += 1 }
+            if blueskyPosts != oldValue { updateSaved() }
+        }
     }
     /// Your Bluesky timeline's original posts, for Following, once you've connected.
     public internal(set) var blueskyFollowing: [SocialPost] = [] {
-        didSet { if blueskyFollowing.map(\.id) != oldValue.map(\.id) { alertRevision += 1 } }
+        didSet {
+            if blueskyFollowing.map(\.id) != oldValue.map(\.id) { alertRevision += 1 }
+            if blueskyFollowing != oldValue { updateSaved() }
+        }
     }
     /// "Bluesky posts can't load right now. Showing Totality posts."
     public internal(set) var blueskyProblem: String?
@@ -572,6 +588,7 @@ public final class SocialModel {
         do {
             let posts = try await server.forYou(tag: tag)
             if holdsNewPosts, tag == nil {
+                noteWaiting(posts, beyond: forYou)
                 forYou = held(forYou, fresh: posts) { !mutedAuthors.contains($0.author.lowercased()) }
             } else {
                 savedOnly.subtract(posts.map(\.id))
@@ -602,6 +619,7 @@ public final class SocialModel {
         savedOnly.subtract(publicPosts.map(\.id))
         if holdsNewPosts {
             let known = Set((followingSet + [me].compactMap { $0 }).map { $0.lowercased() })
+            noteWaiting(fresh, beyond: following)
             following = held(following, fresh: fresh) { post in
                 // A Friends post its room no longer has is gone, and a repost can't be checked.
                 post.audience == .everyone && post.repostedBy == nil && known.contains(post.author.lowercased())
@@ -1244,7 +1262,7 @@ public final class SocialModel {
     }
 
     /// Posts opened from a profile, which aren't in either feed.
-    private var opened: [UUID: SocialPost] = [:] {
+    var opened: [UUID: SocialPost] = [:] {
         didSet { if opened.keys != oldValue.keys { alertRevision += 1 } }
     }
 
@@ -1713,7 +1731,12 @@ public final class SocialModel {
         }
     }
 
-    public func loadSaved() async { _ = await reloadSaved(reportNotice: true) }
+    public func loadSaved() async {
+        #if DEBUG
+        if usesHomeSample { savedLoaded = true; return }
+        #endif
+        _ = await reloadSaved(reportNotice: true)
+    }
 
     private func reloadSaved(reportNotice: Bool) async -> RefreshOutcome {
         defer { savedLoaded = true }
@@ -1726,6 +1749,7 @@ public final class SocialModel {
             }
             let mine = (following + privateFeed).filter { $0.audience != .everyone && savedPrivate.contains($0.id) }
             var seen = Set<UUID>()
+            savedOnly.subtract(onServer.map(\.id))
             saved = (onServer + mine.map { var p = $0; p.saved = true; return p }).filter { seen.insert($0.id).inserted }
             return .done
         } catch {

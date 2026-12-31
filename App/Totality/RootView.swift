@@ -4476,7 +4476,7 @@ struct RootView: View {
         // Seed before any Home refresh can start, including when the model is recreated.
         if debugLaunch?.state == .sample {
             let sample = SocialModel(server: server)
-            sample.applyDebugSample()
+            sample.applyDebugSample(page: debugLaunch?.module == .social ? debugLaunch?.scrollPosition : nil)
             return sample
         }
         #endif
