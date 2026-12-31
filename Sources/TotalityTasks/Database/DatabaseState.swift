@@ -46,6 +46,9 @@ public struct DatabasePost: Codable, Equatable, Sendable {
     public var copy: CopyPart?
     /// Set when the rows are changes to ones that exist, so one deleted meanwhile stays deleted.
     public var editsOnly: Bool?
+    /// The cells this post changes, by row ID. Only these are laid over a row that exists, so two people editing
+    /// different cells both keep theirs. An older app ignores it and takes the whole row.
+    public var changed: [String: [String]]?
 
     public init(kind: Kind, docID: UUID, schema: DBSchema? = nil, rows: [DBRow]? = nil, row: DBRow? = nil,
                 rowID: UUID? = nil, view: DBView? = nil, viewID: UUID? = nil, form: DBForm? = nil,
@@ -83,6 +86,7 @@ public struct DatabasePost: Codable, Equatable, Sendable {
     }
 
     var isValid: Bool {
+        guard (changed?.count ?? 0) <= DBLimits.rows else { return false }
         switch kind {
         case .doc, .dbSchema: return schema.map(Self.valid) ?? false
         case .snapshot:
@@ -199,7 +203,8 @@ public struct DatabaseState: Equatable, Sendable {
                 state.schema = schema
             case .dbRow, .dbRows:
                 guard state.schema != nil else { return }
-                for row in post.row.map({ [$0] }) ?? post.rows ?? [] {
+                for sent in post.row.map({ [$0] }) ?? post.rows ?? [] {
+                    var row = sent
                     // Public imports use an editor-only row post. A retry must never overwrite later edits.
                     if post.kind == .dbRow, let formID = post.formID {
                         guard rows[row.id] == nil, order.count < DBLimits.rows,
@@ -208,6 +213,11 @@ public struct DatabaseState: Equatable, Sendable {
                     }
                     // Changed after someone deleted it.
                     if post.editsOnly == true, rows[row.id] == nil { continue }
+                    if let cells = post.changed?[row.id.uuidString], var now = rows[row.id] {
+                        for key in cells { now.values[key] = row.values[key] }
+                        guard DatabasePost.valid(now) else { state.refused += 1; continue }
+                        row = now
+                    }
                     add(row)
                 }
             case .dbRemoveRow:

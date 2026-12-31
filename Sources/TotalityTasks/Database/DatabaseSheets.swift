@@ -4,9 +4,12 @@ import TotalityUI
 
 /// Edit a row (mockup screen 4): one field per property, in the property's own kind.
 struct DatabaseRowEditor: View {
-    enum Action { case save(DBRow), remove(UUID) }
+    /// `from` is the row as it was opened, so only what was changed here is sent as changed.
+    enum Action { case save(DBRow, from: DBRow?), remove(UUID) }
 
     @State var row: DBRow
+    let title: String
+    let original: DBRow
     let properties: [DBProperty]
     let members: [SharedRoomMember]
     let canEdit: Bool
@@ -16,19 +19,30 @@ struct DatabaseRowEditor: View {
     @State private var isBusy = false
     @State private var confirmingRemove = false
 
+    init(row: DBRow, properties: [DBProperty], members: [SharedRoomMember], canEdit: Bool, isNew: Bool,
+         onAction: @escaping (Action) async -> Bool) {
+        _row = State(initialValue: row)
+        original = row
+        let name = properties.first { $0.kind == .text }.flatMap { row.value($0) }
+        title = isNew ? "New row" : name ?? "Untitled"
+        self.properties = properties
+        self.members = members
+        self.canEdit = canEdit
+        self.isNew = isNew
+        self.onAction = onAction
+    }
+
     var body: some View {
-        let theme = Theme.current
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) {
-                    ForEach(properties) { property in
-                        VStack(alignment: .leading, spacing: Space.s1) {
-                            Text("\(property.name) · \(property.kind.name)")
-                                .font(Typeface.tileLabel)
-                                .foregroundStyle(theme.textSecondary.color)
-                            field(property)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(properties) { property in
+                            if property.id != properties.first?.id { RowLine() }
+                            DatabaseRowLine(property: property, value: text(property), members: members)
                         }
                     }
+                    .itemCard()
                     if canEdit, !isNew {
                         HeaderPill("Delete row", systemImage: "trash") { confirmingRemove = true }
                             .padding(.top, Space.s3)
@@ -38,9 +52,9 @@ struct DatabaseRowEditor: View {
                 .disabled(!canEdit || isBusy)
             }
             .background(Backdrop())
-            .sheetHeader(isNew ? "New row" : "Edit row", close: canEdit ? "Cancel" : "Done", onClose: { dismiss() }) {
+            .sheetHeader(title, close: canEdit ? "Cancel" : "Done", onClose: { dismiss() }) {
                 if canEdit {
-                    HeaderPill("Save", isProminent: true) { Task { await run(.save(row)) } }.disabled(isBusy)
+                    HeaderPill("Save", isProminent: true) { Task { await run(.save(row, from: isNew ? nil : original)) } }.disabled(isBusy)
                 }
             }
             .confirmationDialog("Delete this row?", isPresented: $confirmingRemove, titleVisibility: .visible) {
@@ -65,10 +79,6 @@ struct DatabaseRowEditor: View {
             let clipped = String($0.prefix(DBLimits.value))
             row.values[property.id.uuidString] = clipped.isEmpty ? nil : clipped
         }
-    }
-
-    private func field(_ property: DBProperty) -> some View {
-        DBValueField(property: property, value: text(property), members: members)
     }
 }
 

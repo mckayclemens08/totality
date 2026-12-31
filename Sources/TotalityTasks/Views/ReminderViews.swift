@@ -13,40 +13,58 @@ struct RemindersSheet: View {
     let taskID: UUID
     let onDone: () -> Void
     @State private var editing: Editing?
+    @State private var chosenMode: Mode?
+    /// The place being set, and the reminder it changes (nil for a new one). Saved by Done.
+    @State private var place: ReminderPlace?
+    @State private var placeID: UUID?
+    @State private var saved: ReminderPlace?
+    @State private var moreOpen: Bool?
 
-    enum Editing: Identifiable {
-        case time(TaskReminder?)
-        case place(TaskReminder?)
+    struct Editing: Identifiable {
+        let reminder: TaskReminder?
+        var id: String { "time" + (reminder?.id.uuidString ?? "") }
+    }
 
-        var id: String {
-            switch self {
-            case .time(let r): "time" + (r?.id.uuidString ?? "")
-            case .place(let r): "place" + (r?.id.uuidString ?? "")
-            }
-        }
+    enum Mode { case time, place }
+
+    private var task: TaskItem? { model.tasks.first { $0.id == taskID } }
+    private var isDirty: Bool { place != saved }
+    private var canSave: Bool { !isDirty || place?.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }
+
+    private var mode: Mode {
+        if let chosenMode { return chosenMode }
+        #if DEBUG
+        if model.samplePage == "remind-place" { return .place }
+        #endif
+        let reminders = task?.reminders ?? []
+        return reminders.contains(where: \.isPlace) && !reminders.contains(where: { !$0.isPlace }) ? .place : .time
     }
 
     var body: some View {
         let theme = Theme.current
         NavigationStack {
             ScrollView {
-                if let task = model.tasks.first(where: { $0.id == taskID }) {
+                if let task {
                     content(task)
                         .padding(Space.s4)
                 }
             }
             .background(Backdrop())
-            .sheetHeader("Reminders", close: "Done", onClose: onDone)
+            .sheetHeader("Remind me", close: "Cancel", onClose: onDone)
         }
         .tint(theme.accent.color)
         .task { await model.refreshReminderAccess() }
-        .sheet(item: $editing) { editing in
-            switch editing {
-            case .time(let reminder):
-                TimeReminderSheet(model: model, taskID: taskID, reminder: reminder) { self.editing = nil }
-            case .place(let reminder):
-                PlaceReminderSheet(model: model, taskID: taskID, reminder: reminder) { self.editing = nil }
+        #if DEBUG
+        .onAppear {
+            if model.samplePage == "remind-place", place == nil {
+                place = ReminderPlace(name: "REI, Salt Lake City", latitude: 40.7062, longitude: -111.8880)
             }
+        }
+        #endif
+        // A swipe can't drop a place that isn't saved yet.
+        .interactiveDismissDisabled(isDirty)
+        .sheet(item: $editing) { editing in
+            TimeReminderSheet(model: model, taskID: taskID, reminder: editing.reminder) { self.editing = nil }
         }
     }
 
@@ -55,6 +73,8 @@ struct RemindersSheet: View {
         let access = model.reminderAccess
         let hasTime = task.reminders.contains { !$0.isPlace }
         let hasPlace = task.reminders.contains(where: \.isPlace)
+        let snoozed = task.snoozedUntil.map { $0 > model.now } ?? false
+        let showsMore = moreOpen ?? (snoozed || task.nagging != nil)
         return VStack(alignment: .leading, spacing: Space.s3) {
             Text(task.displayTitle)
                 .font(Typeface.caption)
@@ -69,24 +89,13 @@ struct RemindersSheet: View {
                     button: "Open Settings"
                 )
             }
-            if hasPlace, access.notifications != .denied, access.location == .whileUsing || access.location == .denied {
+            if hasPlace || mode == .place, access.notifications != .denied, access.location == .whileUsing || access.location == .denied {
                 OffNotice(
                     title: access.location == .denied ? "Location is off for Totality" : "Location is set to “While Using”",
                     text: "Place reminders need “Always”, so iOS can watch for the place while Totality is closed. Your location still never leaves the phone.",
                     button: "Change in Settings"
                 )
             }
-            if let until = task.snoozedUntil, until > model.now {
-                HStack(spacing: Space.s2) {
-                    Label("Snoozed until " + until.formatted(date: .omitted, time: .shortened), systemImage: "moon.zzz")
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textSecondary.color)
-                    Spacer()
-                    HeaderPill("Ring again now") { Task { await model.change(taskID) { $0.snoozedUntil = nil } } }
-                }
-            }
-            if model.waitingReminders > 0 { WaitingRemindersLine(count: model.waitingReminders) }
-            SectionLabel("Reminder")
             if !task.reminders.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(task.reminders) { reminder in
@@ -96,12 +105,76 @@ struct RemindersSheet: View {
                 .padding(.horizontal, Space.s3)
                 .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             }
-            SideBySide(spacing: Space.s2) {
-                addButton("At a time", systemImage: "clock") { editing = .time(nil) }
-                addButton("At a place", systemImage: "mappin.and.ellipse") { editing = .place(nil) }
+            FlowRow {
+                FilterPill("At a time", isSelected: mode == .time) {
+                    chosenMode = .time
+                    editing = Editing(reminder: nil)
+                }
+                FilterPill("At a place", isSelected: mode == .place) { chosenMode = .place }
             }
-            if hasTime { NaggingCard(model: model, task: task) }
+            if mode == .place {
+                PlaceReminderEditor(saved: ReminderPlace.saved(in: model.tasks), place: $place)
+            }
+            if hasTime || hasPlace || mode == .place {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    if hasTime { NaggingCard(model: model, task: task, showsDetail: false) }
+                    if mode == .place {
+                        Text("\(TaskReminderPlanner.placeLimit) places can ring at once")
+                            .font(Typeface.body.weight(.semibold))
+                            .foregroundStyle(theme.textPrimary.color)
+                    }
+                }
+            }
+            if model.waitingReminders > 0 {
+                WaitingRemindersLine(count: model.waitingReminders)
+                Text("Finish a task or remove a reminder to make room.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+            if hasTime || snoozed {
+                HeaderPill("More", systemImage: showsMore ? "chevron.up" : "chevron.down") { moreOpen = !showsMore }
+                if showsMore {
+                    if let until = task.snoozedUntil, until > model.now {
+                        HStack(spacing: Space.s2) {
+                            Label("Snoozed until " + until.formatted(date: .omitted, time: .shortened), systemImage: "moon.zzz")
+                                .font(Typeface.callout)
+                                .foregroundStyle(theme.textSecondary.color)
+                            Spacer()
+                            HeaderPill("Ring again now") { Task { await model.change(taskID) { $0.snoozedUntil = nil } } }
+                        }
+                    }
+                    if hasTime, task.nagging != nil { NaggingCard(model: model, task: task, showsToggle: false) }
+                }
+            }
+            HeaderPill("Done", isProminent: true, expands: true) { finish() }
+                .disabled(!canSave)
         }
+    }
+
+    private func finish() {
+        guard canSave else { return }
+        guard isDirty, let place else { return onDone() }
+        let reminder = TaskReminder(id: placeID ?? UUID(), kind: .place(place))
+        Task {
+            await model.replaceReminder(taskID, reminder)
+            onDone()
+        }
+    }
+
+    private func edit(_ reminder: TaskReminder) {
+        guard case .place(let found) = reminder.kind else {
+            editing = Editing(reminder: reminder)
+            return
+        }
+        // What was already being set is kept before the editor moves to another reminder.
+        if isDirty, canSave, let place {
+            let draft = TaskReminder(id: placeID ?? UUID(), kind: .place(place))
+            Task { await model.replaceReminder(taskID, draft) }
+        }
+        chosenMode = .place
+        placeID = reminder.id
+        saved = found
+        place = found
     }
 
     private func badges(_ task: TaskItem) -> some View {
@@ -120,7 +193,7 @@ struct RemindersSheet: View {
         let (icon, text, kind) = Self.describe(reminder, task: task, model: model)
         return HStack(spacing: Space.s3) {
             Button {
-                editing = reminder.isPlace ? .place(reminder) : .time(reminder)
+                edit(reminder)
             } label: {
                 HStack(spacing: Space.s3) {
                     IconTile(systemImage: paused ? "bell.slash" : icon)
@@ -136,6 +209,11 @@ struct RemindersSheet: View {
             }
             .buttonStyle(.plain)
             Button {
+                if placeID == reminder.id {
+                    placeID = nil
+                    place = nil
+                    saved = nil
+                }
                 Task { await model.removeReminder(taskID, reminder.id) }
             } label: {
                 Image(systemName: "xmark")
@@ -164,19 +242,6 @@ struct RemindersSheet: View {
         case .place(let place):
             return ("mappin.and.ellipse", (place.onArrival ? "Arriving at " : "Leaving ") + place.name, "At a place")
         }
-    }
-
-    private func addButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
-        let theme = Theme.current
-        return Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(Typeface.callout)
-                .foregroundStyle(theme.accent.color)
-                .padding(.horizontal, Space.s3)
-                .padding(.vertical, Space.s2)
-                .neumorphic(.subtle, in: Capsule())
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -251,26 +316,25 @@ struct OffNotice: View {
 struct NaggingCard: View {
     let model: TasksModel
     let task: TaskItem
+    var showsToggle = true
+    var showsDetail = true
 
     var body: some View {
         let theme = Theme.current
         let nagging = task.nagging
         VStack(alignment: .leading, spacing: Space.s3) {
-            Toggle(isOn: Binding(
+            if showsToggle { Toggle(isOn: Binding(
                 get: { nagging != nil },
                 set: { on in Task { await model.setNagging(task.id, on ? Nagging() : nil) } }
             )) {
                 VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                    Text("Keep reminding me until it's done")
+                    Text("Keep reminding until it's done")
                         .font(Typeface.body.weight(.semibold))
                         .foregroundStyle(theme.textPrimary.color)
-                    Text("Stops the moment you tick it off")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
                 }
             }
-            .tint(theme.accent.color)
-            if let nagging {
+            .tint(theme.accent.color) }
+            if showsDetail, let nagging {
                 SectionLabel("Remind again every")
                 FlowRow {
                     ForEach(Nagging.intervals, id: \.self) { minutes in
@@ -554,146 +618,123 @@ struct TimeReminderSheet: View {
     }
 }
 
-/// Sets a place reminder: where, arriving or leaving, and how near. Matches the "location reminder" board.
-struct PlaceReminderSheet: View {
-    let model: TasksModel
-    let taskID: UUID
-    let reminder: TaskReminder?
-    let onDone: () -> Void
-    @State private var place: ReminderPlace?
+/// Where, arriving or leaving, and how wide. Part of the Remind me sheet, which saves it on Done.
+/// Location is asked for only when "Here" is tapped.
+struct PlaceReminderEditor: View {
+    let saved: [ReminderPlace]
+    @Binding var place: ReminderPlace?
     @State private var locator = ReminderLocator()
     @State private var askingForLocation = false
     @State private var searching = false
 
-    init(model: TasksModel, taskID: UUID, reminder: TaskReminder?, onDone: @escaping () -> Void) {
-        self.model = model
-        self.taskID = taskID
-        self.reminder = reminder
-        self.onDone = onDone
-        if case .place(let place) = reminder?.kind { _place = State(initialValue: place) }
-    }
-
     var body: some View {
         let theme = Theme.current
-        let task = model.tasks.first { $0.id == taskID }
-        NavigationStack {
-            ScrollView {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            Button {
+                searching = true
+            } label: {
+                HStack(spacing: Space.s3) {
+                    IconTile(systemImage: "mappin.and.ellipse")
+                    Text(place?.name ?? "Pick a place")
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.right")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textTertiary.color)
+                }
+                .padding(.horizontal, Space.s3)
+                .padding(.vertical, Space.s2)
+                .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(locator.loading)
+            FlowRow {
+                ForEach(Array(saved.prefix(3)), id: \.self) { known in
+                    FilterPill(known.name, isSelected: isAt(known)) { choose(known) }
+                }
+                FilterPill("Here", systemImage: "location", isSelected: false) {
+                    if locator.needsPermission { askingForLocation = true }
+                    else { locator.locate() }
+                }
+            }
+            if locator.loading {
+                ProgressView()
+            } else if locator.denied {
+                OffNotice(title: "Location is off", text: "Arrival alerts need location access.", button: "Open Settings")
+            } else if locator.failed {
+                Text("Couldn’t find your location.").foregroundStyle(theme.danger.color)
+            }
+            if let current = place {
+                PlaceMap(place: current)
+                GlassGroup {
+                    direction("When I arrive", arriving: true, current: current)
+                    direction("When I leave", arriving: false, current: current)
+                }
+                TextField("Name", text: Binding(get: { place?.name ?? "" }, set: { place?.name = $0 }), prompt: .prompt("Name"))
+                    .font(Typeface.body)
+                    .raisedField()
                 VStack(alignment: .leading, spacing: Space.s2) {
-                    if let task {
-                        Text(task.displayTitle)
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .frame(maxWidth: .infinity)
-                            .multilineTextAlignment(.center)
+                    Text("Radius · \(current.radiusFeet.formatted(.number.precision(.fractionLength(0)))) ft")
+                        .font(Typeface.body.weight(.semibold))
+                        .foregroundStyle(theme.textPrimary.color)
+                    Slider(value: Binding(
+                        get: { min(current.radiusFeet, ReminderPlace.feetRange.upperBound) },
+                        set: { place?.radiusFeet = $0 }
+                    ), in: ReminderPlace.feetRange, step: 1)
+                    .accessibilityLabel("Radius")
+                    .accessibilityValue("\(current.radiusFeet.rounded().formatted()) feet")
+                    HStack(spacing: Space.s2) {
+                        Text("100 ft")
+                        Spacer()
+                        Text("1,000 ft")
                     }
-                    if let place { PlaceMap(place: place) }
-                    if locator.loading {
-                        ProgressView()
-                    } else if locator.denied {
-                        OffNotice(title: "Location is off", text: "Arrival alerts need location access.", button: "Open Settings")
-                    } else {
-                        HeaderPill("Use my location", systemImage: "location") {
-                            if locator.needsPermission { askingForLocation = true }
-                            else { locator.locate() }
-                        }
-                        if locator.failed {
-                            Text("Couldn’t find your location.").foregroundStyle(theme.danger.color)
-                        }
-                    }
-                    Button {
-                        searching = true
-                    } label: {
-                        HStack(spacing: Space.s3) {
-                            IconTile(systemImage: "mappin.and.ellipse")
-                            SideBySide(alignment: .center, spacing: Space.s1) {
-                                Text(place?.name ?? "Pick a place")
-                                    .font(Typeface.body)
-                                    .foregroundStyle(theme.textPrimary.color)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(place == nil ? "Search" : "Change")
-                                    .font(Typeface.callout.weight(.regular))
-                                    .foregroundStyle(theme.accent.color)
-                            }
-                            Image(systemName: "chevron.right")
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textTertiary.color)
-                        }
-                        .padding(.horizontal, Space.s3)
-                        .padding(.vertical, Space.s2)
-                        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(locator.loading)
-                    if let current = place {
-                        SectionLabel("Remind me when I'm")
-                        FlowRow {
-                            OptionPill(title: "Arriving", isOn: current.onArrival) { place?.onArrival = true }
-                            OptionPill(title: "Leaving", isOn: !current.onArrival) { place?.onArrival = false }
-                        }
-                        TextField("Name", text: Binding(get: { place?.name ?? "" }, set: { place?.name = $0 }), prompt: .prompt("Name"))
-                            .font(Typeface.body)
-                            .raisedField()
-                        VStack(alignment: .leading, spacing: Space.s2) {
-                            Text("Radius · \(current.radiusFeet.formatted(.number.precision(.fractionLength(0)))) ft")
-                                .font(Typeface.body.weight(.semibold))
-                                .foregroundStyle(theme.textPrimary.color)
-                            Slider(value: Binding(
-                                get: { min(current.radiusFeet, ReminderPlace.feetRange.upperBound) },
-                                set: { place?.radiusFeet = $0 }
-                            ), in: ReminderPlace.feetRange, step: 1)
-                            .accessibilityLabel("Radius")
-                            .accessibilityValue("\(current.radiusFeet.rounded().formatted()) feet")
-                            HStack(spacing: Space.s2) {
-                                Text("100 ft")
-                                Spacer()
-                                Text("1,000 ft")
-                            }
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                        }
-                        .padding(Space.s4)
-                        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                    }
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
                 }
                 .padding(Space.s4)
-            }
-            .background(Backdrop())
-            .sheetHeader("Add a place", close: "Cancel", onClose: onDone) {
-                HeaderPill("Save place", isProminent: true) {
-                    guard let place else { return }
-                    let saved = TaskReminder(id: reminder?.id ?? UUID(), kind: .place(place))
-                    Task {
-                        await model.replaceReminder(taskID, saved)
-                        onDone()
-                    }
-                }
-                .disabled(locator.loading || place?.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false)
-            }
-            .sheet(isPresented: $searching) {
-                PlaceSearch(saved: ReminderPlace.saved(in: model.tasks)) { found in
-                    var chosen = found
-                    if let place {
-                        chosen.onArrival = place.onArrival
-                    }
-                    place = chosen
-                    searching = false
-                }
+                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             }
         }
-        .tint(theme.accent.color)
+        .sheet(isPresented: $searching) {
+            PlaceSearch(saved: saved) { found in
+                choose(found)
+                searching = false
+            }
+        }
         .confirmationDialog("Use your location?", isPresented: $askingForLocation, titleVisibility: .visible) {
             Button("Allow while using app") { locator.locate() }
             Button("Enter address") { searching = true }
             Button("Cancel", role: .cancel) {}
         }
         .onChange(of: locator.position) {
-            guard let position = locator.position else { return }
-            var chosen = position
-            chosen.onArrival = place?.onArrival ?? true
-            place = chosen
+            if let position = locator.position { choose(position) }
         }
     }
 
+    private func choose(_ found: ReminderPlace) {
+        var chosen = found
+        chosen.onArrival = place?.onArrival ?? true
+        place = chosen
+    }
+
+    private func isAt(_ known: ReminderPlace) -> Bool {
+        place?.latitude == known.latitude && place?.longitude == known.longitude
+    }
+
+    private func direction(_ title: String, arriving: Bool, current: ReminderPlace) -> some View {
+        Button { place?.onArrival = arriving } label: {
+            HStack {
+                Text(title).font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color)
+                Spacer()
+                ChoiceMark(isOn: current.onArrival == arriving)
+            }
+            .frame(minHeight: Metric.headerButton)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityAddTraits(current.onArrival == arriving ? .isSelected : [])
+    }
 }
 
 /// One foreground fix, requested only by the person choosing this reminder.
@@ -712,9 +753,9 @@ private final class ReminderLocator: NSObject, CLLocationManagerDelegate {
     }
 
     func locate() {
+        position = nil
         loading = true
         failed = false
-        position = nil
         switch manager.authorizationStatus {
         case .notDetermined: manager.requestWhenInUseAuthorization()
         case .denied, .restricted: denied = true; loading = false

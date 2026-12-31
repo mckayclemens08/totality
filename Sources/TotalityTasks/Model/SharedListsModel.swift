@@ -452,6 +452,25 @@ public final class SharedListsModel {
         return await send(post, to: room)
     }
 
+    /// Puts one of this person's own tasks into the list. Reminders, snoozes and links are private, so
+    /// they stay off it.
+    @discardableResult
+    func adopt(_ task: TaskItem, into room: String) async -> Bool {
+        guard let list = list(room)?.list else { return false }
+        var copy = task
+        copy.listID = list.id
+        copy.headingID = nil
+        if copy.place == .inbox { copy.place = .anytime }
+        copy.reminders = []
+        copy.nagging = nil
+        copy.snoozedUntil = nil
+        copy.repeatRule = nil
+        if !copy.isAvailableToAsk { copy.cameFromCalendar = true }
+        copy.source = nil
+        copy.links = []
+        return await send(SharedPost(kind: .task, task: copy), to: room)
+    }
+
     /// Changes a task's parts and posts it whole; the edit times make it merge with anyone else's change.
     @discardableResult
     public func change(_ taskID: UUID, in room: String, _ edit: (inout TaskItem) -> Void) async -> Bool {

@@ -63,19 +63,19 @@ struct SelectionBar: View {
         let none = selection.ids.isEmpty
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Space.s2) {
-                HeaderPill("When") { sheet = .date }
-                HeaderPill("Move") { sheet = .move }
-                HeaderPill("Done") {
+                HeaderButton("When", systemImage: "calendar") { sheet = .date }
+                HeaderButton("Move", systemImage: "folder") { sheet = .move }
+                HeaderButton("Tag", systemImage: "number") { sheet = .tag }
+                HeaderButton("Done", systemImage: "checkmark") {
                     let ids = selection.ids
                     selection.end()
                     Task { await model.complete(ids) }
                 }
-                HeaderPill("Delete", isDestructive: true) {
+                HeaderButton("Delete", systemImage: "trash") {
                     let ids = selection.ids
                     selection.end()
                     Task { await model.delete(tasks: ids) }
                 }
-                HeaderPill("Tag") { sheet = .tag }
             }.padding(Space.s3)
         }
         .disabled(none)

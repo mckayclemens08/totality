@@ -272,6 +272,38 @@ public struct RepeatRule: Codable, Sendable, Hashable {
 // MARK: - Words
 
 extension RepeatRule {
+    /// "Every week" and the rest, from the quick menu: the day it's on, keeping how it ends and whether it
+    /// counts from finishing.
+    public static func choosing(_ unit: Unit, replacing old: RepeatRule?, on day: TaskDay, in calendar: Calendar) -> RepeatRule {
+        var repeats = ParsedTask.Repeats(unit: unit)
+        repeats.afterFinish = old?.kind == .afterFinish
+        if unit == .week, !repeats.afterFinish { repeats.weekdays = [day.weekday(in: calendar)] }
+        var rule = repeats.rule(start: day)
+        rule.end = old?.end ?? .never
+        rule.done = old?.done ?? 0
+        return rule
+    }
+
+    /// The same repeat counted from when it's finished, or back on the calendar.
+    public func togglingAfterFinish() -> RepeatRule {
+        var rule = self
+        if kind == .afterFinish {
+            var plain = ParsedTask.Repeats(unit: unit)
+            plain.interval = interval
+            rule.kind = plain.rule(start: start).kind
+        } else {
+            rule.customUnit = unit
+            rule.kind = .afterFinish
+            rule.countFrom = .completion
+            rule.weekdays = []
+            rule.monthDays = []
+            rule.monthWeekday = nil
+        }
+        return rule
+    }
+}
+
+extension RepeatRule {
     /// "Every Mon and Wed", "Every 2 weeks on Tue", "3 days after I finish".
     public func summary(in calendar: Calendar) -> String {
         let n = interval
