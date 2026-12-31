@@ -118,6 +118,25 @@ private final class FlakyBlobs: BlobStore, @unchecked Sendable {
         #expect(try await starts(vault).isEmpty)
     }
 
+    /// Totality's own changed occurrences are events of their own, so "This and later" can't set them back.
+    @Test func thisAndLaterKeepsOwnChangedOnesAsTheyWere() async throws {
+        let (model, vault) = try make()
+        var event = try await weekly(vault)
+        await model.load()
+        let one = try occurrence(event, at(11, 11))
+        var draft = model.draft(for: one)
+        draft.title = "Special"
+        #expect(await model.update(one, with: draft, scope: .thisOccurrence))
+        event = try await vault.event(event.id)
+        let from = try occurrence(event, at(10, 28))
+        var later = model.draft(for: from)
+        later.title = "Lab B"
+        #expect(await model.update(from, with: later, scope: .thisAndLater))
+        #expect(try await vault.list().events.filter { $0.title == "Special" }.count == 1)
+        let all = try await starts(vault)
+        #expect(Set(all).count == all.count)
+    }
+
     @Test func aSeriesChangedElsewhereIsLeftAlone() async throws {
         let (model, vault) = try make()
         let event = try await weekly(vault)
@@ -233,6 +252,57 @@ private func queued(_ key: GoogleEventKey, _ title: String) -> QueuedGoogleChang
         try await calendars.delete(key, scope: .thisAndLater)
         #expect(fake.writes.map(\.method) == ["PATCH"])
         #expect(Set(fake.writes[0].body.keys) == ["recurrence"])
+    }
+
+    /// Two later occurrences changed on their own, and one that still matches the series.
+    private func changedSeries() -> FakeSeries {
+        let fake = FakeSeries()
+        func later(_ day: Int, _ title: String, hour: Int = 9) -> [String: Any] {
+            let original = day > 31 ? "2026-11-\(String(format: "%02d", day - 31))T16:00:00Z" : "2026-10-\(day)T15:00:00Z"
+            let date = day > 31 ? "2026-11-\(String(format: "%02d", day - 31))" : "2026-10-\(day)"
+            let zone = day > 31 ? "-07:00" : "-06:00"
+            return ["id": "series01_\(day)", "summary": title, "originalStartTime": ["dateTime": original],
+                    "start": ["dateTime": "\(date)T\(String(format: "%02d", hour)):00:00\(zone)"],
+                    "end": ["dateTime": "\(date)T\(String(format: "%02d", hour)):15:00\(zone)"]]
+        }
+        fake.later = [later(35, "Retro"), later(42, "Standup", hour: 14), later(49, "Standup")]
+        return fake
+    }
+
+    @Test func changedLaterOccurrencesAreCountedAndAskedAboutBeforeAnythingIsSent() async throws {
+        let fake = changedSeries()
+        let (calendars, key) = try await setUp(fake)
+        #expect(try await calendars.changedLater(key) == 2)
+        await #expect(throws: GoogleCalendarProblem.laterChanged(2)) {
+            try await calendars.update(key, with: body(key, title: "Standup B"), scope: .thisAndLater)
+        }
+        #expect(fake.writes.isEmpty)
+        try await calendars.update(key, with: body(key, title: "Standup B"), scope: .thisAndLater, reverting: 2)
+        #expect(fake.writes.filter { $0.method == "DELETE" }.map { $0.path.split(separator: "/").last ?? "" } == ["series01_35", "series01_42"])
+        #expect(fake.made.count == 1)
+        #expect(GoogleCalendarProblem.laterChanged(2).message == "2 later events you changed will go back to the series\u{2019} details.")
+    }
+
+    @Test func deletingThisAndLaterTakesTheChangedOnesToo() async throws {
+        let fake = changedSeries()
+        let (calendars, key) = try await setUp(fake)
+        try await calendars.delete(key, scope: .thisAndLater)
+        #expect(fake.writes.map(\.method) == ["PATCH", "DELETE", "DELETE"])
+        #expect(fake.writes.dropFirst().allSatisfy { !$0.path.hasSuffix("series01_49") })
+    }
+
+    @Test func aWaitingChangeStopsToAskAndTryingAgainAgrees() async throws {
+        let fake = changedSeries()
+        let (calendars, key) = try await setUp(fake)
+        let waiting = QueuedGoogleChange(kind: .update, account: key.account, calendar: key.calendar, calendarTitle: key.calendarTitle,
+                                         event: key.event, body: body(key, title: "Standup B"), scope: .thisAndLater)
+        try await calendars.enqueue(waiting)
+        await calendars.sendQueued()
+        #expect(fake.writes.isEmpty)
+        #expect(await calendars.queued().first?.problem == GoogleCalendarProblem.revertWarning(2))
+        await calendars.sendQueued(retrying: waiting.id)
+        #expect(await calendars.queued().isEmpty)
+        #expect(fake.made.count == 1)
     }
 
     @Test func aHalfDoneSplitFinishesWithOneNewSeries() async throws {

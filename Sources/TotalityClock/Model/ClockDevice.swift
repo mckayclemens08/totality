@@ -81,6 +81,16 @@ public struct ClockAlarm: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var repeats: Bool { !weekdays.isEmpty }
+
+    /// The alarm at another time. It stays on or off as it was.
+    public func retimed(to time: Date, in calendar: Calendar) -> ClockAlarm {
+        var result = self
+        let parts = calendar.dateComponents([.hour, .minute], from: time)
+        result.hour = parts.hour ?? hour
+        result.minute = parts.minute ?? minute
+        if result.date != nil { result.date = time }
+        return result
+    }
 }
 
 /// Bedtime and wake-up: a wake alarm on chosen days, and a reminder a little before bed.
@@ -95,6 +105,8 @@ public struct SleepSchedule: Codable, Hashable, Sendable {
     public var isOn: Bool
     public var sound: ClockSound
     public var updatedAt: Date?
+    /// Was on where it came from, and hasn't been turned on here yet.
+    public var fromOtherDevice: Bool?
 
     public init(
         bedHour: Int = 22, bedMinute: Int = 30, wakeHour: Int = 6, wakeMinute: Int = 30,
@@ -192,6 +204,9 @@ public struct ClockDevice: Codable, Equatable, Sendable {
     public var timers: [RunningTimer]
     public var sounds: [OwnSound]
     public var updatedAt: Date
+    /// The iPhone these on and off switches were set on. A backup put on another iPhone carries this
+    /// record with it, and that's how it's known. Nil in records kept before this.
+    public var hardwareID: String?
 
     public init(alarms: [ClockAlarm] = [], sleep: SleepSchedule = SleepSchedule(), timers: [RunningTimer] = [], sounds: [OwnSound] = [], updatedAt: Date = .distantPast) {
         self.alarms = alarms
@@ -199,6 +214,24 @@ public struct ClockDevice: Codable, Equatable, Sendable {
         self.timers = timers
         self.sounds = sounds
         self.updatedAt = updatedAt
+    }
+
+    /// Belongs to `hardware` from now on. If it was another iPhone's, everything that rings goes off here
+    /// until the person turns it on, so two phones never ring for one choice.
+    public func moved(to hardware: String) -> ClockDevice {
+        var result = self
+        result.hardwareID = hardware
+        guard let hardwareID, hardwareID != hardware else { return result }
+        for index in result.alarms.indices where result.alarms[index].isOn {
+            result.alarms[index].isOn = false
+            result.alarms[index].fromOtherDevice = true
+        }
+        if result.sleep.isOn {
+            result.sleep.isOn = false
+            result.sleep.fromOtherDevice = true
+        }
+        for index in result.timers.indices { result.timers[index].pause(at: result.updatedAt) }
+        return result
     }
 }
 
@@ -284,6 +317,7 @@ public struct ClockAlarmsRecord: Codable, Equatable, Sendable, MergedRecord {
             var next = remoteSleep
             // Never turn bedtime on automatically on another device.
             next.isOn = local.sleep.isOn
+            next.fromOtherDevice = remoteSleep.isOn && !next.isOn ? true : nil
             if case .own(let sid) = next.sound, !localSoundIDs.contains(sid) { next.sound = .standard }
             next.updatedAt = sleepUpdatedAt
             result.sleep = next

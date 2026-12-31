@@ -7,7 +7,7 @@ public enum GoogleCalendarProblem: Error, Equatable, Sendable {
     public var isPassing: Bool {
         switch self {
         case .offline, .unreachable, .unexpected: true
-        case .expired, .notAllowed, .notSetUp, .changedOnGoogle, .cantSplit, .gone: false
+        case .expired, .notAllowed, .notSetUp, .changedOnGoogle, .cantSplit, .laterChanged, .gone: false
         }
     }
 
@@ -28,6 +28,8 @@ public enum GoogleCalendarProblem: Error, Equatable, Sendable {
     case changedOnGoogle
     /// Splitting this repeating event would lose something, like its guests.
     case cantSplit
+    /// Later occurrences changed one by one would go back to the series, and the person hasn't agreed.
+    case laterChanged(Int)
     /// Already deleted at Google. Only used inside, where it means there's nothing left to do.
     case gone
 
@@ -48,6 +50,10 @@ public enum GoogleCalendarProblem: Error, Equatable, Sendable {
         return .unreachable
     }
 
+    public static func revertWarning(_ count: Int) -> String {
+        "\(count) later \(count == 1 ? "event" : "events") you changed will go back to the series\u{2019} details."
+    }
+
     public var message: String {
         switch self {
         case .offline: "You're offline. Google Calendar will update when you're back online."
@@ -58,6 +64,7 @@ public enum GoogleCalendarProblem: Error, Equatable, Sendable {
         case .unexpected: "Google Calendar sent something Totality didn't understand. Pull down to try again."
         case .changedOnGoogle: "This event changed in Google Calendar. Check it and save again."
         case .cantSplit: "\u{201C}This and later\u{201D} can't be saved for this event without losing guests or dates. Change this event or all, or use Google Calendar."
+        case .laterChanged(let count): Self.revertWarning(count)
         case .gone: "This event is no longer in Google Calendar."
         }
     }

@@ -25,22 +25,55 @@ extension GoogleCalendars {
         return opened == now
     }
 
+    /// How many occurrences after the opened one were changed one by one, so "This and later" can say they'll
+    /// go back to the series' details before anything is sent. None when the opened one is the first, since
+    /// changing all of a series leaves them alone.
+    public func changedLater(_ key: GoogleEventKey) async throws -> Int {
+        guard let seriesID = key.event.seriesID else { return 0 }
+        let (api, token) = try await writer(key.account, calendar: key.calendar)
+        let master = try await api.item(calendar: key.calendar, event: seriesID, accessToken: token)
+        let boundary = try await originalStart(key, api: api, token: token)
+        guard let start = Self.times(of: master)?.start, boundary > start else { return 0 }
+        return try await changed(key, seriesID: seriesID, master: master, from: boundary, api: api, token: token)
+            .count { $0.originalStart > boundary }
+    }
+
+    private static func times(of item: [String: Any]) -> (start: Date, end: Date, isAllDay: Bool)? {
+        guard let first = GoogleCalendarAPI.when(item["start"]), let last = GoogleCalendarAPI.when(item["end"]) else { return nil }
+        return GoogleCalendarAPI.times(start: first, end: last)
+    }
+
+    private func originalStart(_ key: GoogleEventKey, api: GoogleCalendarAPI, token: String) async throws -> Date {
+        if let start = key.event.originalStart { return start }
+        // Kept from before this was read. Google still has it.
+        let item = try await api.item(calendar: key.calendar, event: key.event.id, accessToken: token)
+        guard let start = GoogleCalendarAPI.when(item["originalStartTime"]).flatMap({ GoogleCalendarAPI.times(start: $0, end: $0)?.start })
+        else { throw GoogleCalendarProblem.unexpected }
+        return start
+    }
+
+    /// The occurrences from `boundary` on that no longer match their series.
+    private func changed(
+        _ key: GoogleEventKey, seriesID: String, master: [String: Any], from boundary: Date, api: GoogleCalendarAPI, token: String
+    ) async throws -> [GoogleCalendarAPI.Instance] {
+        // Asked from a year earlier, since one may have been moved to before the date it belongs to.
+        try await api.instances(
+            calendar: key.calendar, event: seriesID, from: boundary.addingTimeInterval(-366 * 86_400),
+            to: boundary.addingTimeInterval(3 * 366 * 86_400), accessToken: token, series: master
+        ).filter { $0.changed && $0.originalStart >= boundary }
+    }
+
     /// Changes, or with no `body` deletes, this occurrence and the ones after it. False when the opened one is
     /// the first, so the caller treats it as all of them. Safe to call again after it stopped part way.
     func splitSeries(
-        _ key: GoogleEventKey, seriesID: String, with body: GoogleEventBody?, api: GoogleCalendarAPI, token: String
+        _ key: GoogleEventKey, seriesID: String, with body: GoogleEventBody?, reverting: Int = 0,
+        api: GoogleCalendarAPI, token: String
     ) async throws -> Bool {
         let master = try await api.item(calendar: key.calendar, event: seriesID, accessToken: token)
         guard let first = GoogleCalendarAPI.when(master["start"]), let last = GoogleCalendarAPI.when(master["end"]),
               let times = GoogleCalendarAPI.times(start: first, end: last), let rules = master["recurrence"] as? [String]
         else { throw GoogleCalendarProblem.unexpected }
-        var found = key.event.originalStart
-        if found == nil {
-            // Kept from before this was read. Google still has it.
-            let item = try await api.item(calendar: key.calendar, event: key.event.id, accessToken: token)
-            found = GoogleCalendarAPI.when(item["originalStartTime"]).flatMap { GoogleCalendarAPI.times(start: $0, end: $0)?.start }
-        }
-        guard let boundary = found else { throw GoogleCalendarProblem.unexpected }
+        let boundary = try await originalStart(key, api: api, token: token)
         guard boundary > times.start else { return false }
         // Ending the old series can't take away extra dates, so those are left to Google Calendar.
         guard !rules.contains(where: { $0.hasPrefix("RDATE") }) else { throw GoogleCalendarProblem.cantSplit }
@@ -48,9 +81,20 @@ extension GoogleCalendars {
         let newID = Self.newEventID("\(key.calendar)\n\(seriesID)\n\(boundary.timeIntervalSince1970)")
         let zone = first.timeZone.flatMap(TimeZone.init(identifier:)) ?? .gmt
         let alreadyEnded = ended == rules
+        // Ones changed on their own are kept by Google apart from the rule, so ending it wouldn't take them.
+        let stale = try await changed(key, seriesID: seriesID, master: master, from: boundary, api: api, token: token)
+        func clearStale() async throws {
+            for item in stale {
+                guard let id = item.id else { continue }
+                try await api.delete(calendar: key.calendar, event: id, etag: nil, accessToken: token)
+            }
+        }
 
         if alreadyEnded {
-            guard let body else { return true }
+            guard let body else {
+                try await clearStale()
+                return true
+            }
             // An earlier try finished ending the old series. The new one must be there.
             let made = try await api.item(calendar: key.calendar, event: newID, accessToken: token)
             guard made["status"] as? String != "cancelled" else { throw GoogleCalendarProblem.changedOnGoogle }
@@ -60,6 +104,7 @@ extension GoogleCalendars {
             if !fields.isEmpty {
                 try await api.patch(fields: fields, calendar: key.calendar, event: newID, etag: nil, accessToken: token)
             }
+            try await clearStale()
             return true
         }
 
@@ -75,7 +120,11 @@ extension GoogleCalendars {
 
         if let body {
             // A second series would need the guests added to it, which Totality never does.
-            guard (master["attendees"] as? [Any] ?? []).isEmpty else { throw GoogleCalendarProblem.cantSplit }
+            guard (master["attendees"] as? [Any] ?? []).isEmpty, !stale.contains(where: \.hasGuests) else {
+                throw GoogleCalendarProblem.cantSplit
+            }
+            let later = stale.count { $0.originalStart > boundary }
+            guard later <= reverting else { throw GoogleCalendarProblem.laterChanged(later) }
             let new = try await newSeries(
                 key, master: master, rules: rules, body: body, seriesID: seriesID, boundary: boundary,
                 masterStart: times.start, masterAllDay: times.isAllDay, zone: zone, api: api, token: token
@@ -96,6 +145,7 @@ extension GoogleCalendars {
             if body != nil { try? await api.delete(calendar: key.calendar, event: newID, etag: nil, accessToken: token) }
             throw GoogleCalendarProblem.changedOnGoogle
         }
+        try await clearStale()
         return true
     }
 
@@ -240,6 +290,29 @@ extension GoogleCalendarAPI {
     struct Instance: Sendable {
         let originalStart: Date
         let cancelled: Bool
+        var id: String?
+        /// Changed on its own. Only worked out when the series is given.
+        var changed = false
+        var hasGuests = false
+    }
+
+    /// Whether an occurrence says or happens something its series doesn't.
+    private static func differs(_ item: [String: Any], from series: [String: Any], originalStart: Date) -> Bool {
+        func text(_ source: [String: Any], _ name: String, _ usual: String) -> String { source[name] as? String ?? usual }
+        let fields = [("summary", ""), ("description", ""), ("location", ""), ("colorId", ""),
+                      ("visibility", "default"), ("transparency", "opaque")]
+        if fields.contains(where: { text(item, $0.0, $0.1) != text(series, $0.0, $0.1) }) { return true }
+        func reminders(_ source: [String: Any]) -> Data? {
+            source["reminders"].flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .sortedKeys) }
+        }
+        if reminders(item) != nil, reminders(series) != nil, reminders(item) != reminders(series) { return true }
+        func times(_ source: [String: Any]) -> (start: Date, end: Date, isAllDay: Bool)? {
+            guard let first = when(source["start"]), let last = when(source["end"]) else { return nil }
+            return Self.times(start: first, end: last)
+        }
+        guard let own = times(item), let usual = times(series) else { return false }
+        return own.start != originalStart || own.isAllDay != usual.isAllDay
+            || own.end.timeIntervalSince(own.start) != usual.end.timeIntervalSince(usual.start)
     }
 
     static func when(_ value: Any?) -> GoogleWhen? {
@@ -255,7 +328,9 @@ extension GoogleCalendarAPI {
     }
 
     /// A repeating event's occurrences between two moments, deleted ones included.
-    nonisolated(nonsending) func instances(calendar: String, event: String, from: Date, to: Date, accessToken: String) async throws -> [Instance] {
+    nonisolated(nonsending) func instances(
+        calendar: String, event: String, from: Date, to: Date, accessToken: String, series: [String: Any]? = nil
+    ) async throws -> [Instance] {
         var found: [Instance] = []
         var page: String?
         var pages = 0
@@ -272,7 +347,13 @@ extension GoogleCalendarAPI {
             for item in items {
                 guard let original = Self.when(item["originalStartTime"] ?? item["start"]),
                       let times = Self.times(start: original, end: original) else { continue }
-                found.append(Instance(originalStart: times.start, cancelled: item["status"] as? String == "cancelled"))
+                let cancelled = item["status"] as? String == "cancelled"
+                var instance = Instance(originalStart: times.start, cancelled: cancelled, id: item["id"] as? String)
+                if let series, !cancelled, instance.id != nil {
+                    instance.changed = Self.differs(item, from: series, originalStart: times.start)
+                    instance.hasGuests = !(item["attendees"] as? [Any] ?? []).isEmpty
+                }
+                found.append(instance)
             }
             page = listing["nextPageToken"] as? String
             pages += 1

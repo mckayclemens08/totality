@@ -69,6 +69,12 @@ struct AlarmsView: View {
             }
             .itemCard()
         }
+        if !model.alarmsAllowed() {
+            Text("Alarms are off in Notifications, so none will ring.")
+                .font(Typeface.callout)
+                .foregroundStyle(theme.textPrimary.color)
+                .itemCard()
+        }
         if !model.ringsAsAlarm {
             ClockNote(
                 systemImage: "exclamationmark.triangle",
@@ -208,7 +214,7 @@ private struct BedtimeCard: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Space.s1 / 2) {
                     Text("Bedtime and wake-up").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
-                    Text(sleep.isOn ? summary(sleep) : "Off")
+                    Text(sleep.isOn ? summary(sleep) : sleep.fromOtherDevice == true ? "From another device \u{00B7} off here" : "Off")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                 }

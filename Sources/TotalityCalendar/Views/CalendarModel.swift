@@ -170,6 +170,8 @@ public struct GoogleChange: Identifiable, Sendable, Equatable {
     public let calendarTitle: String
     /// Google won't email them, and the sheet says so.
     public let hasGuests: Bool
+    /// Later changed occurrences the person agreed to set back to the series.
+    public var reverting = 0
 }
 
 /// What the Calendar screens show. Own events live in the vault. Device events stay in memory here.
@@ -1536,7 +1538,8 @@ public final class CalendarModel {
         do {
             switch change.action {
             case .create(let target): try await google.create(change.body, in: target, id: change.id)
-            case .update(let key, let scope): try await google.update(key, with: change.body, scope: scope)
+            case .update(let key, let scope):
+                try await google.update(key, with: change.body, scope: scope, reverting: change.reverting)
             }
         } catch {
             let problem = GoogleCalendarProblem.from(error)
@@ -1546,7 +1549,8 @@ public final class CalendarModel {
                                    calendarTitle: target.title, event: nil, body: change.body, scope: .thisOccurrence)
             case .update(let key, let scope):
                 QueuedGoogleChange(kind: .update, account: key.account, calendar: key.calendar,
-                                   calendarTitle: key.calendarTitle, event: key.event, body: change.body, scope: scope)
+                                   calendarTitle: key.calendarTitle, event: key.event, body: change.body, scope: scope,
+                                   reverting: change.reverting)
             }
             if await queue(waiting, after: problem, in: google) { return nil }
             // Show the newer version, so the person can check it before saving again.
@@ -1555,6 +1559,12 @@ public final class CalendarModel {
         }
         await afterGoogleChange(google)
         return nil
+    }
+
+    /// Later occurrences "This and later" would set back. Zero when Google can't be asked: sending then
+    /// stops and says so before anything changes.
+    public func changedLater(_ key: GoogleEventKey) async -> Int {
+        (try? await google?.changedLater(key)) ?? 0
     }
 
     /// The person pressed Delete in the question that names the event. Returns what went wrong, or nil.

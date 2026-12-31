@@ -14,6 +14,10 @@ public struct QueuedGoogleChange: Codable, Sendable, Equatable, Identifiable {
     let event: GoogleCalendarEvent?
     let body: GoogleEventBody?
     let scope: EditScope
+    /// How many later changed occurrences the person agreed to set back. Nil in older records.
+    var reverting: Int?
+    /// How many it stopped to ask about. Trying again after reading that agrees to it.
+    var asked: Int?
     /// Why it stopped for good. Nil while it's only waiting.
     public internal(set) var problem: String?
 
@@ -21,7 +25,7 @@ public struct QueuedGoogleChange: Codable, Sendable, Equatable, Identifiable {
     public var isDelete: Bool { kind == .delete }
 
     init(id: UUID = UUID(), kind: Kind, account: String, calendar: String, calendarTitle: String,
-         event: GoogleCalendarEvent?, body: GoogleEventBody?, scope: EditScope) {
+         event: GoogleCalendarEvent?, body: GoogleEventBody?, scope: EditScope, reverting: Int? = nil) {
         self.id = id
         self.kind = kind
         self.account = account
@@ -30,6 +34,7 @@ public struct QueuedGoogleChange: Codable, Sendable, Equatable, Identifiable {
         self.event = event
         self.body = body
         self.scope = scope
+        self.reverting = reverting
     }
 }
 
@@ -90,21 +95,28 @@ extension GoogleCalendars {
                     stop(change.id, "You no longer own that calendar, so this wasn't sent.")
                     continue
                 }
-                try await perform(change, in: calendar)
+                var agreed = change
+                if change.id == retrying, let asked = change.asked { agreed.reverting = asked }
+                try await perform(agreed, in: calendar)
                 discard(change.id)
                 _ = try? await sync(change.account)
             } catch {
                 let problem = GoogleCalendarProblem.from(error)
                 if problem == .offline || problem == .unreachable { return }
+                if case .laterChanged(let count) = problem {
+                    stop(change.id, problem.message, asked: count)
+                    continue
+                }
                 stop(change.id, problem == .changedOnGoogle ? "Changed in Google Calendar, so this wasn't sent." : problem.message)
             }
         }
     }
 
-    private func stop(_ id: UUID, _ problem: String) {
+    private func stop(_ id: UUID, _ problem: String, asked: Int? = nil) {
         var changes = queued()
         guard let index = changes.firstIndex(where: { $0.id == id }) else { return }
         changes[index].problem = problem
+        changes[index].asked = asked
         try? saveQueue(changes)
     }
 
@@ -125,7 +137,7 @@ extension GoogleCalendars {
         if change.kind == .delete {
             try await delete(key, scope: change.scope)
         } else if let body = change.body {
-            try await update(key, with: body, scope: change.scope)
+            try await update(key, with: body, scope: change.scope, reverting: change.reverting ?? 0)
         }
     }
 }

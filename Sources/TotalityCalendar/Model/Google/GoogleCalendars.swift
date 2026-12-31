@@ -260,12 +260,13 @@ public actor GoogleCalendars {
 
     /// Changes one occurrence, it and the later ones, or all of a repeating event. A repeating one moves by
     /// however much the opened occurrence moved, in the series' own zone.
-    public func update(_ key: GoogleEventKey, with body: GoogleEventBody, scope: EditScope) async throws {
+    /// `reverting` is how many later changed occurrences the person agreed to set back to the series.
+    public func update(_ key: GoogleEventKey, with body: GoogleEventBody, scope: EditScope, reverting: Int = 0) async throws {
         let (api, token) = try await writer(key.account, calendar: key.calendar)
         var scope = scope
         if scope == .thisAndLater, let seriesID = key.event.seriesID {
             if body.json(changedFrom: key.event).isEmpty { return }
-            if try await splitSeries(key, seriesID: seriesID, with: body, api: api, token: token) {
+            if try await splitSeries(key, seriesID: seriesID, with: body, reverting: reverting, api: api, token: token) {
                 _ = try? await sync(key.account)
                 return
             }
@@ -312,7 +313,7 @@ public actor GoogleCalendars {
     }
 
     /// Only the person's own calendar, on an account that allowed editing.
-    private func writer(_ address: String, calendar: String) async throws -> (GoogleCalendarAPI, String) {
+    func writer(_ address: String, calendar: String) async throws -> (GoogleCalendarAPI, String) {
         guard let accounts, let api else { throw GoogleCalendarProblem.unexpected }
         guard !isClosed else { throw CalendarError.closed }
         guard let kept = try load(address), kept.calendars.contains(where: { $0.id == calendar && $0.info.isOwned }) else {

@@ -124,4 +124,24 @@ struct Stage2DatabaseRulesSyncTests {
         #expect(auto1.runs.count == 1)
         #expect(auto2.runs.count == 1)
     }
+
+    @Test @MainActor func aRestoredPhoneIsAnotherDeviceAndOldNamesSaySo() throws {
+        let defaults = try #require(UserDefaults(suiteName: "totality.tests.\(UUID().uuidString)"))
+        // Kept before the iPhone was noted: the first look adopts it.
+        defaults.set("kept-id", forKey: "database.automations.deviceID")
+        #expect(DatabaseAutomations.stableDeviceID(defaults: defaults, hardware: "one") == "kept-id")
+        #expect(DatabaseAutomations.stableDeviceID(defaults: defaults, hardware: "one") == "kept-id")
+        let restored = DatabaseAutomations.stableDeviceID(defaults: defaults, hardware: "two")
+        #expect(restored != "kept-id")
+        #expect(DatabaseAutomations.stableDeviceID(defaults: defaults, hardware: "two") == restored)
+
+        let store = DatabaseAutomations(folder: URL.temporaryDirectory.appending(path: UUID().uuidString), deviceID: restored)
+        var rule = DBAutomation(name: "Announce", docID: UUID(), property: UUID(), value: "Done", channelRoom: "!c", channelName: "c", template: "x")
+        rule.executionDeviceID = "kept-id"
+        rule.executionDevice = "this iPhone"
+        #expect(!store.runsOnThisDevice(rule))
+        #expect(store.otherDeviceName(rule) == "another device")
+        rule.executionDevice = "Sam\u{2019}s iPad"
+        #expect(store.otherDeviceName(rule) == "Sam\u{2019}s iPad")
+    }
 }

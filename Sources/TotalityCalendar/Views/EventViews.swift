@@ -481,6 +481,9 @@ struct EventEditorView: View {
     /// Where a new event goes. Nil is Totality's own calendar, the default (issue 88, decision 9).
     @State private var target: GoogleTarget?
     @State private var pending: GoogleChange?
+    /// Waiting for Continue, when later changed occurrences would be set back.
+    @State private var reverting: GoogleChange?
+    @State private var countingLater = false
     @State private var choosingGoogleScope = false
     @State private var choosingScope = false
     @State private var attaching = false
@@ -719,6 +722,12 @@ struct EventEditorView: View {
             Button("This and later") { askGoogle(.thisAndLater) }
             Button("All") { askGoogle(.allOccurrences) }
         }
+        .alert(GoogleCalendarProblem.revertWarning(reverting?.reverting ?? 0), isPresented: Binding(
+            get: { reverting != nil }, set: { if !$0 { reverting = nil } }
+        ), presenting: reverting) { change in
+            Button("Continue") { pending = change }
+            Button("Cancel", role: .cancel) {}
+        }
         .sheet(item: $pending) { change in
             NavigationStack {
                 GoogleConfirmSheet(model: model, change: change) {
@@ -787,7 +796,19 @@ struct EventEditorView: View {
     private func askGoogle(_ scope: EditScope) {
         guard let google else { return }
         // After Google said the event changed, the newer version is the one to save over.
-        pending = model.googleChange(draft, editing: model.latest(google), scope: scope)
+        let key = model.latest(google)
+        guard var change = model.googleChange(draft, editing: key, scope: scope) else { return }
+        guard scope == .thisAndLater else {
+            pending = change
+            return
+        }
+        guard !countingLater else { return }
+        countingLater = true
+        Task {
+            change.reverting = await model.changedLater(key)
+            countingLater = false
+            if change.reverting > 0 { reverting = change } else { pending = change }
+        }
     }
 
     private func finish(_ scope: EditScope) {
