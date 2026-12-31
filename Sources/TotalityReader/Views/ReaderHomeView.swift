@@ -62,6 +62,7 @@ public struct ReaderHomeView: View {
             }
             .buttonStyle(SoftPress())
             .accessibilityHint("Opens the player")
+            .modifier(ListenQueueGesture(listen: model.listen))
         }
     }
 
@@ -69,20 +70,28 @@ public struct ReaderHomeView: View {
 
     private var player: some View {
         VStack(spacing: Space.s4) {
-            ModuleHeader("Listen", backTitle: "Close", onBack: { model.showsListenPlayer = false }) {
+            PageBar(onBack: { model.showsListenPlayer = false }) { EmptyView() } trailing: {
                 HeaderButton("Up next", systemImage: "list.bullet") { showingUpNext = true }
             }
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)
             ScrollView {
                 if let current = model.listen.current {
-                    Button(current.title) {
+                    Button {
                         model.showsListenPlayer = false
-                        if model.visibleReadingID(routeReadingID: path.last?.readingItemID) != current.id {
+                        if current.source == nil, model.visibleReadingID(routeReadingID: path.last?.readingItemID) != current.id {
                             model.requestedItem = current.id
                         }
+                    } label: {
+                        let item = model.items.first { $0.id == current.id }
+                        VStack(spacing: Space.s4) {
+                            ReaderBookArt(id: current.id, title: current.title, item: item, model: model)
+                                .frame(width: 150, height: 216)
+                            Text(model.listeningChapter(for: current) ?? current.title).font(Typeface.title)
+                        }
                     }
-                    .font(Typeface.headline)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.current.textPrimary.color)
                 }
                 ListenBar(listen: model.listen, timer: model.playerTimer, isFull: true) {
                     Task { await model.readHeadingsChanged() }
@@ -99,11 +108,21 @@ public struct ReaderHomeView: View {
     }
 
     /// One swipe up, more up than sideways.
-    static func opensUpNext(_ translation: CGSize) -> Bool {
+    nonisolated static func opensUpNext(_ translation: CGSize) -> Bool {
         translation.height < -Space.s7 && -translation.height > abs(translation.width)
     }
 
     public var body: some View {
+        #if DEBUG
+        if let route = model.debugBookRoute {
+            BookSample(route: route, model: model).id(route).clearsBottomBar()
+        } else { libraryBody }
+        #else
+        libraryBody
+        #endif
+    }
+
+    private var libraryBody: some View {
         // Stacked, not a safe area inset: an inset never reaches a pushed page, so the end of a document
         // stayed behind the bar.
         VStack(spacing: 0) {
@@ -155,7 +174,11 @@ public struct ReaderHomeView: View {
         // One backdrop under the pages and the player, so the player floats as glass rather than sitting
         // in a strip of its own (canvas, 2026-12-03).
         .background(Backdrop())
+        #if os(iOS)
+        .fullScreenCover(isPresented: $model.showsListenPlayer) { player }
+        #else
         .sheet(isPresented: $model.showsListenPlayer) { player }
+        #endif
         .onChange(of: model.listen.isActive) {
             if !model.listen.isActive { model.showsListenPlayer = false }
         }

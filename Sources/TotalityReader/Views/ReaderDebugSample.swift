@@ -6,7 +6,9 @@ import TotalityUI
 
 extension ReaderModel {
     /// Seeds the approved mockup's sample book (`The Living Mountain`) in memory only.
-    public func applyDebugSample(at route: String?, showsFrontPage: Bool = false) {
+    public func applyDebugSample(at route: String?, showsFrontPage: Bool = false, bookState: String = "sample") {
+        debugBookRoute = nil
+        debugBookState = bookState
         applyDebugSample()
         if showsFrontPage { applyDebugFrontPage() }
         if let route { applyDebugRoute(route) }

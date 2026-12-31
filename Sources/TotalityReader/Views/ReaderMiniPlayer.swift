@@ -5,10 +5,12 @@ import TotalityUI
 /// Compact controls for the active app-wide audio transport.
 public struct ReaderMiniPlayer: View {
     private let transport: AudioTransportCoordinator
+    private let listen: ListenController?
     private let open: (NowPlayingSummary) -> Void
 
-    public init(transport: AudioTransportCoordinator, onOpen: @escaping (NowPlayingSummary) -> Void) {
+    public init(transport: AudioTransportCoordinator, listen: ListenController? = nil, onOpen: @escaping (NowPlayingSummary) -> Void) {
         self.transport = transport
+        self.listen = listen
         self.open = onOpen
     }
 
@@ -50,6 +52,7 @@ public struct ReaderMiniPlayer: View {
             .padding(.horizontal, Space.s3)
             .padding(.vertical, Space.s2)
             .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
+            .modifier(ListenQueueGesture(listen: summary.module == .reader ? listen : nil))
         }
     }
 

@@ -46,18 +46,20 @@ final class BookPageController: NSObject {
         didSet { if marks != oldValue { showMarks() } }
     }
 
-    @ObservationIgnored private(set) var source: BookSource?
+    private(set) var source: BookSource?
     @ObservationIgnored private let files = BookFiles()
     @ObservationIgnored private var rules: WritingRules
     @ObservationIgnored private var shown: ReadAlongHighlight?
     @ObservationIgnored private var openAtEnd = false
     @ObservationIgnored private var openProgress = 0.0
     @ObservationIgnored private var isSetUp = false
+    @ObservationIgnored private var layoutRequest = 0
 
     init(rules: WritingRules? = nil) {
         self.rules = rules ?? BookPage.sharedRules
     }
 
+    var fraction: Double { pages > 1 ? Double(page - 1) / Double(pages - 1) : 0 }
     var chapters: [BookSource.Chapter] { source?.chapters ?? [] }
 
     func alignmentFailure(readAlong: Bool, hasListenSentences: Bool) -> BookPage.AlignmentFailure? {
@@ -123,6 +125,7 @@ final class BookPageController: NSObject {
         guard let source, source.chapters.indices.contains(index), let webView,
               let url = BookPage.url(for: source.chapters[index].path)
         else { return }
+        layoutRequest += 1
         chapter = index
         openAtEnd = atEnd
         openProgress = progress
@@ -235,8 +238,13 @@ final class BookPageController: NSObject {
         let current = source.chapters[chapter]
         hasChapterMap = current.listen != nil
         highlightFailed = false
+        layoutRequest += 1
+        let request = layoutRequest
+        let settings = ReadingTypography()
         var options: [String: Any] = [
-            "mode": scrolls ? "scroll" : "paged", "scale": BookPage.textScale * ReadingTypography().fontScale, "colours": BookPage.colours,
+            "fontRule": ReadingTypography.embeddedFaces[settings.face] ?? "",
+            "face": settings.face.css,
+            "mode": scrolls ? "scroll" : "paged", "scale": BookPage.textScale * settings.fontScale, "colours": BookPage.colours,
             "dark": ThemeStore.shared.isDark,
             "pad": Int(Space.s5), "atEnd": atEnd, "progress": openProgress,
         ]
@@ -248,7 +256,10 @@ final class BookPageController: NSObject {
             options["base"] = listen.lowerBound
         }
         Task {
-            guard let reply = await call(BookPage.setUpCall, ["options": options, "line": ReadingTypography().lineHeight]) as? [String: Any] else {
+            guard request == layoutRequest else { return }
+            let response = await call(BookPage.setUpCall, ["options": options, "line": settings.lineHeight])
+            guard request == layoutRequest else { return }
+            guard let reply = response as? [String: Any] else {
                 phase = .failed("This book's pages couldn't be set out.")
                 return
             }
@@ -469,7 +480,11 @@ struct BookPagesReader: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage(ReadingTypography.widthKey) private var columnWidth = ReadingTypography.defaults.columnWidth
-    @State private var showingContents = false
+    @Binding var showingContents: Bool
+    @Binding var finding: Bool
+    @Binding var turnRequest: Int
+    @State private var offer: ReadingPlace?
+    @Environment(\.scenePhase) private var scenePhase
 
     private struct LoadKey: Equatable {
         let itemID: UUID
@@ -573,12 +588,25 @@ struct BookPagesReader: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Backdrop())
         .navigationTitle(item.displayTitle)
-        .preference(key: ReaderSectionTitle.self, value: chapterName.isEmpty ? nil : chapterName)
+        .preference(key: ReaderSectionTitle.self, value: position)
         .pageHeader(onBack: { dismiss() }) {
-            header(session?.marks.isEmpty == false ? AnyView(HeaderButton("Marks", systemImage: "highlighter") {
+            header(AnyView(HeaderButton("Marks", systemImage: "highlighter") {
                 opened = nil
                 showingMarks = true
-            }) : nil)
+            }))
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { offer = await model.places?.offered(item.id) }
+            }
+        }
+        .onChange(of: turnRequest) { old, new in Task { await controller.turn(new > old ? 1 : -1) } }
+        .sheet(isPresented: $finding) {
+            BookFind(text: text ?? "") { offset in
+                guard let place = controller.source?.place(of: offset) else { return }
+                controller.isFollowing = false
+                controller.show(chapter: place.chapter, progress: place.progress)
+            }
         }
         .sheet(isPresented: $showingMarks, onDismiss: openMark) {
             MarksSheet(marks: session?.marks ?? [], text: text ?? "", onOpen: { opened = $0 }, copy: { await model.markedCopy(of: item) })
@@ -595,6 +623,7 @@ struct BookPagesReader: View {
         .onChange(of: highlight) { controller.mark(highlight) }
         .onChange(of: scrolls) { controller.scrolls = scrolls }
         .onChange(of: typeSize) { controller.reflow() }
+        .onChange(of: columnWidth) { controller.reflow() }
         .modifier(BookTextAndContents(controller: controller, showingContents: $showingContents))
         .onChange(of: ThemeStore.shared.isDark) { controller.recolour() }
         .task(id: scriptKey) {
@@ -621,19 +650,25 @@ struct BookPagesReader: View {
                     problem = ReaderError.notReadable.message
                     return
                 }
+                model.listeningChapters = (item.id, source.chapters.compactMap { chapter -> (Int, String)? in
+                    guard let title = chapter.title, let start = chapter.listen?.lowerBound else { return nil }
+                    return (start, title)
+                })
                 self.text = source.text.isEmpty ? nil : source.text
                 let id = item.id, model = model
                 let marking = MarkingSession { await model.changeMarks(of: id, $0) }
                 marking.marks = await model.marks(of: id)
                 session = marking
                 placeMarks()
+                offer = await model.places?.offered(id)
+                if offer != nil { controller.isFollowing = false }
                 controller.onPlace = { path, progress, listen in
                     model.rememberBookPlace(
                         itemID: item.id,
                         chapter: path,
                         progress: progress,
                         listenOffset: listen,
-                        bookText: source.text
+                        spineIndex: source.index(of: path), bookText: source.text
                     )
                 }
                 await controller.start(source, at: await opening(in: source))
@@ -697,7 +732,7 @@ struct BookPagesReader: View {
     private func opening(in source: BookSource) async -> (chapter: Int, progress: Double)? {
         switch await model.opening(of: item) {
         case .spot(.book(let path, let progress)):
-            if !source.text.isEmpty, let saved = await model.places?.place(of: item.id),
+            if !source.text.isEmpty, let saved = await model.places?.here(item.id),
                let anchor = saved.anchor, anchor.contentHash != ReadingAnchor.hash(source.text) {
                 let resolved = saved.resolve(in: source.text)
                 if let relocated = source.place(of: resolved.offset) {
@@ -707,7 +742,7 @@ struct BookPagesReader: View {
             return source.index(of: path).map { ($0, progress) }
         case .spot(.doc(let scroll, let cursor)):
             guard !source.text.isEmpty else { return nil }
-            let saved = await model.places?.place(of: item.id)
+            let saved = await model.places?.here(item.id)
                 ?? ReadingPlace(spot: .doc(scroll: scroll, cursor: cursor), at: .distantPast)
             return source.place(of: saved.resolve(in: source.text).offset)
         case .listen(let offset):
@@ -752,54 +787,83 @@ struct BookPagesReader: View {
         .padding(.bottom, Space.s3)
     }
 
-    /// Where the person is in the book, and buttons to turn the page.
-    private var pageBar: some View {
-        HStack(spacing: Space.s3) {
-            ToolbarIcon("Previous page", systemImage: "chevron.left") { Task { await controller.turn(-1) } }
-                .disabled(controller.phase != .ready || (controller.chapter == 0 && controller.page <= 1))
-            Group {
-                if controller.phase == .ready, controller.chapters.count > 1,
-                   controller.chapters.contains(where: { $0.title != nil }) {
-                    Button { showingContents = true } label: {
-                        HStack(spacing: Space.s1) {
-                            pagePosition
-                            Image(systemName: "list.bullet")
-                                .accessibilityHidden(true)
-                        }
-                        .frame(minHeight: Metric.headerButton)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Contents")
-                    .accessibilityValue(pagePositionText)
-                } else if controller.phase == .ready {
-                    pagePosition
+    private var position: String {
+        guard let source = controller.source else { return chapterName }
+        let map = BookPagination(source.chapters.map { $0.listen?.count ?? 0 })
+        return "Chapter \(controller.chapter + 1) · page \(map.number(controller.chapter, controller.fraction)) of \(map.total)"
+    }
+
+    @ViewBuilder private var pageBar: some View {
+        VStack(spacing: Space.s4) {
+            if let offer, let source = controller.source,
+               case let .book(path, progress) = offer.spot, let index = source.index(of: path),
+               index > controller.chapter || (index == controller.chapter && progress > controller.fraction) {
+                let map = BookPagination(source.chapters.map { $0.listen?.count ?? 0 })
+                PlaceOffer(page: map.number(index, progress)) {
+                    self.offer = nil
+                    Task { try? await model.places?.accept(offer, for: item.id) }
+                    controller.isFollowing = false
+                    controller.show(chapter: index, progress: progress)
                 }
             }
-            .frame(maxWidth: .infinity)
-            if let onListen {
-                HeaderButton("Listen", systemImage: "play.fill", action: onListen)
+            BookActions(count: session?.marks.count ?? 0, listen: onListen) {
+                opened = nil
+                showingMarks = true
             }
-            ToolbarIcon("Next page", systemImage: "chevron.right") { Task { await controller.turn(1) } }
-                .disabled(controller.phase != .ready || (controller.chapter == controller.chapters.count - 1 && controller.page >= controller.pages))
         }
-        .frame(minHeight: Metric.headerButton)
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s2)
-        .background(Backdrop())
+    }
+}
+
+/// Stable reference pages for reflowable books without print page labels.
+/// Keep a chapter boundary even when a chapter contains only illustrations.
+struct BookPagination {
+    let starts: [Int]
+    let total: Int
+    init(_ lengths: [Int]) {
+        var count = 0
+        starts = lengths.map { length in
+            defer { count += max(1, (length + 1199) / 1200) }
+            return count + 1
+        }
+        total = count
     }
 
-    private var pagePositionText: String {
-        scrolls ? "About \(controller.page) of \(controller.pages)" : "Page \(controller.page) of \(controller.pages)"
+    func number(_ index: Int, _ fraction: Double) -> Int {
+        guard starts.indices.contains(index) else { return 1 }
+        let last = index + 1 < starts.count ? starts[index + 1] - 1 : total
+        return starts[index] + Int((Double(last - starts[index]) * min(1, max(0, fraction))).rounded())
     }
+}
 
-    private var pagePosition: some View {
-        Text(pagePositionText)
-            .font(Typeface.tileLabel)
-            .tracking(Typeface.tileLabelTracking)
-            .textCase(.uppercase)
-            .foregroundStyle(Theme.current.textSecondary.color)
-            .monospacedDigit()
+struct PlaceOffer: View {
+    let page: Int
+    var website = false
+    let go: () -> Void
+    var body: some View {
+        HStack(spacing: Space.s3) {
+            Image(systemName: "iphone").accessibilityHidden(true)
+            Text(website ? "You were on page \(page) on the website" : "Page \(page) on your other iPhone")
+                .font(Typeface.body.weight(.medium))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HeaderPill("Go", action: go).accessibilityLabel("Go to page \(page)")
+        }
+        .foregroundStyle(Theme.current.textPrimary.color)
+        .padding(Space.s3)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg))
+    }
+}
+
+struct BookActions: View {
+    let count: Int
+    let listen: (() -> Void)?
+    let marks: () -> Void
+    var body: some View {
+        HStack(spacing: Space.s2) {
+            if let listen { HeaderPill("Listen", systemImage: "play.fill", expands: true, action: listen) }
+            HeaderPill(count == 1 ? "1 mark" : "\(count) marks", systemImage: "highlighter", expands: true, action: marks)
+        }
     }
 }
 
@@ -807,15 +871,18 @@ struct BookPagesReader: View {
 private struct BookTextAndContents: ViewModifier {
     let controller: BookPageController
     @Binding var showingContents: Bool
+    @AppStorage(ReadingTypography.faceKey) private var face = ReadingTypography.Face.serif
     @AppStorage(ReadingTypography.fontKey) private var fontScale = ReadingTypography.defaults.fontScale
     @AppStorage(ReadingTypography.lineKey) private var lineHeight = ReadingTypography.defaults.lineHeight
 
     func body(content: Content) -> some View {
         content
+            .onChange(of: face) { controller.reflow() }
             .onChange(of: fontScale) { controller.reflow() }
             .onChange(of: lineHeight) { controller.reflow() }
             .sheet(isPresented: $showingContents) {
-                BookContentsSheet(titles: controller.chapters.map(\.title), current: controller.chapter) { index in
+                BookContentsSheet(titles: controller.chapters.map(\.title), current: controller.chapter,
+                                  pages: BookPagination(controller.chapters.map { $0.listen?.count ?? 0 }).starts) { index in
                     controller.isFollowing = false
                     controller.show(chapter: index)
                 }
@@ -827,12 +894,13 @@ private struct BookTextAndContents: ViewModifier {
 struct BookContentsSheet: View {
     let titles: [String?]
     let current: Int
+    let pages: [Int]
     let open: (Int) -> Void
     @Environment(\.dismiss) private var dismiss
 
     /// The chapters that have a name, and the one the person is in: a part with no name belongs to the last
     /// named one before it.
-    static func rows(_ titles: [String?], current: Int) -> [(index: Int, title: String, isCurrent: Bool)] {
+    nonisolated static func rows(_ titles: [String?], current: Int) -> [(index: Int, title: String, isCurrent: Bool)] {
         let named = titles.enumerated().compactMap { index, title in title.map { (index: index, title: $0) } }
         let here = named.last { $0.index <= current }?.index
         return named.map { ($0.index, $0.title, $0.index == here) }
@@ -841,27 +909,35 @@ struct BookContentsSheet: View {
     var body: some View {
         PageScroll {
             LazyVStack(spacing: 0) {
+                if titles.allSatisfy({ $0 == nil }) { Text("No named chapters").padding(Space.s4) }
                 ForEach(Self.rows(titles, current: current), id: \.index) { row in
                     Button {
                         dismiss()
                         open(row.index)
                     } label: {
-                        Text(row.title)
-                            .font(row.isCurrent ? Typeface.body.weight(.semibold) : Typeface.body)
+                        HStack {
+                            Text(row.title).font(row.isCurrent ? Typeface.body.bold() : Typeface.body.weight(.medium))
+                            Spacer()
+                            if pages.indices.contains(row.index) {
+                                Text(String(pages[row.index])).foregroundStyle(Theme.current.textSecondary.color)
+                            }
+                        }
                             .frame(maxWidth: .infinity, minHeight: Metric.headerButton, alignment: .leading)
                             .padding(.horizontal, Space.s4)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(row.isCurrent ? [.isSelected] : [])
+                    if row.index != titles.lastIndex(where: { $0 != nil }) { Divider().padding(.horizontal, Space.s4) }
                 }
             }
             .padding(.vertical, Space.s2)
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
             .padding(Space.s4)
+            .fitsSheet()
         }
         .foregroundStyle(Theme.current.textPrimary.color)
         .sheetHeader("Contents", onClose: { dismiss() })
-        .halfSheet()
+        .underGrabber()
     }
 }

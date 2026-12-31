@@ -36,6 +36,10 @@ struct ReaderItemView: View {
     @AppStorage(BookPage.scrollKey) private var scrolls = false
     @Environment(\.askTotality) private var askTotality
     @Environment(\.dismiss) private var dismiss
+    @State private var contents = false
+    @State private var finding = false
+    @State private var turnRequest = 0
+    @State private var exportBook = false
     @State private var showingTypography = false
     @State private var readingSection: String?
     @State private var groupFile: ReaderAttachment?
@@ -62,7 +66,8 @@ struct ReaderItemView: View {
             } else if item.mime == "application/pdf" {
                 PDFReader(item: item, model: model, readAlong: along, onListen: openListen, ask: ask) { header($0) }
             } else if isBook, !plainText {
-                BookPagesReader(item: item, model: model, readAlong: along, onListen: openListen, ask: ask) { header($0) }
+                BookPagesReader(item: item, model: model, readAlong: along, onListen: openListen, ask: ask,
+                                header: { header($0) }, showingContents: $contents, finding: $finding, turnRequest: $turnRequest)
             } else {
                 FileReader(item: item, model: model, readAlong: along, onListen: openListen, ask: ask) { header($0) }
             }
@@ -75,6 +80,7 @@ struct ReaderItemView: View {
             model.listenWhenOpened = false
             await model.startListening(to: item.id)
         }
+        .sheet(isPresented: $exportBook) { BookExport(item: item, model: model) }
         .sheet(isPresented: $showingTypography) { ReadingTypographySheet(isBook: isBook) }
         .chatShareSheet(item: $chatShare)
         .sheet(item: $groupFile) { file in groupFilePresenter?(file) }
@@ -118,7 +124,7 @@ struct ReaderItemView: View {
     /// Back, what's open and where in it you are, and its buttons. `more` is what only one kind of page has.
     private func header(_ more: AnyView? = nil) -> AnyView {
         var place = readingSection ?? item.typeName
-        if model.listen.current?.id == item.id {
+        if model.listen.current?.id == item.id, !isBook {
             place += " · " + model.listen.progress.formatted(.percent.precision(.fractionLength(0)))
         }
         return AnyView(VStack(alignment: .leading, spacing: Space.s2) {
@@ -126,7 +132,7 @@ struct ReaderItemView: View {
                 PageBarTitle(item.displayTitle, detail: place)
             } trailing: {
                 more
-                if item.kind != .note, item.mime != "application/pdf" {
+                if item.kind != .note, item.mime != "application/pdf", !isBook || plainText {
                     HeaderButton("Text settings", systemImage: "textformat") { showingTypography = true }
                 }
                 HeaderMenu("More reading actions", systemImage: "ellipsis") { readerActions }
@@ -136,21 +142,32 @@ struct ReaderItemView: View {
     }
 
     @ViewBuilder private var readerActions: some View {
+        if isBook, !plainText {
+            Button("Contents", systemImage: "list.bullet") { contents = true }
+            Button("Text", systemImage: "textformat") { showingTypography = true }
+            Button("Find", systemImage: "magnifyingglass") { finding = true }
+            Button("Send or save", systemImage: "square.and.arrow.up") { exportBook = true }
+            if let askTotality {
+                Button("Ask about this", systemImage: "sparkles") {
+                    askTotality(AIAskContext(id: item.id.uuidString, module: .reader, allowsOneTimeRead: true))
+                }
+            }
+        }
         if let extraActions {
             extraActions
             Divider()
         }
-        if item.kind == .file {
-            Button("Save a copy with marks", systemImage: "square.and.arrow.down.on.square") {
-                Task { markedCopy = await model.markedCopy(of: item) }
-            }
-        }
         if item.journal == nil, !isBorrowed {
-            Button("Remind me", systemImage: "bell") {
+            Button("Remind me", systemImage: isBook ? "clock" : "bell") {
                 remindDraft = RemindMeDraft(
                     target: NotificationTarget(module: .reader, kind: "item", item: item.id.uuidString),
                     title: item.title.isEmpty ? "Untitled" : item.title, source: "Reader"
                 )
+            }
+        }
+        if item.kind == .file {
+            Button("Save a copy with marks", systemImage: "square.and.arrow.down.on.square") {
+                Task { markedCopy = await model.markedCopy(of: item) }
             }
         }
         if item.kind == .note, item.journal == nil, let shared = model.shared, shared.isAvailable,
@@ -166,7 +183,7 @@ struct ReaderItemView: View {
         if groupFilePresenter != nil, let file = model.attachment(for: item.id) {
             Button("Add to a group", systemImage: "person.3") { groupFile = file }
         }
-        if let askTotality {
+        if let askTotality, !isBook || plainText {
             Button("Ask Totality", systemImage: "sparkles") {
                 askTotality(AIAskContext(
                     id: item.id.uuidString, module: .reader, allowsOneTimeRead: item.kind == .note || item.kind == .file
@@ -183,6 +200,10 @@ struct ReaderItemView: View {
         }
         if isBook {
             Section("Reading options") {
+                if !plainText {
+                    Button("Previous page", systemImage: "chevron.left") { turnRequest -= 1 }
+                    Button("Next page", systemImage: "chevron.right") { turnRequest += 1 }
+                }
                 Toggle("Plain text", isOn: $plainText)
                 Toggle("Scroll instead of pages", isOn: $scrolls).disabled(plainText)
             }
@@ -226,6 +247,7 @@ private struct FileReader: View {
     @State private var chapter: String?
     @State private var blocks: [FileBlock] = []
     @State private var totalUTF16Length = 0
+    @State private var bookOffer: ReadingPlace?
     @State private var restoreBlockID: FileBlockID?
     @State private var pendingRestoreBlockID: FileBlockID?
     @State private var currentAnchorBlockID: FileBlockID?
@@ -327,8 +349,29 @@ private struct FileReader: View {
         .background(Backdrop())
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !(readAlong && text != nil && document != nil), let onListen {
-                HeaderButton("Listen", systemImage: "play.fill", action: onListen)
-                    .padding(.bottom, Space.s2)
+                if BookPage.opens(item.mime) {
+                    VStack(spacing: Space.s3) {
+                        if let bookOffer, let document, let offset = bookOffer.listen,
+                           let block = FileBlock.block(at: offset, in: blocks),
+                           block.utf16Offset > (blocks.first { $0.id == currentAnchorBlockID }?.utf16Offset ?? 0) {
+                            let map = BookPagination(document.sections.map { $0.blocks.map(\.text).joined(separator: "\n").utf16.count })
+                            let page = map.number(block.id.section, bookOffer.anchor?.fraction ?? 0)
+                            PlaceOffer(page: page) {
+                                self.bookOffer = nil
+                                restoreBlockID = block.id
+                                Task { try? await model.places?.accept(bookOffer, for: item.id) }
+                            }
+                        }
+                        BookActions(count: session?.marks.count ?? 0, listen: onListen) {
+                            opened = nil
+                            showingMarks = true
+                        }
+                    }
+                    .padding(Space.s4)
+                } else {
+                    HeaderButton("Listen", systemImage: "play.fill", action: onListen)
+                        .padding(.bottom, Space.s2)
+                }
             }
         }
         .navigationTitle(item.displayTitle)
@@ -379,6 +422,7 @@ private struct FileReader: View {
         do {
             let loadedDocument = try await model.document(of: item.id)
             let loadedText = try await model.text(of: item.id)
+            if BookPage.opens(item.mime) { bookOffer = await model.places?.offered(item.id) }
             let builtBlocks = FileBlock.build(from: loadedDocument)
             let total = loadedDocument.plainText.utf16.count
             document = loadedDocument
@@ -439,6 +483,14 @@ private struct FileReader: View {
 
     private func persist(block: FileBlock, document: ReadableDocument) {
         let fraction = totalUTF16Length > 0 ? Double(block.utf16Offset) / Double(totalUTF16Length) : 0
+        if BookPage.opens(item.mime), document.sections.indices.contains(block.id.section) {
+            let path = document.sections[block.id.section].source ?? BookSource.page
+            let range = ReaderModel.sectionUTF16Range(of: path, in: document) ?? 0..<totalUTF16Length
+            let progress = Double(block.utf16Offset - range.lowerBound) / Double(max(1, range.count))
+            model.rememberBookPlace(itemID: item.id, chapter: path, progress: progress, listenOffset: block.utf16Offset,
+                                    spineIndex: block.id.section, bookText: document.plainText)
+            return
+        }
         model.rememberFilePlace(
             itemID: item.id,
             document: document,
@@ -554,6 +606,9 @@ private struct PDFReader: View {
     @State private var isFollowing = true
     /// The page to open at, where the person stopped.
     @State private var startPage: Int?
+    @State private var pdfOffer: ReadingPlace?
+    @State private var offeredPage: Int?
+    @State private var acceptedPage: Int?
 
     /// What Listen reads, and where it falls on the pages.
     private struct PDFAlong: Sendable {
@@ -585,12 +640,23 @@ private struct PDFReader: View {
         Group {
             if document != nil || large != nil {
                 pages
+                    .id(acceptedPage)
                     // Pages start below the header, on the backdrop as on the canvas: a white page under the
                     // title left it unreadable. They still run on under the home bar.
                     .ignoresSafeArea(edges: .bottom)
                     .modifier(NoTopEdgeEffect())
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         VStack(spacing: Space.s2) {
+                            if let offeredPage {
+                                PlaceOffer(page: offeredPage + 1) {
+                                    isFollowing = false
+                                    startPage = offeredPage
+                                    acceptedPage = offeredPage
+                                    if let pdfOffer { Task { try? await model.places?.accept(pdfOffer, for: item.id) } }
+                                    self.offeredPage = nil
+                                }
+                                .padding(.horizontal, Space.s4)
+                            }
                             if let session, session.isMarking {
                                 @Bindable var marking = session
                                 MarkBar(
@@ -686,6 +752,7 @@ private struct PDFReader: View {
 
     @ViewBuilder private var pages: some View {
         let onPage = { (page: Int) in
+            if let offeredPage, page >= offeredPage { self.offeredPage = nil }
             let listen = along?.map.pages.first { $0.index == page }?.start
             model.remember(.pdf(page: page), listen: listen, for: item.id)
         }
@@ -781,6 +848,10 @@ private struct PDFReader: View {
     private func show(_ opened: PDFSource, file: ReaderFile, opening: ReadingPlaces.Opening?) async {
         let position = await openingPosition(opening, file: file, pages: opened.pageCount)
         guard !Task.isCancelled else { return }
+        pdfOffer = await model.places?.offered(item.id)
+        if pdfOffer != nil { isFollowing = false }
+        if case let .pdf(page)? = pdfOffer?.spot,
+           page > (position.page ?? 0), page < opened.pageCount { offeredPage = page }
         startPage = position.page
         openingMap = position.map
         switch opened {

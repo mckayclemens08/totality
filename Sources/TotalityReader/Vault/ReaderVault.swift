@@ -121,6 +121,7 @@ public actor ReaderVault {
         ".meta": .metadata, ".body": .content, ".meta.trash": .metadata, ".body.trash": .content,
         ".opened": .metadata, ".versions": .docVersion, ".versions-sync": .docVersion,
         ".version": .docVersion, ".version-meta": .docVersion,
+        ReadingPlaceBook.localSuffix: .readerPlaces,
         ReadingPlaceBook.syncedSuffix: .readerPlaces, ReadingPlaceBook.heldSuffix: .readerPlaces,
         ReaderMarkStore.suffix: .readerMarks,
     ]

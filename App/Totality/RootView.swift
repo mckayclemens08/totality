@@ -231,9 +231,11 @@ struct RootView: View {
         let mailFixture = request.module == .mail && [.empty, .loading, .failed, .offline].contains(request.state)
         let peopleFixture = request.module == .contacts && [.empty, .loading, .failed, .offline].contains(request.state)
         let docsFixture = request.module == .groups && (request.scrollPosition == "gdocs" || request.scrollPosition == "access") && request.state != .normal
+        let readerFixture = request.module == .reader && ReaderModel.bookRoutes.contains(request.scrollPosition ?? "")
+            && request.state != .sample
         let socialFixture = request.state != .normal && (request.module == .social || request.screen == "activity"
             || (request.screen == "notifications" && ["lock", "m-ntf2"].contains(request.scrollPosition ?? "")))
-        guard docsFixture || socialFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
+        guard readerFixture || docsFixture || socialFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
         return DebugScreenLaunch(screen: request.screen, state: .sample,
                                  scrollPosition: request.scrollPosition, facesPath: request.facesPath)
     }
@@ -1395,7 +1397,7 @@ struct RootView: View {
     private func withMiniPlayer(_ content: some View, inside module: ModuleID?) -> some View {
         content.safeAreaInset(edge: .bottom, spacing: 0) {
             if showsMiniPlayer, let summary = audioFocus.summary, needsMiniPlayer(summary, inside: module) {
-                ReaderMiniPlayer(transport: audioFocus) { summary in
+                ReaderMiniPlayer(transport: audioFocus, listen: reader?.listen) { summary in
                     openPlayingItem(summary)
                 }
                 .padding(.horizontal, Space.s4)
@@ -3837,7 +3839,8 @@ struct RootView: View {
             DebugSampleAssets.isSample = true
             DebugSampleAssets.page = launch.scrollPosition
             reader?.applyDebugSample(at: launch.module == .reader ? launch.scrollPosition : nil,
-                                     showsFrontPage: launch.module == .reader)
+                                     showsFrontPage: launch.module == .reader,
+                                     bookState: requestedDebugLaunch?.state.rawValue ?? "sample")
             messages.applyDebugSample(page: launch.module == .messages ? launch.scrollPosition : nil)
             if launch.module == .messages && requestedDebugLaunch?.state == .failed { messages.markRefreshFailed() }
             calendar?.applyDebugSample()

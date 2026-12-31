@@ -86,11 +86,17 @@ extension ReaderModel {
         chapter: String,
         progress: Double,
         listenOffset: Int?,
+        spineIndex: Int? = nil,
         bookText: String
     ) {
         let clamped = min(max(progress, 0), 1)
         let anchor = ReadingAnchor.capture(in: bookText, offset: listenOffset, fraction: clamped)
-        remember(.book(chapter: chapter, progress: clamped), listen: listenOffset, anchor: anchor, for: itemID)
+        guard let places else { return }
+        let safeAnchor = borrowed.contains(itemID) ? nil : anchor
+        Task {
+            try? await places.remember(.book(chapter: chapter, progress: clamped), listen: listenOffset,
+                                       anchor: safeAnchor, spineIndex: spineIndex, for: itemID)
+        }
     }
 
     /// Resolves where `FileReader` should open, migrating any legacy checkpoint on the fly.
@@ -117,7 +123,9 @@ extension ReaderModel {
                 strategy: .exactRevision
             )
         case .spot(let spot):
-            let saved = await places?.place(of: item.id)
+            let saved: ReadingPlace?
+            if BookPage.opens(item.mime) { saved = await places?.here(item.id) }
+            else { saved = await places?.place(of: item.id) }
             if let saved {
                 if case .book(let chapterPath, let progress) = spot,
                    saved.anchor == nil,

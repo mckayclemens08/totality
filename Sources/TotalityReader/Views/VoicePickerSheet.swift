@@ -9,6 +9,9 @@ struct VoicePickerSheet: View {
     let listen: ListenController
     var store: ListenVoiceStore = .shared
 
+    var onReadHeadings: () -> Void = {}
+    @AppStorage(ListenSkips.readHeadingsKey) private var headings = false
+    @State private var expanded = false
     @State private var query = ""
     @State private var voices = ListenVoiceOption.availableVoices()
     @State private var preview = VoicePreviewPlayer()
@@ -32,8 +35,22 @@ struct VoicePickerSheet: View {
     }
 
     var body: some View {
+        let choices = Self.shortlist(voices, selected: store.selectedVoiceID)
+        VoiceChoices(voices: choices, selected: store.selectedVoiceID, headings: Binding(
+            get: { headings }, set: { headings = $0; onReadHeadings() }
+        ), select: select, more: { expanded = true })
+        .sheet(isPresented: $expanded) { allVoices }
+        .onAppear { if store.naturalFailureNotice != nil || voices.isEmpty { expanded = true } }
+    }
+
+    nonisolated static func shortlist(_ options: [ListenVoiceOption], selected: String) -> [ListenVoiceOption] {
+        let chosen = options.filter { $0.id == selected }
+        return Array((chosen + options.filter { $0.id != selected }).prefix(3))
+    }
+
+    private var allVoices: some View {
         let theme = Theme.current
-        NavigationStack {
+        return NavigationStack {
             VStack(spacing: 0) {
                 SearchBox("Search voices", text: $query)
                     .padding([.horizontal, .top], Space.s4)
@@ -71,7 +88,7 @@ struct VoicePickerSheet: View {
                                         Button("Try again") {
                                             store.selectVoice(ListenVoiceOption.naturalID)
                                             if listen.current != nil {
-                                                listen.setSpeed(listen.speed)
+                                                listen.voiceChanged()
                                             }
                                         }
                                         .font(Typeface.caption.weight(.semibold))
@@ -81,7 +98,6 @@ struct VoicePickerSheet: View {
                                 }
                                 .glassGroupRow(naturalVoices.isEmpty ? .only : .last)
                             }
-                            ListNote("Runs completely on this device. No audio or text leaves your device.")
                         }
 
                         if !systemVoices.isEmpty {
@@ -98,7 +114,7 @@ struct VoicePickerSheet: View {
                 }
             }
             .background(Backdrop())
-            .sheetHeader("Voices", close: "Done", onClose: { dismiss() })
+            .sheetHeader("All voices", close: "Done", onClose: { expanded = false })
             .onDisappear { preview.stop() }
         }
         .halfSheet()
@@ -151,8 +167,9 @@ struct VoicePickerSheet: View {
         let changed = store.selectedVoiceID != option.id
         store.selectVoice(option.id)
         if (changed || option.isNatural), listen.current != nil {
-            listen.setSpeed(listen.speed)
+            listen.voiceChanged()
         }
+        expanded = false
         dismiss()
     }
 
@@ -234,4 +251,60 @@ final class VoicePreviewPlayer {
         naturalEngine = nil
         activeVoiceID = nil
     }
+}
+
+struct VoiceChoices: View {
+    let voices: [ListenVoiceOption]
+    let selected: String
+    @Binding var headings: Bool
+    let select: (ListenVoiceOption) -> Void
+    var more: (() -> Void)?
+
+    var body: some View {
+        let theme = Theme.current
+        PageScroll {
+            VStack(spacing: Space.s3) {
+                VStack(spacing: 0) {
+                    ForEach(voices) { voice in
+                        if voice.id != voices.first?.id { Divider() }
+                        Button { select(voice) } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: Space.s1) {
+                                    Text(voice.name)
+                                    #if os(iOS)
+                                    Text("On this iPhone").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                                    #else
+                                    Text("On this Mac").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                                    #endif
+                                }
+                                Spacer()
+                                Image(systemName: voice.id == selected ? "checkmark.circle.fill" : "circle")
+                                    .font(Typeface.headline).accessibilityHidden(true)
+                            }
+                            .padding(.vertical, Space.s2)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(voice.id == selected ? .isSelected : [])
+                    }
+                }
+                .padding(.horizontal, Space.s4)
+                .padding(.vertical, Space.s1)
+                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg))
+                Toggle("Read headings", isOn: $headings)
+                    .tint(theme.accent.color)
+                    .padding(Space.s4)
+                    .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg))
+                if let more { HeaderPill("All voices", systemImage: "waveform", action: more) }
+            }
+            .padding(Space.s4)
+            .fitsSheet()
+        }
+        .font(Typeface.body.weight(.medium))
+        .foregroundStyle(theme.textPrimary.color)
+        .sheetHeader("Voice", onClose: { dismiss() })
+        .underGrabber()
+    }
+
+    @Environment(\.dismiss) private var dismiss
 }

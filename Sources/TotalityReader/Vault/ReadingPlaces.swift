@@ -256,6 +256,8 @@ public struct ReadingPlace: Codable, Equatable, Sendable {
     /// Where Listen was in the item's text, when it had been playing.
     public var listen: Int?
     public var at: Date
+    /// Spine order is explicit. EPUB paths need not sort in reading order.
+    var spineIndex: Int?
     public var anchor: ReadingAnchor?
 
     public init(spot: Spot, listen: Int? = nil, at: Date, anchor: ReadingAnchor? = nil) {
@@ -263,6 +265,21 @@ public struct ReadingPlace: Codable, Equatable, Sendable {
         self.listen = listen
         self.at = at
         self.anchor = anchor
+    }
+
+    func ahead(of other: ReadingPlace) -> Bool? {
+        switch (spot, other.spot) {
+        case let (.pdf(a), .pdf(b)): return a > b
+        case let (.book(a, x), .book(b, y)):
+            if a == b { return x > y }
+            if let i = spineIndex, let j = other.spineIndex, i != j { return i > j }
+            if let lhs = listen, let rhs = other.listen { return lhs > rhs }
+            return nil
+        case (.book, .doc), (.doc, .book):
+            guard let lhs = listen, let rhs = other.listen else { return nil }
+            return lhs > rhs
+        default: return nil
+        }
     }
 
     public func resolve(in text: String) -> ReadingAnchor.ResolvedPlace {
@@ -291,7 +308,9 @@ public struct ReadingPlace: Codable, Equatable, Sendable {
         guard anchor == nil, !text.isEmpty else { return self }
         let resolved = resolve(in: text)
         let captured = ReadingAnchor.capture(in: text, offset: resolved.offset, fraction: resolved.fraction)
-        return ReadingPlace(spot: spot, listen: listen, at: at, anchor: captured)
+        var copy = self
+        copy.anchor = captured
+        return copy
     }
 }
 
@@ -316,17 +335,21 @@ public struct ReadingPlaces: Codable, Equatable, Sendable {
         removed = try values.decodeIfPresent([UUID: Date].self, forKey: .removed) ?? [:]
     }
 
-    /// Two devices' copies as one: the newest place for each item, minus items deleted after it was set.
+    /// Apply deletions before comparing progress so a removed far page cannot
+    /// hide a new reading of the same file.
     public static func merged(_ one: ReadingPlaces, _ other: ReadingPlaces) -> ReadingPlaces {
-        ReadingPlaces(
-            places: one.places.merging(other.places, uniquingKeysWith: newer),
-            removed: one.removed.merging(other.removed, uniquingKeysWith: max)
-        ).normalized()
+        let removed = one.removed.merging(other.removed, uniquingKeysWith: max)
+        func kept(_ value: ReadingPlaces) -> [UUID: ReadingPlace] {
+            value.places.filter { id, place in removed[id].map { $0 < place.at } ?? true }
+        }
+        return ReadingPlaces(places: kept(one).merging(kept(other), uniquingKeysWith: newer), removed: removed).normalized()
     }
 
-    /// The later of two places. Two set at the same moment are told apart by what they hold, so a merge
+    /// Prefer the farther page for comparable books and PDFs, then the later place. Two set at the same moment are told apart by what they hold, so a merge
     /// gives the same answer whichever way round it's done.
     private static func newer(_ one: ReadingPlace, _ other: ReadingPlace) -> ReadingPlace {
+        if one.ahead(of: other) == true { return one }
+        if other.ahead(of: one) == true { return other }
         if one.at != other.at { return one.at > other.at ? one : other }
         return String(describing: one) >= String(describing: other) ? one : other
     }
@@ -339,7 +362,7 @@ public struct ReadingPlaces: Codable, Equatable, Sendable {
 
     /// Records a place, unless a newer one is already here.
     mutating func set(_ place: ReadingPlace, for id: UUID) {
-        if let kept = places[id], kept.at > place.at { return }
+        if let kept = places[id], kept.at > place.at || kept.ahead(of: place) == true { return }
         places[id] = place
         removed[id] = nil
     }
