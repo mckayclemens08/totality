@@ -38,7 +38,7 @@ public struct GoogleCalendarSync: Sendable, Equatable {
 /// Totality's server and aren't part of sync: each device reads Google itself.
 public actor GoogleCalendars {
     public static let suffix = ".gcal"
-    public static let sealedPurposes: [String: KeyPurpose] = [suffix: .googleCalendar]
+    public static let sealedPurposes: [String: KeyPurpose] = [suffix: .googleCalendar, queueSuffix: .googleCalendar]
     /// How far either side of today a calendar is read the first time. Changes after that come with
     /// Google's sync token, wherever they are.
     static let reachBack: TimeInterval = 365 * 86_400
@@ -46,12 +46,13 @@ public actor GoogleCalendars {
     /// So one huge calendar can't fill the device.
     static let mostEvents = 20_000
 
-    private let accounts: GoogleAccounts?
+    let accounts: GoogleAccounts?
     private let api: GoogleCalendarAPI?
-    private let store: any BlobStore
-    private let rootKey: ContentRootKey
+    let store: any BlobStore
+    let rootKey: ContentRootKey
     private let now: @Sendable () -> Date
-    private var isClosed = false
+    var isClosed = false
+    var isSendingQueue = false
 
     /// `accounts` is nil when this build has no Google sign-in.
     public init(accounts: GoogleAccounts?, store: any BlobStore, rootKey: ContentRootKey, now: @escaping @Sendable () -> Date = { Date() }) {
@@ -103,6 +104,7 @@ public actor GoogleCalendars {
     public func disconnect(_ address: String) async {
         try? await accounts?.disconnect(address)
         try? store.delete(Self.name(address))
+        discardQueued(account: address)
     }
 
     // MARK: What's kept
@@ -244,21 +246,37 @@ public actor GoogleCalendars {
 
     /// Adds an event to one of the person's own calendars. Only ever called from their press on the
     /// confirm sheet (issue 88, decision 2).
-    public func create(_ body: GoogleEventBody, in target: GoogleTarget) async throws {
+    /// With an `id`, sending the same one again adds nothing more.
+    public func create(_ body: GoogleEventBody, in target: GoogleTarget, id: UUID? = nil) async throws {
         let (api, token) = try await writer(target.account, calendar: target.calendar)
-        try await api.insert(body, calendar: target.calendar, accessToken: token)
+        do {
+            try await api.insert(
+                body, id: id.map { $0.uuidString.lowercased().replacingOccurrences(of: "-", with: "") },
+                calendar: target.calendar, accessToken: token
+            )
+        } catch is GoogleEventExists {}
         _ = try? await sync(target.account)
     }
 
-    /// Changes one event, or every occurrence of a repeating one. A repeating one moves by however much
-    /// the opened occurrence moved, in the series' own zone.
+    /// Changes one occurrence, it and the later ones, or all of a repeating event. A repeating one moves by
+    /// however much the opened occurrence moved, in the series' own zone.
     public func update(_ key: GoogleEventKey, with body: GoogleEventBody, scope: EditScope) async throws {
         let (api, token) = try await writer(key.account, calendar: key.calendar)
+        var scope = scope
+        if scope == .thisAndLater, let seriesID = key.event.seriesID {
+            if body.json(changedFrom: key.event).isEmpty { return }
+            if try await splitSeries(key, seriesID: seriesID, with: body, api: api, token: token) {
+                _ = try? await sync(key.account)
+                return
+            }
+            scope = .allOccurrences
+        }
         if scope == .allOccurrences, let seriesID = key.event.seriesID {
+            try await checkVersion(key, api: api, token: token)
             let series = try await api.series(calendar: key.calendar, event: seriesID, accessToken: token)
+            let zone = series.isAllDay ? TimeZone.gmt : series.timeZone ?? body.timeZone
             var moved = body
-            let shift = body.start.timeIntervalSince(key.event.start)
-            moved.start = series.start.addingTimeInterval(shift)
+            moved.start = SeriesShift(from: key.event.start, in: zone, to: body.start, in: zone)(series.start)
             moved.end = moved.start.addingTimeInterval(body.end.timeIntervalSince(body.start))
             if let zone = series.timeZone { moved.timeZone = zone }
             let original = GoogleCalendarEvent(
@@ -272,10 +290,19 @@ public actor GoogleCalendars {
         _ = try? await sync(key.account)
     }
 
-    /// Moves an event, or a whole repeating one, to Google Calendar's bin.
+    /// Moves an event, the later part of a repeating one, or all of it, to Google Calendar's bin.
     public func delete(_ key: GoogleEventKey, scope: EditScope) async throws {
         let (api, token) = try await writer(key.account, calendar: key.calendar)
+        var scope = scope
+        if scope == .thisAndLater, let seriesID = key.event.seriesID {
+            if try await splitSeries(key, seriesID: seriesID, with: nil, api: api, token: token) {
+                _ = try? await sync(key.account)
+                return
+            }
+            scope = .allOccurrences
+        }
         if scope == .allOccurrences, let seriesID = key.event.seriesID {
+            try await checkVersion(key, api: api, token: token)
             let series = try await api.series(calendar: key.calendar, event: seriesID, accessToken: token)
             try await api.delete(calendar: key.calendar, event: seriesID, etag: series.etag, accessToken: token)
         } else {
@@ -323,6 +350,8 @@ public actor GoogleCalendars {
         for name in (try? store.names()) ?? [] where name.hasSuffix(Self.suffix) && !connected.contains(name) {
             try? store.delete(name)
         }
+        // Nothing waits for an account that was disconnected.
+        for change in queued() where !connected.contains(Self.name(change.account)) { discard(change.id) }
         for connection in connections {
             guard connection.allows([GoogleCalendarAPI.scope]) else {
                 result.needsAllowing.append(connection.address)

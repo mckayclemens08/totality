@@ -172,7 +172,8 @@ struct EventDetailView: View {
             if let google {
                 if google.repeats {
                     Button("This event", role: .destructive) { deleteGoogle(google, .thisOccurrence) }
-                    Button("All events", role: .destructive) { deleteGoogle(google, .allOccurrences) }
+                    Button("This and later", role: .destructive) { deleteGoogle(google, .thisAndLater) }
+                    Button("All", role: .destructive) { deleteGoogle(google, .allOccurrences) }
                 } else {
                     Button("Delete", role: .destructive) { deleteGoogle(google, .thisOccurrence) }
                 }
@@ -199,8 +200,9 @@ struct EventDetailView: View {
         .confirmationDialog("Delete this event?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             if let occurrence {
                 if occurrence.event.repeatRule != nil {
-                    Button("This event only", role: .destructive) { delete(occurrence, .thisOccurrence) }
-                    Button("All of them", role: .destructive) { delete(occurrence, .allOccurrences) }
+                    Button("This event", role: .destructive) { delete(occurrence, .thisOccurrence) }
+                    Button("This and later", role: .destructive) { delete(occurrence, .thisAndLater) }
+                    Button("All", role: .destructive) { delete(occurrence, .allOccurrences) }
                 } else {
                     Button("Delete", role: .destructive) { delete(occurrence, .allOccurrences) }
                 }
@@ -708,12 +710,14 @@ struct EventEditorView: View {
             .tint(theme.accent.color)
         }
         .confirmationDialog("Change which events?", isPresented: $choosingScope, titleVisibility: .visible) {
-            Button("This event only") { finish(.thisOccurrence) }
-            Button("All of them") { finish(.allOccurrences) }
+            Button("This event") { finish(.thisOccurrence) }
+            Button("This and later") { finish(.thisAndLater) }
+            Button("All") { finish(.allOccurrences) }
         }
         .confirmationDialog("Change which events?", isPresented: $choosingGoogleScope, titleVisibility: .visible) {
             Button("This event") { askGoogle(.thisOccurrence) }
-            Button("All events") { askGoogle(.allOccurrences) }
+            Button("This and later") { askGoogle(.thisAndLater) }
+            Button("All") { askGoogle(.allOccurrences) }
         }
         .sheet(item: $pending) { change in
             NavigationStack {

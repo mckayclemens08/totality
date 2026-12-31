@@ -81,7 +81,11 @@ extension CalendarModule: BusyTimeSource {
         }
         guard readSomething else { return nil }
         // All-day items, like birthdays and holidays, don't make someone busy.
-        return entries.filter { !$0.isAllDay && $0.end > $0.start }.map { DateInterval(start: $0.start, end: $0.end) }
+        // Cut to what was asked about, so nothing outside it is told.
+        return entries.compactMap { entry in
+            let from = max(entry.start, start), to = min(entry.end, end)
+            return !entry.isAllDay && to > from ? DateInterval(start: from, end: to) : nil
+        }
     }
 }
 

@@ -4265,6 +4265,7 @@ struct RootView: View {
                 showingOutbox = false
             }
             NotificationsSetup.connect(calendar: content.calendar)
+            Outbox.shared.register(content.calendar, for: .calendar)
             NotificationsSetup.connect(tasks: content.tasks, clock: content.clock, weather: content.weather, reader: content.reader, ai: content.ai, health: content.health)
             #endif
             // A pull also brings in the person's other devices. The app already syncs with them on

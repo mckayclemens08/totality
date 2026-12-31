@@ -152,8 +152,8 @@ public struct EventDraft: Equatable, Sendable {
     }
 }
 
-public enum EditScope: Sendable, Hashable {
-    case thisOccurrence, allOccurrences
+public enum EditScope: String, Codable, Sendable, Hashable {
+    case thisOccurrence, thisAndLater, allOccurrences
 }
 
 /// A change waiting for the person's press on Save to Google, with what the confirm sheet shows.
@@ -299,6 +299,8 @@ public final class CalendarModel {
     public private(set) var googleTargets: [GoogleTarget] = []
     /// True from the press on Save to Google until Google answers.
     public private(set) var isSendingToGoogle = false
+    /// Changes waiting for Google, shown in the Outbox.
+    public private(set) var queuedGoogle: [QueuedGoogleChange] = []
     private var googleEvents: [DeviceEvent] = [] {
         didSet { if googleEvents != oldValue { alertRevision += 1 } }
     }
@@ -1128,13 +1130,38 @@ public final class CalendarModel {
             return await commit(saving: [single, series], basedOn: occurrence.event, needsReminders: !draft.alerts.isEmpty)
         }
 
-        if series.repeatRule != nil, series.isAllDay == draft.isAllDay {
-            // Moving one occurrence moves the whole series by the same amount.
-            let shift = times.start.timeIntervalSince(occurrence.start)
-            series.start = series.start.addingTimeInterval(shift)
+        // "This and later" from the first one is all of them.
+        let splitting = scope == .thisAndLater && series.repeatRule != nil && occurrence.start > series.start
+        let original = occurrence.event
+        let shift = SeriesShift(
+            from: occurrence.start, in: original.ownCalendar.timeZone,
+            to: times.start, in: TimeZone(identifier: times.zone) ?? .gmt
+        )
+        var head: CalendarEvent?
+        if splitting {
+            // The series is ended before this one, and a new one carries on from here. Its ID comes from
+            // what was split, so trying again after a failure writes over the first try.
+            head = Self.ended(original, before: occurrence.start, at: now())
+            var tail = CalendarEvent(
+                id: UUID(derivedFrom: "\(original.id.uuidString)/later/\(occurrence.start.timeIntervalSince1970)"),
+                title: "", start: times.start, end: times.end, timeZoneID: times.zone,
+                createdAt: now(), updatedAt: now()
+            )
+            if original.isAllDay == draft.isAllDay {
+                tail.skipped = Set(original.skipped.filter { $0 >= occurrence.start }.map { shift($0) })
+                tail.deletedOccurrences = original.deletedOccurrences.map { Set($0.filter { $0 >= occurrence.start }.map { shift($0) }) }
+                tail.detachedOccurrences = original.detachedOccurrences.map { detached in
+                    Dictionary(detached.filter { $0.key >= occurrence.start }.map { (shift($0.key), $0.value) }, uniquingKeysWith: { first, _ in first })
+                }
+            }
+            tail.inviteUID = original.inviteUID
+            series = tail
+        } else if series.repeatRule != nil, series.isAllDay == draft.isAllDay {
+            // Moving one occurrence moves the whole series the same way.
+            series.start = shift(series.start)
             series.end = series.start.addingTimeInterval(times.end.timeIntervalSince(times.start))
-            series.skipped = Set(series.skipped.map { $0.addingTimeInterval(shift) })
-            series.deletedOccurrences = series.deletedOccurrences.map { Set($0.map { $0.addingTimeInterval(shift) }) }
+            series.skipped = Set(series.skipped.map { shift($0) })
+            series.deletedOccurrences = series.deletedOccurrences.map { Set($0.map { shift($0) }) }
         } else {
             // Switching a series between timed and all-day starts it again from here.
             series.start = times.start
@@ -1148,12 +1175,18 @@ public final class CalendarModel {
         series.isAllDay = draft.isAllDay
         series.timeZoneID = times.zone
         series.repeatRule = rule(from: draft)
+        // An end that was left alone moves with a new part, so moving a date past it can't lose the event.
+        if splitting, shift.days > 0, let until = series.repeatRule?.until, until == original.repeatRule?.until {
+            let own = series.ownCalendar
+            series.repeatRule?.until = until.adding(days: shift.days, in: own)
+        }
         series.alerts = draft.alerts
         series.attachments = draft.attachments
         series.appointmentSource = draft.appointmentSource
         series.callRoomID = draft.callRoomID
         series.updatedAt = now()
-        return await commit(saving: [series], basedOn: occurrence.event, needsReminders: !draft.alerts.isEmpty)
+        // The new part is written first, so a failure can show a date twice but can't lose it.
+        return await commit(saving: [series] + (head.map { [$0] } ?? []), basedOn: occurrence.event, needsReminders: !draft.alerts.isEmpty)
     }
 
     public func delete(_ occurrence: EventOccurrence, scope: EditScope) async {
@@ -1165,8 +1198,28 @@ public final class CalendarModel {
                 event.updatedAt = now()
                 try await vault.save([event], ifStillAt: occurrence.event)
             } else {
-                try await vault.delete(event.id, ifStillAt: occurrence.event)
-                deletedEventIDs.insert(event.id)
+                let splitting = scope == .thisAndLater && event.repeatRule != nil && occurrence.start > event.start
+                // Stops here if the series changed elsewhere.
+                try await vault.save([], ifStillAt: occurrence.event)
+                // Ones that were changed on their own go too, when they're among those chosen.
+                if event.repeatRule != nil {
+                    let from = splitting ? occurrence.start : .distantPast
+                    let moved = Set((event.detachedOccurrences ?? [:]).filter { $0.key >= from }.values)
+                    let own = events.filter {
+                        $0.id != event.id && (moved.contains($0.id)
+                            || ($0.occurrenceOrigin.map { $0.eventID == event.id && $0.start >= from } ?? false))
+                    }
+                    for single in own {
+                        try await vault.delete(single.id)
+                        deletedEventIDs.insert(single.id)
+                    }
+                }
+                if splitting {
+                    try await vault.save([Self.ended(event, before: occurrence.start, at: now())], ifStillAt: occurrence.event)
+                } else {
+                    try await vault.delete(event.id, ifStillAt: occurrence.event)
+                    deletedEventIDs.insert(event.id)
+                }
             }
         } catch CalendarError.changed, CalendarError.notFound {
             await showLatest()
@@ -1175,6 +1228,18 @@ public final class CalendarModel {
             notice = "\(event.displayTitle) couldn't be deleted."
         }
         await load()
+    }
+
+    /// The series as it was, stopping the day before `date`. Everything earlier stays as it is.
+    private static func ended(_ event: CalendarEvent, before date: Date, at now: Date) -> CalendarEvent {
+        var event = event
+        let own = event.ownCalendar
+        event.repeatRule?.until = CalendarDay(date, in: own).adding(days: -1, in: own)
+        event.skipped = event.skipped.filter { $0 < date }
+        event.deletedOccurrences = event.deletedOccurrences?.filter { $0 < date }
+        event.detachedOccurrences = event.detachedOccurrences?.filter { $0.key < date }
+        event.updatedAt = now
+        return event
     }
 
     private func commit(saving changed: [CalendarEvent], basedOn original: CalendarEvent? = nil, needsReminders: Bool) async -> Bool {
@@ -1330,10 +1395,13 @@ public final class CalendarModel {
         guard let google, google.isAvailable, !isSyncingGoogle else { return }
         isSyncingGoogle = true
         defer { isSyncingGoogle = false }
+        queuedGoogle = await google.queued()
+        await google.sendQueued()
         let result = await google.sync()
         googleAccounts = result.accounts
         googleNeedsAllowing = result.needsAllowing
         googleProblems = result.problems
+        queuedGoogle = await google.queued()
         await keepGoogleEditing(google)
         refreshGoogleEvents()
         rebuild()
@@ -1400,6 +1468,7 @@ public final class CalendarModel {
     public func disconnectGoogle(_ account: String) async {
         guard let google else { return }
         await google.disconnect(account)
+        queuedGoogle = await google.queued()
         googleAccounts.removeAll { $0.address == account }
         googleNeedsAllowing.removeAll { $0 == account }
         googleProblems[account] = nil
@@ -1466,11 +1535,20 @@ public final class CalendarModel {
         defer { isSendingToGoogle = false }
         do {
             switch change.action {
-            case .create(let target): try await google.create(change.body, in: target)
+            case .create(let target): try await google.create(change.body, in: target, id: change.id)
             case .update(let key, let scope): try await google.update(key, with: change.body, scope: scope)
             }
         } catch {
             let problem = GoogleCalendarProblem.from(error)
+            let waiting = switch change.action {
+            case .create(let target):
+                QueuedGoogleChange(id: change.id, kind: .create, account: target.account, calendar: target.calendar,
+                                   calendarTitle: target.title, event: nil, body: change.body, scope: .thisOccurrence)
+            case .update(let key, let scope):
+                QueuedGoogleChange(kind: .update, account: key.account, calendar: key.calendar,
+                                   calendarTitle: key.calendarTitle, event: key.event, body: change.body, scope: scope)
+            }
+            if await queue(waiting, after: problem, in: google) { return nil }
             // Show the newer version, so the person can check it before saving again.
             if problem == .changedOnGoogle { await refreshGoogle() }
             return problem
@@ -1488,11 +1566,39 @@ public final class CalendarModel {
             try await google.delete(key, scope: scope)
         } catch {
             let problem = GoogleCalendarProblem.from(error)
+            let waiting = QueuedGoogleChange(kind: .delete, account: key.account, calendar: key.calendar,
+                                             calendarTitle: key.calendarTitle, event: key.event, body: nil, scope: scope)
+            if await queue(waiting, after: problem, in: google) { return nil }
             if problem == .changedOnGoogle { await refreshGoogle() }
             return problem
         }
         await afterGoogleChange(google)
         return nil
+    }
+
+    /// Keeps a confirmed change to send later, when Google couldn't be reached.
+    private func queue(_ change: QueuedGoogleChange, after problem: GoogleCalendarProblem, in google: GoogleCalendars) async -> Bool {
+        guard problem == .offline || problem == .unreachable else { return false }
+        do {
+            try await google.enqueue(change)
+        } catch {
+            return false
+        }
+        queuedGoogle = await google.queued()
+        notice = "Not sent yet. It goes to Google Calendar when it can be reached."
+        return true
+    }
+
+    public func cancelQueuedGoogle(_ id: UUID) async {
+        await google?.discard(id)
+        queuedGoogle = await google?.queued() ?? []
+    }
+
+    public func retryQueuedGoogle(_ id: UUID) async {
+        guard let google else { return }
+        await google.sendQueued(retrying: id)
+        queuedGoogle = await google.queued()
+        await afterGoogleChange(google)
     }
 
     private func afterGoogleChange(_ google: GoogleCalendars) async {
