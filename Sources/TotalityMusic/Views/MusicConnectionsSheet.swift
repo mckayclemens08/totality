@@ -38,10 +38,6 @@ struct MusicConnectionsSheet: View {
                         }
                         .buttonStyle(SoftPress())
                     }
-                    Text("Spotify only lets five people use Totality for now. If it’s full, we’ll say so.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(Theme.current.textSecondary.color)
-                        .fixedSize(horizontal: false, vertical: true)
                     Text("Your sign-ins stay on this iPhone.")
                         .font(Typeface.caption)
                         .foregroundStyle(Theme.current.textSecondary.color)
