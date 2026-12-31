@@ -344,6 +344,11 @@ struct ComposeView: View {
             return
         }
         #endif
+        if let asked = model.askPost {
+            model.askPost = nil
+            (title, text, audience) = ("", asked.text, asked.audience)
+            return
+        }
         guard let draft = model.takeComposerDraft() else {
             if title.isEmpty, text.isEmpty, attachments.isEmpty, let kept = model.interruptedPost {
                 model.interruptedPost = nil

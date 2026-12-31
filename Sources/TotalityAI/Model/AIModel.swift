@@ -841,11 +841,13 @@ public final class AIModel {
             let resultText = execution.result
             proposal.status = .approved
             proposal.metadata["result"] = resultText
+            proposal.metadata["note"] = execution.note
+            proposal.metadata["opens"] = execution.opens?.rawValue
             if let currentIndex = messages.firstIndex(where: { $0.id == messageID }) {
                 messages[currentIndex].proposal = proposal
                 await persistMessages()
             }
-            await updateActivity(id: proposal.id, result: resultText, outcome: .ok)
+            await updateActivity(id: proposal.id, result: [resultText, execution.note].compactMap { $0 }.joined(separator: ". "), outcome: .ok)
         } catch {
             notice = error.localizedDescription
             proposal.metadata["failed"] = error.localizedDescription
@@ -1248,7 +1250,7 @@ public final class AIModel {
         undoTasks[messageID]?.cancel()
         undoTasks[messageID] = nil
         let settled = plan.applied.contains { $0.settled == true }
-        let failures = await reverse(plan.applied.filter { $0.settled != true }, in: plan, bridge: bridge)
+        let failures = await reverse(plan.applied.filter { $0.settled != true && $0.undone != true }, in: plan, bridge: bridge)
         plan.status = .undone
         plan.failed = nil
         plan.undoUntil = nil
@@ -1259,6 +1261,30 @@ public final class AIModel {
             + (dropped > 0 ? " The \(dropped == 1 ? "message wasn't" : "messages weren't") drafted." : "")
         await save(plan, messageID: messageID)
         for step in plan.steps { await updateActivity(id: step.id, result: failures.contains(step.id) ? "Couldn’t undo" : "Undone", outcome: failures.contains(step.id) ? .info : .declined) }
+    }
+
+    /// Undo on one receipt row. The rest stay, and a send the plan held back is no longer offered.
+    public func undoStep(messageID: UUID, stepID: UUID) async {
+        guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
+              let plan = messages[index].plan, plan.status == .applied, let until = plan.undoUntil, clock() <= until,
+              let item = plan.applied.first(where: { $0.stepID == stepID }), plan.canUndo(item),
+              let bridge, !approving.contains(messageID) else { return }
+        // The last one is the whole plan undone.
+        guard plan.applied.filter({ plan.canUndo($0) }).count > 1 || plan.applied.contains(where: { $0.settled == true }) else {
+            return await undoPlan(messageID: messageID)
+        }
+        approving.insert(messageID)
+        defer { approving.remove(messageID) }
+        let failed = await !reverse([item], in: plan, bridge: bridge).isEmpty
+        guard let current = messages.firstIndex(where: { $0.id == messageID }), var updated = messages[current].plan else { return }
+        if failed {
+            notice = "Couldn’t undo: \(names([stepID], in: updated))."
+        } else {
+            for i in updated.applied.indices where updated.applied[i].stepID == stepID { updated.applied[i].undone = true }
+            updated.followUps = []
+        }
+        await save(updated, messageID: messageID)
+        await updateActivity(id: stepID, result: failed ? "Couldn’t undo" : "Undone", outcome: failed ? .info : .declined)
     }
 
     public func declinePlan(messageID: UUID) async {

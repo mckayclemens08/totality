@@ -2314,10 +2314,13 @@ struct RootView: View {
                 SwiftUI.Group {
                     if showsDebugAskLog {
                         AIActivityView(model: ai, onDone: closeModule)
-                    } else {
+                    } else if debugAskPage {
                         AIHomeView(model: ai, onOpenActivitySource: { source in
                             guard self.ai === ai else { return }
                             show(source)
+                        }, onOpenModule: { module in
+                            guard self.ai === ai else { return }
+                            open = module
                         }, onClose: closeModule)
                     }
                 }
@@ -2634,6 +2637,11 @@ struct RootView: View {
                     guard askTarget?.id == target.id, contentRevision == revision else { return }
                     clearAsk()
                     show(source)
+                },
+                onOpenModule: { module in
+                    guard askTarget?.id == target.id, contentRevision == revision else { return }
+                    clearAsk()
+                    open = module
                 },
                 isSheet: true,
                 onClose: { if askTarget?.id == target.id { clearAsk() } }
@@ -3872,6 +3880,14 @@ struct RootView: View {
         #else
         return false
         #endif
+    }
+
+    /// `-show ai -at ask-do` and `ask-all` draw made-up cards; nothing behind them runs.
+    private var debugAskPage: Bool {
+        #if DEBUG
+        AIHomeView.useDebugSample(page: requestedDebugLaunch?.module == .ai ? requestedDebugLaunch?.scrollPosition : nil)
+        #endif
+        return true
     }
 
     private func applyMailFixture(_ launch: DebugScreenLaunch) {

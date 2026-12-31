@@ -8,6 +8,7 @@ public struct AIHomeView: View {
     private let initialAbout: AIAskContext?
     private let onClose: (() -> Void)?
     private let onOpenActivitySource: ((SearchHit) -> Void)?
+    private let onOpenModule: ((ModuleID) -> Void)?
     private let autoSummarize: Bool
     private let canUse: @MainActor () -> Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -41,7 +42,8 @@ public struct AIHomeView: View {
 
     public init(model: AIModel, about: AIAskContext? = nil, autoSummarize: Bool = false,
                 canUse: @escaping @MainActor () -> Bool = { true }, prompt: String = "",
-                onOpenActivitySource: ((SearchHit) -> Void)? = nil, isSheet: Bool = false, onClose: (() -> Void)? = nil) {
+                onOpenActivitySource: ((SearchHit) -> Void)? = nil, onOpenModule: ((ModuleID) -> Void)? = nil,
+                isSheet: Bool = false, onClose: (() -> Void)? = nil) {
         self.model = model
         self.isSheet = isSheet
         // Words carried in from Search wait in the field; nothing is asked until the person sends them.
@@ -50,6 +52,7 @@ public struct AIHomeView: View {
         self.initialAbout = about
         self.onClose = onClose
         self.onOpenActivitySource = onOpenActivitySource
+        self.onOpenModule = onOpenModule
         self.autoSummarize = autoSummarize
         self.canUse = canUse
     }
@@ -57,6 +60,9 @@ public struct AIHomeView: View {
     private var scopedConversation: UUID? { initialAbout != nil || autoSummarize ? conversation : nil }
 
     private var visibleMessages: [AIMessage] {
+        #if DEBUG
+        if let sample = Self.sampleThread { return sample }
+        #endif
         guard let scopedConversation else { return model.messages }
         return model.messages.filter { $0.conversationID == scopedConversation }
     }
@@ -556,6 +562,18 @@ public struct AIHomeView: View {
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let note = proposal.note {
+                Label(note, systemImage: "exclamationmark.triangle")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let module = proposal.opens, module != .social, let onOpenModule {
+                HeaderPill(module == .mail ? "Open in Mail" : "Open in Messages", expands: true) {
+                    guard canUse() else { return }
+                    onOpenModule(module)
+                }
+            }
             if proposal.status == .pending {
                 let actions = dynamicTypeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(spacing: Space.s2))
@@ -567,6 +585,9 @@ public struct AIHomeView: View {
                         Task {
                             guard canUse() else { return }
                             await model.approve(messageID: messageID, editedBody: overrideBody)
+                            // A post or reply is finished in Social's own composer.
+                            let done = model.messages.first { $0.id == messageID }?.proposal
+                            if done?.opens == .social, canUse() { onOpenModule?(.social) }
                         }
                     }
                     if proposal.kind.isEditable {
@@ -614,7 +635,97 @@ public struct AIHomeView: View {
     }
 
     /// Reversible steps approved together, then a receipt with a short Undo.
-    private func planCard(messageID: UUID, plan: AIPlan) -> some View {
+    @ViewBuilder private func planCard(messageID: UUID, plan: AIPlan) -> some View {
+        if plan.status == .applied, plan.applied.contains(where: { $0.undone != true }) {
+            receiptCard(messageID: messageID, plan: plan)
+        } else {
+            stepsCard(messageID: messageID, plan: plan)
+        }
+    }
+
+    /// One row for each thing done, with its own Undo while there's still time.
+    private func receiptCard(messageID: UUID, plan: AIPlan) -> some View {
+        let theme = Theme.current
+        let rows = plan.applied.compactMap { item in
+            plan.steps.first { $0.id == item.stepID }.map { (step: $0, item: item) }
+        }
+        return TimelineView(.periodic(from: .now, by: 1)) { context in
+            let left = plan.undoUntil.map { Int($0.timeIntervalSince(context.date).rounded(.up)) } ?? 0
+            VStack(alignment: .leading, spacing: Space.s3) {
+                ForEach(rows, id: \.step.id) { row in
+                    if row.step.id != rows.first?.step.id { Divider() }
+                    receiptRow(messageID: messageID, step: row.step, item: row.item,
+                               canUndo: left > 0 && plan.undoUntil != nil && plan.canUndo(row.item))
+                }
+                if plan.failed?.isEmpty == false, let receipt = plan.receipt {
+                    Text(receipt)
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if left > 0, plan.applied.filter({ plan.canUndo($0) }).count > 1 {
+                    HeaderPill("Undo all · \(left) s", expands: true) {
+                        Task { await model.undoPlan(messageID: messageID) }
+                    }
+                }
+                if plan.failed?.isEmpty == false { tryAgain(messageID) }
+            }
+            .padding(Space.s4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile))
+        }
+    }
+
+    private func receiptRow(messageID: UUID, step: AIProposedAction, item: AIPlan.Applied, canUndo: Bool) -> some View {
+        let theme = Theme.current
+        let words = step.receipt(result: item.result)
+        let done = item.undone == true
+        // A saved note opens from its row.
+        let note: SearchHit? = step.kind == .saveReaderNote && !done
+            ? item.undo?["created"].map { SearchHit(module: .reader, itemID: $0, title: step.metadata["title"] ?? "Note") } : nil
+        let lines = VStack(alignment: .leading, spacing: Space.s1) {
+            Text(words.title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+            if let detail = done ? "Undone" : words.detail {
+                Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2)) : AnyLayout(HStackLayout(spacing: Space.s3))
+        return layout {
+            Image(systemName: "checkmark")
+                .font(Typeface.headline)
+                .foregroundStyle(theme.success.color)
+                .accessibilityHidden(true)
+            if let note, let onOpenActivitySource {
+                Button {
+                    guard canUse(), model.canOpen(note) else { return }
+                    onOpenActivitySource(note)
+                } label: { lines }
+                .buttonStyle(SoftPress())
+                .accessibilityHint("Opens the note in Reader")
+            } else {
+                lines.accessibilityElement(children: .combine)
+            }
+            if canUndo {
+                HeaderPill("Undo") { Task { await model.undoStep(messageID: messageID, stepID: step.id) } }
+                    .accessibilityLabel("Undo, \(words.title)")
+            }
+        }
+    }
+
+    private func tryAgain(_ messageID: UUID) -> some View {
+        HeaderPill("Try again", systemImage: "arrow.clockwise", expands: true) {
+            Task {
+                guard canUse() else { return }
+                await model.approvePlan(messageID: messageID)
+            }
+        }
+    }
+
+    private func stepsCard(messageID: UUID, plan: AIPlan) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
             HStack(spacing: Space.s2) {
@@ -672,28 +783,10 @@ public struct AIHomeView: View {
                     }
                     HeaderPill("No", expands: true) { Task { await model.declinePlan(messageID: messageID) } }
                 }
-            case .applied:
-                if let until = plan.undoUntil, plan.canUndo {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        let left = Int(until.timeIntervalSince(context.date).rounded(.up))
-                        if left > 0 {
-                            HeaderPill("Undo · \(left) s", isProminent: true, expands: true) {
-                                Task { await model.undoPlan(messageID: messageID) }
-                            }
-                        }
-                    }
-                }
             default:
                 EmptyView()
             }
-            if plan.failed?.isEmpty == false, plan.status == .applied || plan.status == .failed {
-                HeaderPill("Try again", systemImage: "arrow.clockwise", expands: true) {
-                    Task {
-                        guard canUse() else { return }
-                        await model.approvePlan(messageID: messageID)
-                    }
-                }
-            }
+            if plan.failed?.isEmpty == false, plan.status == .applied || plan.status == .failed { tryAgain(messageID) }
         }
         .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)

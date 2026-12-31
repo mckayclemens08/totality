@@ -34,10 +34,16 @@ public protocol AISourceBridge: AnyObject {
 public struct AIExecution: Sendable, Equatable {
     public let result: String
     public let undo: [String: String]?
+    /// What didn't go, said under the card.
+    public let note: String?
+    /// The part of the app where the rest of it can be seen to.
+    public let opens: ModuleID?
 
-    public init(result: String, undo: [String: String]? = nil) {
+    public init(result: String, undo: [String: String]? = nil, note: String? = nil, opens: ModuleID? = nil) {
         self.result = result
         self.undo = undo
+        self.note = note
+        self.opens = opens
     }
 }
 

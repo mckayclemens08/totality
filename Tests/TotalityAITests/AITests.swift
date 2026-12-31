@@ -41,6 +41,8 @@ final class FakeAIBridge: AISourceBridge {
     var beforeSelection: (@MainActor () async -> Void)?
     var beforeExecution: (@MainActor () async -> Void)?
     var executionError: AISourceBridgeError?
+    /// Stands in for how a send came out.
+    var sendReport: (@MainActor () throws -> AIExecution)?
     private(set) var executedActions: [(AIProposedAction, String?)] = []
 
     func fetchItems(for module: ModuleID, limit: Int, access: AIReadAccess) async throws -> [AIContextItem] {
@@ -76,6 +78,7 @@ final class FakeAIBridge: AISourceBridge {
             throw AISourceBridgeError.failed("That event changed.")
         }
         let result = try await execute(action, editedBody: editedBody)
+        if let sendReport { return try sendReport() }
         return AIExecution(result: result, undo: action.kind.isReversible ? ["id": action.id.uuidString] : nil)
     }
 
@@ -111,7 +114,7 @@ final class FakeAIBridge: AISourceBridge {
     }
 }
 
-private actor RecordingAIEngine: AIInferenceEngine {
+actor RecordingAIEngine: AIInferenceEngine {
     private(set) var answerCount = 0
     private(set) var selected: [AIContextItem] = []
     private(set) var broadReads: [ModuleID] = []

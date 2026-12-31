@@ -158,6 +158,12 @@ struct PostDetailView: View {
                 }
             }
             .task(id: post.comments) { await loadComments(post) }
+            .task(id: model.askReply?.text) {
+                guard let asked = model.askReply, asked.post == post.id else { return }
+                model.askReply = nil
+                draft = draft.isEmpty ? asked.text : draft + "\n" + asked.text
+                commenting = true
+            }
             .task(id: model.returnedComments[post.id]) { if draft.isEmpty, let kept = await model.takeReturnedComment(post.id) { draft = kept } }
             .task { if !model.usesHomeSample, post.audience == .everyone, post.bluesky == nil { authorProfile = try? await model.profile(post.author) } }
             .confirmationDialog("Delete this comment?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),

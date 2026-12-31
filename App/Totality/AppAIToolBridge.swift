@@ -736,7 +736,8 @@ final class AppAIToolBridge: AISourceBridge {
                 throw AISourceBridgeError.failed("Check Web for an existing bookmark or a private tab.")
             }
             let snapshot = try JSONEncoder().encode(saved).base64EncodedString()
-            return AIExecution(result: "Approved · bookmarked", undo: ["bookmark": snapshot])
+            let folder = saved.folder.isEmpty ? "Bookmarks" : saved.folder
+            return AIExecution(result: "Approved · bookmarked in \(folder)", undo: ["bookmark": snapshot])
         default: throw AISourceBridgeError.notSupported
         }
         guard opened else { throw AISourceBridgeError.failed("Check the group name, members and Ask access in Groups.") }
@@ -779,17 +780,21 @@ final class AppAIToolBridge: AISourceBridge {
             }
             // "Sent" only when Mail took it. It answers, rather than throws, for an address it couldn't send to.
             let sent = try await mail.current.send(draft)
-            if let missed = sent.recipients.first(where: { !$0.outcome.left }) {
-                throw AISourceBridgeError.failed(missed.outcome == .offline
-                    ? "You’re offline, so it wasn’t sent." : "Mail didn’t send it to \(missed.address.address). Open Mail to see why.")
-            }
-            return AIExecution(result: sent.recipients.contains { $0.outcome == .mayHaveSent }
-                               ? "Approved · may have sent. Check Mail" : "Approved · sent")
+            return try AskSendReport.mail(sent.recipients.map { person -> (address: String, arrival: AskSendReport.Arrival) in
+                let arrival: AskSendReport.Arrival = switch person.outcome {
+                case .mayHaveSent: .maybe
+                case .offline: .offline
+                default: person.outcome.left ? .reached : .missed
+                }
+                return (person.address.address, arrival)
+            })
         case .sendMessage:
-            if let problem = await messages.sendForAsk(body, to: action.metadata["chat"] ?? "") {
-                throw AISourceBridgeError.failed(problem)
+            switch await messages.sendForAsk(body, to: action.metadata["chat"] ?? "") {
+            case .sent: return AskSendReport.message(mayHaveSent: false)
+            case .mayHaveSent: return AskSendReport.message(mayHaveSent: true)
+            case .queued: return AIExecution(result: AskSendReport.waiting)
+            case .failed(let problem): throw AISourceBridgeError.failed(problem)
             }
-            return AIExecution(result: "Approved · sent")
         case .moveTasks, .shareDoc, .sendPhotos, .replyPost, .playNow, .toggleAlarm, .callPerson, .logFood, .setHealthGoal:
             return try await performDirect(action, body: body)
         case .createTask:
@@ -889,11 +894,8 @@ final class AppAIToolBridge: AISourceBridge {
             guard let audience = action.metadata["audience"].flatMap(Audience.init(rawValue:)), let social = social() else {
                 throw AISourceBridgeError.failed("Social isn't available right now.")
             }
-            let waits = social.isNetworkDown() || social.phase == .offline
-            guard await social.publish(audience, title: "", body: body) else {
-                throw AISourceBridgeError.failed(social.notice ?? "Social couldn't post that right now.")
-            }
-            return AIExecution(result: waits ? "Approved · waiting in the Outbox" : "Approved · posted")
+            social.composeForAsk(body, audience: audience)
+            return AIExecution(result: AskSendReport.openedInSocial, opens: .social)
         case .scheduleReview, .watchReply:
             // Ask keeps these itself; they never reach a module.
             throw AISourceBridgeError.notSupported
@@ -1133,23 +1135,17 @@ extension AppAIToolBridge {
             guard chosen.count == wanted.count, let handle = action.metadata["handle"] else {
                 throw AISourceBridgeError.failed("Some of those photos aren't here anymore.")
             }
-            if let problem = await model.share(chosen, to: handle) {
-                // Some went, so approving the same card again would send those twice. It closes, saying which part didn't go.
-                let sent = model.lastShareSent
-                guard sent > 0 else { throw AISourceBridgeError.failed(problem) }
-                return AIExecution(result: "Approved · \(sent) of \(chosen.count) sent. \(problem)")
-            }
-            return AIExecution(result: "Approved · sent")
+            let problem = await model.share(chosen, to: handle)
+            return try AskSendReport.photos(sent: model.lastShareSent, unconfirmed: model.lastShareUnconfirmed,
+                                            of: chosen.count, problem: problem)
         case .replyPost:
+            // Nothing is posted here: the post opens with the words in its reply field.
             guard let itemID, let model = social(), let post = model.postForAsk(itemID),
                   (post.audience == .everyone || post.bluesky != nil) == (action.metadata["public"] == "1") else {
                 throw AISourceBridgeError.failed("That post isn't available anymore.")
             }
-            let waits = post.bluesky == nil && (model.isNetworkDown() || model.phase == .offline)
-            guard await model.comment(body, on: post, replyingTo: nil) else {
-                throw AISourceBridgeError.failed(model.notice ?? "Social couldn't post that reply.")
-            }
-            return AIExecution(result: waits ? "Approved · waiting in the Outbox" : "Approved · replied")
+            model.replyForAsk(body, to: post.id)
+            return AIExecution(result: AskSendReport.openedInSocial, opens: .social)
         case .playNow:
             guard let itemID, let info = await music.playForAsk(itemID, isPlaylist: action.metadata["playlist"] == "1") else {
                 throw AISourceBridgeError.failed("That isn't in your Music library anymore.")
