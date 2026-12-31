@@ -609,7 +609,8 @@ struct EventEditorView: View {
     var body: some View {
         let theme = Theme.current
         return VStack(spacing: 0) {
-            ModuleHeader(occurrence == nil && google == nil ? "New event" : "Edit event", backTitle: "Cancel", isBackDisabled: savingAppointment, onBack: onCancel) {
+            ModuleHeader(occurrence == nil && google == nil ? "New event" : "Edit event",
+                         backTitle: occurrence == nil && google == nil ? "Back" : "Cancel", isBackDisabled: savingAppointment, onBack: onCancel) {
                 if savingAppointment { ProgressView("Saving event…").labelsHidden() }
             }
             .padding(.horizontal, Space.s4)
@@ -675,6 +676,7 @@ struct EventEditorView: View {
             if occurrence == nil, google == nil { draft.alerts = model.alertsAfterSwitching(draft.alerts, toAllDay: allDay) }
         }
         .interactiveDismissDisabled(savingAppointment)
+        .edgeSwipeBack(occurrence == nil && google == nil && !savingAppointment ? onCancel : nil)
         .sheet(isPresented: $addingGuests) {
             CalendarGuestsSheet(model: model, draftGuests: $draft.guests) { addingGuests = false }
         }
@@ -791,7 +793,8 @@ struct EventEditorView: View {
                     .frame(width: Space.s5)
                     .fixedIcon()
                     .accessibilityHidden(true)
-                TextField("Place", text: $draft.location, prompt: .prompt("Place"))
+                // Drawn like the rows under it: the pale field prompt made the row look switched off.
+                TextField("Place", text: $draft.location, prompt: Text("Place").foregroundStyle(Theme.current.textPrimary.color))
                     .textFieldStyle(.plain)
             }
             .frame(minHeight: Metric.headerButton)

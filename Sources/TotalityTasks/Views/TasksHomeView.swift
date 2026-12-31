@@ -196,7 +196,7 @@ public struct TasksHomeView: View {
         .sensoryFeedback(.selection, trigger: selection.ticks)
         .environment(\.taskSelection, selection)
         // Picking several: the selection bar takes the app bar's place.
-        .preference(key: HidesModuleBar.self, value: selection.isOn)
+        .hidesModuleBar(selection.isOn)
         .tint(theme.accent.color)
         .allowsHitTesting(openTask == nil)
         .accessibilityHidden(openTask != nil)

@@ -73,7 +73,7 @@ public struct CalendarHomeView: View {
                     .padding(.horizontal, Space.s4)
             }
         }
-        .sheet(isPresented: isCreating) {
+        .pageCover(isPresented: isCreating) {
             if let creating {
                 NavigationStack {
                     EventEditorView(model: model, draft: creating, occurrence: nil, onDone: { self.creating = nil })

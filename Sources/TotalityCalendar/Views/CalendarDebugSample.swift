@@ -56,7 +56,10 @@ extension CalendarModel {
         debugEntry = connectionSampleEntry
         applyDebugSources()
         if page == "event-new" {
-            keptNewEvent = KeptNewEvent(line: "Lunch with Sam Fri 1pm", draft: newDraft(), timeByHand: false)
+            var draft = newDraft()
+            draft.guests = [EventGuest(address: "sam@example.com", name: "Sam")]
+            draft.alerts = [30]
+            keptNewEvent = KeptNewEvent(line: "Lunch with Sam Fri 1pm", draft: draft, timeByHand: false)
         }
         switch state {
         case "empty":

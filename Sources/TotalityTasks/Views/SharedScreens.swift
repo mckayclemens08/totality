@@ -61,7 +61,7 @@ struct SharedListScreen: View {
                 .safeAreaInset(edge: .bottom) { bottomBar(list) }
                 .clearsBottomBar()
                 // The comment field takes the app bar's place, as in a chat.
-                .preference(key: HidesModuleBar.self, value: list.isComplete && !list.isClosed && !list.liveTasks.isEmpty)
+                .hidesModuleBar(list.isComplete && !list.isClosed && !list.liveTasks.isEmpty)
                 .confirmationDialog("Comment on", isPresented: $chooseTask, titleVisibility: .visible) {
                     ForEach(list.liveTasks) { task in
                         Button(task.task.displayTitle) { post(on: task.id) }
@@ -267,7 +267,7 @@ struct SharedListScreen: View {
         HStack(spacing: Space.s3) {
             SharedFace(shared: shared, username: row.person, diameter: Space.s6)
             Text(row.text)
-                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.leading)
             Spacer(minLength: Space.s2)
             Text(row.date, style: .time).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)

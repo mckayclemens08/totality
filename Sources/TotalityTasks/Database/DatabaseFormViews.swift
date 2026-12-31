@@ -39,7 +39,8 @@ struct DatabaseFormsSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .sheetHeader("Forms", close: "Done", onClose: { dismiss() }) {
+            .edgeSwipeBack { dismiss() }
+            .sheetHeader("Forms", close: "Back", onClose: { dismiss() }) {
                 if canEdit, state.forms.count < DBForm.maxForms, let schema = state.schema {
                     HeaderButton("New form", systemImage: "plus") {
                         let form = DBForm.starter(schema)

@@ -6,26 +6,26 @@ import TotalityCore
 public enum DatabaseSample {
     public static func gardenHistory(now: Date = Date()) throws -> SharedRoomHistory {
         let name = DBProperty(name: "Name", kind: .text)
-        let status = DBProperty(name: "Status", kind: .select, options: ["Thirsty", "Planted", "Done"])
+        let status = DBProperty(name: "Status", kind: .select, options: ["Thirsty", "Planted", "To sow", "Ready", "Done"])
         let bed = DBProperty(name: "Bed", kind: .text)
         let who = DBProperty(name: "Who", kind: .person)
         let start = DBProperty(name: "Start", kind: .date)
         let date = DBProperty(name: "Date", kind: .date)
         let link = DBProperty(name: "Link", kind: .link)
         let view = DBView(name: "All plants", layout: .table, dateProperty: date.id, startProperty: start.id)
-        let schema = DBSchema(title: "Garden plan", properties: [name, status, bed, who, start, date, link], views: [view])
+        let schema = DBSchema(title: "Garden plan", properties: [name, status, bed, who, date, start, link], views: [view])
         func day(_ offset: Int) -> String { DBDay.text(Calendar.current.date(byAdding: .day, value: offset, to: now) ?? now) }
-        let plants: [(String, String, String, Int?)] = [("Tomatoes", "Thirsty", "dana", 0), ("Garlic", "Planted", "mckay", -2),
-                                                       ("Runner beans", "Done", "dana", 3), ("Kale", "Planted", "mckay", 1),
-                                                       ("Thyme", "Planted", "dana", nil)]
+        // Name, status, bed, who, and the days its bar runs from and to.
+        let plants: [(String, String, String, String, Int, Int)] = [
+            ("Tomatoes", "Thirsty", "Bed 2", "dana", -2, 0), ("Garlic", "Planted", "Bed 1", "sam", -3, 0),
+            ("Runner beans", "To sow", "Bed 4", "priya", 0, 3), ("Kale", "Ready", "Bed 2", "leo", -1, 0),
+            ("Thyme", "Planted", "Bed 1", "dana", 1, 3),
+        ]
         let rows = plants.enumerated().map { index, plant in
-            var values = [name.id.uuidString: plant.0, status.id.uuidString: plant.1, bed.id.uuidString: "Bed 2",
-                          who.id.uuidString: plant.2]
-            if let offset = plant.3 {
-                values[start.id.uuidString] = day(offset - 3)
-                values[date.id.uuidString] = day(offset)
-            }
-            return DBRow(order: Double(index + 1), values: values)
+            DBRow(order: Double(index + 1), values: [
+                name.id.uuidString: plant.0, status.id.uuidString: plant.1, bed.id.uuidString: plant.2,
+                who.id.uuidString: plant.3, start.id.uuidString: day(plant.4), date.id.uuidString: day(plant.5),
+            ])
         }
         let docID = UUID()
         let volunteer = DBForm(title: "Volunteer sign-up", fields: [DBForm.Field(property: name.id, required: true),

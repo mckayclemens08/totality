@@ -245,19 +245,11 @@ struct GroupDocsView: View {
         .sheet(item: $pendingKind) { pending in
             titlePromptSheet(for: pending.kind)
         }
-        .sheet(item: $openedDoc, onDismiss: {
-            showingAccess = false
-            removedBy = nil
-            remove(removeAfterClosing)
-            removeAfterClosing = []
-            updates.sheet = updates.next
-            updates.next = nil
-            Task {
-                await model.loadDocs(in: group)
-                requests = await model.reviewableRequests(in: group)
-                ownRequests = await model.ownDocRequests(in: group)
-            }
-        }) { opened in
+        .sheet(item: openedBinding(isDatabase: false), onDismiss: openedClosed) { opened in
+            openedSheet(opened)
+        }
+        // A database is a full page: it needs the whole width and height, and has its own back button.
+        .pageCover(item: openedBinding(isDatabase: true), onDismiss: openedClosed) { opened in
             openedSheet(opened)
         }
         .sheet(isPresented: $pickingFromReader, onDismiss: {
@@ -859,6 +851,25 @@ struct GroupDocsView: View {
 
     // MARK: - Doc Host Dispatch
 
+    /// The open doc, for the presentation its kind uses.
+    private func openedBinding(isDatabase: Bool) -> Binding<OpenedGroupDoc?> {
+        Binding { openedDoc.flatMap { ($0.doc.docKind == .database) == isDatabase ? $0 : nil } } set: { openedDoc = $0 }
+    }
+
+    private func openedClosed() {
+        showingAccess = false
+        removedBy = nil
+        remove(removeAfterClosing)
+        removeAfterClosing = []
+        updates.sheet = updates.next
+        updates.next = nil
+        Task {
+            await model.loadDocs(in: group)
+            requests = await model.reviewableRequests(in: group)
+            ownRequests = await model.ownDocRequests(in: group)
+        }
+    }
+
     /// What the open doc is. Its own name is at the top of the page itself.
     private static func kindName(_ kind: GroupDocKind?) -> String {
         switch kind {
@@ -903,14 +914,9 @@ struct GroupDocsView: View {
                     }
                     .background(Backdrop())
                     .sheetHeader(Self.kindName(opened.doc.docKind), close: "Done", onClose: { openedDoc = nil })
-                } else if fills || opened.doc.docKind == .reader {
+                } else if fills || opened.doc.docKind == .reader || opened.doc.docKind == .database {
+                    // These have their own header, with these in its More.
                     page(opened).environment(\.groupDocMenu, AnyView(openedMenu(opened)))
-                } else if opened.doc.docKind == .database {
-                    // A database has its own More, with these in it.
-                    page(opened).environment(\.groupDocMenu, AnyView(openedMenu(opened)))
-                        .sheetHeader(Self.kindName(opened.doc.docKind), close: "Done", onClose: { openedDoc = nil }) {
-                            HeaderButton("Comments", systemImage: "bubble.left") { showingDocComments = true }
-                        }
                 } else {
                     page(opened).sheetHeader(Self.kindName(opened.doc.docKind), close: "Done", onClose: { openedDoc = nil }) {
                         HeaderButton("Comments", systemImage: "bubble.left") { showingDocComments = true }
@@ -919,7 +925,8 @@ struct GroupDocsView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                if (fills || opened.doc.docKind != .reader), removedBy == nil, model.canManageAccess(of: opened.doc, in: model.group(group.room) ?? group, accessLevel: opened.accessLevel) {
+                // A database keeps "Who can open it" in More, clear of its comment field.
+                if (fills || opened.doc.docKind != .reader), opened.doc.docKind != .database, removedBy == nil, model.canManageAccess(of: opened.doc, in: model.group(group.room) ?? group, accessLevel: opened.accessLevel) {
                     GroupDocAccessLine(model: model, group: model.group(group.room) ?? group, doc: opened.doc,
                                        isShowingAccess: showingAccess, open: { showingAccess = true })
                 }
