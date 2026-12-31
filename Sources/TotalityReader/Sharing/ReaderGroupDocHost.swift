@@ -115,6 +115,53 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
         return try SharedDocPost.chunked(gone, first: SharedDocPost(kind: .blocks, docID: docID), rest: .blocks) ?? []
     }
 
+    /// The block that holds a doc's file: the named one in a folder's doc, else the first that is a file.
+    private static func fileBlock(_ file: UUID?, _ state: SharedDocState) -> SharedBlock? {
+        if let file { return state.blocks[file].flatMap { $0.deleted ? nil : $0 } }
+        return state.visibleBlocks.first { GroupDocAttachmentCrypto.parseBlock($0.text) != nil }
+    }
+
+    public func currentFile(_ file: UUID?, room: String, replay: GroupDocReplay) -> (place: UUID, attachment: GroupDocAttachment)? {
+        guard !replay.isVoided else { return nil }
+        let state = SharedDocState.build(room: room, history: replay.sanitizedHistory)
+        guard state.isComplete, let block = Self.fileBlock(file, state),
+              let attachment = GroupDocAttachmentCrypto.parseBlock(block.text) else { return nil }
+        return (block.id, attachment)
+    }
+
+    /// One post that changes one file's contents, so it's either the old file or the new one wherever this stops.
+    /// Its place, folder, caption and name stay, and so do the comments, which name its place.
+    public func payloads(replacing file: UUID, with new: GroupDocAttachment, room: String, replay: GroupDocReplay) throws -> [String] {
+        let state = SharedDocState.build(room: room, history: replay.sanitizedHistory)
+        guard let docID = state.docID ?? replay.docID, state.isComplete, !state.isClosed,
+              let block = Self.fileBlock(file, state), let old = GroupDocAttachmentCrypto.parseBlock(block.text)
+        else { throw SharedRoomError.notAllowed }
+        let changed = SharedBlock(
+            id: block.id, order: block.order, text: try GroupDocAttachmentCrypto.blockText(for: new.replacing(old)), rev: block.rev + 1
+        )
+        guard let posts = try SharedDocPost.chunked([changed], first: SharedDocPost(kind: .blocks, docID: docID), rest: .blocks),
+              posts.count == 1 else { throw SharedRoomError.failed("This file couldn’t be updated.") }
+        return posts
+    }
+
+    /// Every file that has been at this place, oldest first, from the room's own word on who sent each and when.
+    public func versions(of file: UUID, room: String, replay: GroupDocReplay) -> [GroupFileVersion] {
+        guard !replay.isVoided else { return [] }
+        var versions: [GroupFileVersion] = [], rev = 0
+        for event in replay.sanitizedHistory.events {
+            guard case .post(_, let sender, let date, let body) = event, let post = SharedDocPost.decode(body) else { continue }
+            for block in post.blocks ?? [] where block.id == file && !block.deleted && block.rev >= rev {
+                guard let attachment = GroupDocAttachmentCrypto.parseBlock(block.text) else { continue }
+                rev = block.rev
+                // A copy for someone who joined later repeats the file, and a new name isn't a new file.
+                if versions.last?.attachment.keyData != attachment.keyData {
+                    versions.append(GroupFileVersion(attachment: attachment, author: sender, date: date))
+                }
+            }
+        }
+        return versions
+    }
+
     /// Whether the doc was made as a synced-block source: its owner's opening post starts with the marker.
     /// An editor adding a marker later can't turn an ordinary doc into one.
     static func isSource(_ replay: GroupDocReplay) -> Bool {

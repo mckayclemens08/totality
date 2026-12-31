@@ -1794,7 +1794,7 @@ extension GroupsModel {
 
     /// One piece of a sealed file. A connection that drops, as it does when Totality is left, costs that piece
     /// alone and not the ones before it.
-    private func sendPiece(_ piece: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
+    func sendPiece(_ piece: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
         var tries = 0
         while true {
             do {

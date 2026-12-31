@@ -324,6 +324,15 @@ public protocol GroupDocHosting: Sendable {
     /// Posts that take files out of such a doc.
     func payloads(removing files: [UUID], room: String, replay: GroupDocReplay) throws -> [String]
 
+    /// The file at a place in the doc, or the doc's one file when no place is named.
+    func currentFile(_ place: UUID?, room: String, replay: GroupDocReplay) -> (place: UUID, attachment: GroupDocAttachment)?
+
+    /// The post that changes which file is at a place, and nothing else.
+    func payloads(replacing place: UUID, with attachment: GroupDocAttachment, room: String, replay: GroupDocReplay) throws -> [String]
+
+    /// Every file that has been at a place, oldest first.
+    func versions(of place: UUID, room: String, replay: GroupDocReplay) -> [GroupFileVersion]
+
     /// The doc's readable content for a decrypted export, or nil if it can't be read in full.
     func export(room: String, replay: GroupDocReplay) -> GroupDocExport?
 
@@ -366,6 +375,12 @@ public protocol GroupDocHosting: Sendable {
 }
 
 public extension GroupDocHosting {
+    func currentFile(_ place: UUID?, room: String, replay: GroupDocReplay) -> (place: UUID, attachment: GroupDocAttachment)? { nil }
+    func payloads(replacing place: UUID, with attachment: GroupDocAttachment, room: String, replay: GroupDocReplay) throws -> [String] {
+        throw SharedRoomError.notAllowed
+    }
+    func versions(of place: UUID, room: String, replay: GroupDocReplay) -> [GroupFileVersion] { [] }
+
     @MainActor func keepPrivateCopy(title: String, text: String) async -> Bool { false }
     @MainActor
     func fillsPage(room: String, replay: GroupDocReplay) -> Bool { false }

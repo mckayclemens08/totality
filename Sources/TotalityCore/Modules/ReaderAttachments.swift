@@ -30,7 +30,7 @@ public struct ReaderAttachment: Codable, Identifiable, Equatable, Sendable {
 }
 
 /// A folder of the Reader's library, linked Google Drive ones included.
-public struct ReaderPlace: Identifiable, Hashable, Sendable {
+public struct ReaderPlace: Identifiable, Hashable, Codable, Sendable {
     public let id: UUID
     public let title: String
     public let detail: String?

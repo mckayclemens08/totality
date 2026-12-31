@@ -116,7 +116,7 @@ struct GroupFileView<Actions: View>: View {
         do {
             let file = try await Self.file(attachment, download: download)
             let item = ReaderItem(
-                id: attachment.id, kind: .file, title: title, collection: nil, mime: ReadableText.mime(forFilename: attachment.filename),
+                id: attachment.lineage ?? attachment.id, kind: .file, title: title, collection: nil, mime: ReadableText.mime(forFilename: attachment.filename),
                 byteCount: file.count, createdAt: Date(), updatedAt: Date(), listenPosition: 0
             )
             model.borrowed.insert(item.id)
