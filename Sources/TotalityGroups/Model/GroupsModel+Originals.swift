@@ -182,6 +182,18 @@ extension GroupsModel {
 
     // MARK: Updating
 
+    /// The rows that go with what's gone. In a folder only rows that name a gone file: one without a file is what
+    /// someone wrote in it, and taking that out on its own would close the folder for everyone.
+    static func rowsLeaving(_ plan: GroupRefresh, from rows: [GroupDocRowItem]) -> [GroupDocRowItem] {
+        let gone = Set(plan.gone.map(\.place))
+        guard !gone.isEmpty else { return [] }
+        return rows.filter { row in
+            guard row.doc.room == plan.room else { return false }
+            guard let file = row.file else { return plan.folder == nil }
+            return gone.contains(file)
+        }
+    }
+
     /// Sends the changed and new files through the folder upload, with its progress, pause, cancel and resume. Nil when
     /// it's on its way, else why not.
     public func startUpdate(
@@ -204,8 +216,7 @@ extension GroupsModel {
             })
         }
         if removingGone, case .ready(let rows) = docsLoadState[group.room] {
-            let gone = Set(plan.gone.map(\.place))
-            let leaving = rows.filter { row in row.doc.room == plan.room && (row.file.map(gone.contains) ?? !gone.isEmpty) }
+            let leaving = Self.rowsLeaving(plan, from: rows)
             if let first = leaving.first, let why = removeDocs(leaving, titled: first.title, canUndo: true, in: group) { return why }
         }
         guard !files.isEmpty else { return nil }
