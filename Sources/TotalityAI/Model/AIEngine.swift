@@ -191,6 +191,7 @@ public struct LocalOpenModelStore: Sendable {
 public struct LocalOpenModelEngine: AIInferenceEngine {
     private let modelStore: LocalOpenModelStore
     private let runner: LlamaRunner
+    let draft = AskDraft()
     private let readerIsPlaying: @MainActor @Sendable () -> Bool
     private let generate: @Sendable (VerifiedGGUF, String, String, Bool) async throws -> String
     /// Grammar-constrained planning: the output is always a JSON array of planner steps.
@@ -429,9 +430,21 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             try Task.checkCancellation()
             var onText: (@Sendable (String) -> Void)?
             if let listener = AskStream.listener { onText = { listener(AskStream.safe($0)) } }
-            do {
-                llmAnswer = try await AskStream.$raw.withValue(onText) {
+            let key = AskDraft.Key(file: file.url.path, system: promptBundle.system, user: promptBundle.user)
+            if AskStream.headStart {
+                draft.start(key) { [generate] in
                     try await generate(file, promptBundle.system, promptBundle.user, preservePlayback)
+                }
+                return AIEngineReply(answer: "")
+            }
+            do {
+                if let started = await draft.take(key, listener: onText) {
+                    llmAnswer = started
+                } else {
+                    try Task.checkCancellation()
+                    llmAnswer = try await AskStream.$raw.withValue(onText) {
+                        try await generate(file, promptBundle.system, promptBundle.user, preservePlayback)
+                    }
                 }
             } catch LlamaError.modelChanged {
                 if let fallback = await modelStore.verifiedModel(excluding: file.url) {

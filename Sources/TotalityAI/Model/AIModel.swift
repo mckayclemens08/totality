@@ -29,6 +29,11 @@ public final class AIModel {
     public private(set) var partial: AIMessage?
     @ObservationIgnored private var turnEphemeral = false
     static let stoppedNote = "Stopped here."
+    @ObservationIgnored var draftTask: Task<Void, Never>?
+    @ObservationIgnored var draftQuestion: String?
+    /// Tests replace how the phone is doing.
+    @ObservationIgnored var phone: @MainActor () -> AskPhone = { AskPhone.current() }
+    func now() -> Date { clock() }
     public private(set) var localModelStatus: LocalModelStatus
     public var notice: String?
     #if DEBUG
@@ -57,7 +62,7 @@ public final class AIModel {
 
     @ObservationIgnored public var bridge: (any AISourceBridge)?
     @ObservationIgnored private let vault: AIVault
-    @ObservationIgnored private let engine: any AIInferenceEngine
+    @ObservationIgnored let engine: any AIInferenceEngine
     /// Tests replace the model's free-text reply for answers from sources.
     @ObservationIgnored var passageGenerator: (@Sendable (String, String) async throws -> String?)?
 
@@ -80,7 +85,7 @@ public final class AIModel {
         didSet { if schedules != oldValue { alertRevision += 1 } }
     }
     @ObservationIgnored private var undoTasks: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var closed = false
+    @ObservationIgnored private(set) var closed = false
 
     public init(
         vault: AIVault,
@@ -140,7 +145,7 @@ public final class AIModel {
         return Set(grants.values.filter { $0.read && $0.supportsPropose && $0.propose }.map(\.module))
     }
 
-    private var accessIsPending: Bool {
+    var accessIsPending: Bool {
         isSavingAccess || accessSaveFailed || pendingGrantChange != nil
     }
 
@@ -208,6 +213,7 @@ public final class AIModel {
     }
 
     private func forgetReady() {
+        dropDraft()
         (engine as? LocalOpenModelEngine)?.forget()
     }
 
@@ -233,6 +239,7 @@ public final class AIModel {
 
     public func close() async {
         closed = true
+        dropDraft()
         stopThinking()
         discardEphemeralAnswers()
         cancelModelDownload()
@@ -498,6 +505,9 @@ public final class AIModel {
             return
         }
         stopThinking()
+        // A head start on other words would only be in the way.
+        if draftQuestion != question { dropDraft() }
+        draftTask?.cancel()
         failedRead = nil
         let id = UUID()
         turnID = id

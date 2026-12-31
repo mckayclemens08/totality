@@ -18,6 +18,9 @@ public struct AIHomeView: View {
     @State private var conversation = UUID()
     @FocusState private var isTyping: Bool
     @State private var prompt = ""
+    /// Send empties the field, which isn't the person changing their mind.
+    @State private var justSent = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showingAccess = false
     @State private var grantingRead = false
     @State private var showingActivity = false
@@ -229,7 +232,19 @@ public struct AIHomeView: View {
             .sheet(isPresented: Binding(get: { reviewingSearch != nil }, set: { if !$0 { reviewingSearch = nil } })) {
                 if let id = reviewingSearch { searchSheet(messageID: id) }
             }
-            .onDisappear { dictation.stop() }
+            .onDisappear {
+                dictation.stop()
+                model.dropDraft()
+            }
+            // About one item nothing is started early: reading it may use up one-time access.
+            .onChange(of: prompt) { _, words in
+                defer { justSent = false }
+                if justSent, words.isEmpty { return }
+                if initialAbout == nil, scenePhase == .active { model.draftChanged(words) }
+            }
+            .onChange(of: scenePhase) { _, scene in
+                if scene != .active { model.dropDraft() }
+            }
             .onChange(of: model.requestedReminder, initial: true) {
                 // A reply alert lands where everything planned is listed: Tasks' Upcoming.
                 if scopedConversation == nil, let id = model.requestedFollowUp, let showUpcoming = model.onShowUpcoming {
@@ -1025,6 +1040,7 @@ public struct AIHomeView: View {
         let text = prompt
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if dictation.isListening { dictation.stop() }
+        justSent = true
         prompt = ""
         // The answer and its buttons need the room the keyboard takes.
         isTyping = false

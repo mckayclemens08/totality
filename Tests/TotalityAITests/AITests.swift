@@ -27,7 +27,7 @@ final class AIMemoryStore: BlobStore, @unchecked Sendable {
 }
 
 @MainActor
-private final class FakeAIBridge: AISourceBridge {
+final class FakeAIBridge: AISourceBridge {
     var itemsByModule: [ModuleID: [AIContextItem]] = [:]
     var sensitiveSourceByItem: [String: AISensitiveSource] = [:]
     var mailOriginsByTask: [String: Set<TaskMailOrigin>] = [:]
