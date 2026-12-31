@@ -44,17 +44,26 @@ public enum FocusControls {
             pausedSeconds: FocusSession.remaining(session, at: now)
         )
         let content = ActivityContent(state: state, staleDate: session.endsAt)
-        let running = Activity<FocusActivityAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
-        if let activity = running.first {
-            await activity.update(content)
-            for extra in running.dropFirst() { await extra.end(nil, dismissalPolicy: .immediate) }
-        } else {
-            // iOS only starts one while the app is in front; the next opening tries again.
-            _ = try? Activity.request(attributes: FocusActivityAttributes(owner: owner), content: content)
-        }
+        guard await !update(content) else { return }
+        // iOS only starts one while the app is in front; the next opening tries again.
+        _ = try? Activity.request(attributes: FocusActivityAttributes(owner: owner), content: content)
     }
 
-    static func end() async {
+    /// Changes the card that's showing, and takes away any other. False when there's none.
+    nonisolated private static func update(_ content: ActivityContent<FocusActivityAttributes.ContentState>) async -> Bool {
+        var updated = false
+        for activity in Activity<FocusActivityAttributes>.activities where activity.activityState == .active || activity.activityState == .stale {
+            if updated {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            } else {
+                await activity.update(content)
+                updated = true
+            }
+        }
+        return updated
+    }
+
+    nonisolated static func end() async {
         for activity in Activity<FocusActivityAttributes>.activities {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
