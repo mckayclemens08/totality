@@ -17,7 +17,7 @@ create table public.group_listings (
   member_count int check (member_count between 1 and 100000),
   counted_at   timestamptz not null default now(),
   invite_link  text check (char_length(invite_link) <= 300 and invite_link ~
-    '^https://[a-z0-9.-]+/[A-Za-z0-9/_-]*#[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$'),
+    '^https://invite\.usetotality\.com/g#[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$'),
   created_at   timestamptz not null default now(),
   updated_at   timestamptz not null default now(),
   foreign key (page_id, owner_id) references public.group_pages (id, owner_id) on update cascade on delete cascade

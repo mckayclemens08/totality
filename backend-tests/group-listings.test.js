@@ -12,7 +12,7 @@ before(async () => { db = await newDatabase() })
 const q = (u, sql, params = []) => as(db, u, (run) => run(sql, params))
 const bind = () => createHmac('sha256', randomBytes(32)).update('!crew:totality').digest('hex')
 const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString('base64')
-const link = `https://join.usetotality.com/g#${'a'.repeat(43)}.${'b'.repeat(43)}.${'c'.repeat(43)}`
+const link = `https://invite.usetotality.com/g#${'a'.repeat(43)}.${'b'.repeat(43)}.${'c'.repeat(43)}`
 const people = async () => {
   n += 1
   const [owner, admin, outsider] = [await newUser(db, `own_l${n}`), await newUser(db, `adm_l${n}`), await newUser(db, `out_l${n}`)]
@@ -49,6 +49,15 @@ describe('public groups', () => {
     assert.equal((await search(outsider, name))[0].member_count, null, 'an old count is left out')
   })
 
+  test('only a Totality invite link can be attached', async () => {
+    const { owner, name } = await people()
+    const p = await page(owner, name)
+    await set(owner, p, 12, { link })
+    for (const bad of [link.replace('invite.usetotality.com', 'usetotality.example.com'), link.replace('invite.', 'invite-'), link.replace('/g#', '/x#')]) {
+      await assert.rejects(set(owner, p, 12, { link: bad }))
+    }
+    assert.equal((await rows('group_listings', p.id))[0].invite_link, link)
+  })
   test('off means gone', async () => {
     const { owner, outsider, name } = await people()
     const p = await page(owner, name)
