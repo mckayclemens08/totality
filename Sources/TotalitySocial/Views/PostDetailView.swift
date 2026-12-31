@@ -29,6 +29,7 @@ struct PostDetailView: View {
     @State private var replyingTo: SocialComment?
     @State private var sending = false
     @State private var reporting: SocialComment?
+    @State private var deleting: SocialComment?
     /// The author's settings that matter here: whether you may comment.
     @State private var authorProfile: SocialProfile?
     @State private var showingComments = false
@@ -149,6 +150,14 @@ struct PostDetailView: View {
             .task(id: post.comments) { await loadComments(post) }
             .task(id: model.returnedComments[post.id]) { if draft.isEmpty, let kept = await model.takeReturnedComment(post.id) { draft = kept } }
             .task { if post.audience == .everyone, post.bluesky == nil { authorProfile = try? await model.profile(post.author) } }
+            .confirmationDialog("Delete this comment?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                                titleVisibility: .visible, presenting: deleting) { comment in
+                Button("Delete for everyone", role: .destructive) {
+                    Task { if let left = await model.deleteComment(comment, on: post, from: comments) { comments = left } }
+                }
+            } message: { _ in
+                Text("People who already saw it may remember it.")
+            }
             .sheet(item: $reporting) { comment in
                 ReportSheet(model: model, username: comment.author, post: post, comment: comment) { reporting = nil }
             }
@@ -304,6 +313,9 @@ struct PostDetailView: View {
                         }
                         if comment.author != model.me {
                             Button("Report") { reporting = comment }
+                        }
+                        if model.canDelete(comment, on: post) {
+                            Button("Delete") { deleting = comment }
                         }
                     }
                     .font(Typeface.caption)

@@ -1123,6 +1123,34 @@ public final class SocialModel {
         }
     }
 
+    /// Only the comment's author or the post's owner may delete it, for everyone.
+    public func canDelete(_ comment: SocialComment, on post: SocialPost) -> Bool {
+        guard let me, post.bluesky == nil else { return false }
+        return comment.author.lowercased() == me.lowercased() || post.author.lowercased() == me.lowercased()
+    }
+
+    /// Returns the comments that are left, or nil when nothing was removed.
+    public func deleteComment(_ comment: SocialComment, on post: SocialPost, from list: [SocialComment]) async -> [SocialComment]? {
+        guard canDelete(comment, on: post), !lookingOnly(post.id) else { return nil }
+        do {
+            if post.audience == .everyone {
+                try await server.deleteComment(comment.id)
+            } else {
+                guard let privatePosts else { throw SocialError.offline }
+                try await privatePosts.deleteComment(comment.id, on: post)
+                try? await loadFollowing()
+            }
+        } catch {
+            notice = Self.message(error)
+            return nil
+        }
+        // Its replies go with it.
+        let left = list.filter { $0.id != comment.id && $0.parent != comment.id }
+        setCachedComments(left, for: post.id)
+        update(post.id) { $0.comments = left.count }
+        return left
+    }
+
     func update(_ id: UUID, _ change: (inout SocialPost) -> Void) {
         if let i = forYou.firstIndex(where: { $0.id == id }) { change(&forYou[i]) }
         if let i = blueskyPosts.firstIndex(where: { $0.id == id }) { change(&blueskyPosts[i]) }

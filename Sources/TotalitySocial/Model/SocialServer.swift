@@ -60,6 +60,8 @@ public protocol SocialServer: Sendable {
     func setLiked(_ liked: Bool, post: UUID) async throws
     func comments(on post: UUID) async throws -> [SocialComment]
     func comment(_ body: String, on post: UUID, replyingTo parent: UUID?) async throws
+    /// Removes a comment for everyone. Row policy: its author, or the post's owner.
+    func deleteComment(_ id: UUID) async throws
     func profile(_ username: String) async throws -> SocialProfile?
     func setFollowing(_ follow: Bool, _ username: String) async throws
     /// People you follow who follow you back.
@@ -112,6 +114,8 @@ public protocol SocialServer: Sendable {
 /// or a write the row rules allow, made with the signed-in person's own token, so the server decides what
 /// they may see. Nothing here logs.
 public extension SocialServer {
+    func deleteComment(_ id: UUID) async throws { throw SocialError.failed("Couldn't delete that comment.") }
+
     func publish(title: String?, body: String, tags: [String], media: [PostMedia], submissionID: UUID) async throws -> UUID {
         try await publish(title: title, body: body, tags: tags, media: media)
     }
@@ -549,6 +553,10 @@ public struct RestSocialServer: SocialServer {
 
     public func delete(_ id: UUID) async throws {
         _ = try await request("social_posts", method: "DELETE", query: [URLQueryItem(name: "id", value: "eq.\(id.uuidString.lowercased())")])
+    }
+
+    public func deleteComment(_ id: UUID) async throws {
+        _ = try await request("social_comments", method: "DELETE", query: [URLQueryItem(name: "id", value: "eq.\(id.uuidString.lowercased())")])
     }
 
     public func setLiked(_ liked: Bool, post: UUID) async throws {

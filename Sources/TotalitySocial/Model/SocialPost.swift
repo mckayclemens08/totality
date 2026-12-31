@@ -352,6 +352,25 @@ public enum Reach: String, Codable, Sendable, CaseIterable, Identifiable {
         }
     }
 
+    /// Everyone this choice leaves out of commenting. They can still see the post.
+    public var cannotComment: String? {
+        switch self {
+        case .anyone: nil
+        case .followers: "People who don't follow you can't comment."
+        case .friends: "Followers who aren't friends, and people who don't follow you, can't comment."
+        case .noOne: "Nobody else can comment."
+        }
+    }
+
+    /// Everyone this choice leaves out of messaging you directly; they can only send a request.
+    public var cannotMessage: String? {
+        switch self {
+        case .anyone, .noOne: nil
+        case .followers: "People who don't follow you can only send a request."
+        case .friends: "Followers who aren't friends, and people who don't follow you, can only send a request."
+        }
+    }
+
     /// "No one" isn't offered for messages: that would be turning Messages off.
     public static let forMessages: [Reach] = [.anyone, .followers, .friends]
 }
@@ -369,5 +388,12 @@ public struct SocialSettings: Equatable, Sendable {
         self.whoCanMessage = whoCanMessage
         self.privateAccount = privateAccount
         self.hideLikeCounts = hideLikeCounts
+    }
+}
+
+extension SocialPost {
+    /// The card header's audience. "encrypted" only once the post is in its encrypted room.
+    public var audienceChip: String {
+        audience.isEncrypted && room != nil ? "\(audience.name) · encrypted" : audience.name
     }
 }

@@ -383,7 +383,7 @@ struct PostFooter: View {
             if post.bluesky != nil {
                 FromBlueskyChip(onPhoto: onPhoto)
             } else if post.audience != .everyone, showsAudience {
-                Text(post.audience.name)
+                Text(post.audienceChip)
                     .font(Typeface.micro)
                     .foregroundStyle(onPhoto ? PhotoOverlay.ink.color : Theme.current.textSecondary.color)
                     .padding(.horizontal, Space.s2).padding(.vertical, Space.s1 - Space.hairline)

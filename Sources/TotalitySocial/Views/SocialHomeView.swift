@@ -281,6 +281,10 @@ public struct SocialHomeView: View {
         case "findpeople": open(.findPeople)
         case "tag": open(.tag("wasatch"))
         case "soc-privacy": showingPrivacy = true
+        case "compose": composing = true
+        case "post", "m-post": if let post = model.forYou.first { open(.post(post.id)) }
+        case "story": if let ring = model.storyRings.first(where: { $0.author == "ana_reyes" }) { watching = StoryWatch(rings: model.storyRings, author: ring.author) }
+        case "story-new": newStory = true
         default: break
         }
     }
@@ -422,6 +426,7 @@ public struct SocialHomeView: View {
                     onOpen: { open(.post(post.id)) }
                 )
                 .onAppear { if !following { model.didShow(post) } }
+                .task { await model.preloadVideo(after: post.id, in: posts) }
                 .id("\(model.feed.rawValue)-\(post.id.uuidString)")
             }
         }

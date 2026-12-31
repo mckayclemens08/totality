@@ -29,6 +29,14 @@ extension SocialModel {
             SocialProfile(username: $0.0, displayName: $0.1, bio: nil, photoKey: nil, posts: 0, followers: 0, following: 0,
                           iFollow: false, followsMe: false)
         }
+        stories = [("sam_okafor", "Sam Okafor", "lake"), ("dana_w", "Dana Whitfield", "forest"), ("ana_reyes", "Ana Reyes", "dusk")]
+            .enumerated().map { n, s in
+                let id = UUID(uuidString: String(format: "00000000-0000-0000-0000-0000000005%02d", n))!
+                DebugSampleAssets.sceneOverrides[id.uuidString] = s.2
+                return SocialStory(id: id, author: s.0, authorName: s.1, audience: .everyone, kind: .photo,
+                                   media: [PostMedia(kind: .photo, path: "sample/story\(n)", size: 1, width: 3, height: 4)],
+                                   date: Date().addingTimeInterval(-600))
+            }
         debugPage = page
         phase = .ready
     }
