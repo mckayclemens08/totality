@@ -15,6 +15,8 @@ final class FakeSocialWorld: @unchecked Sendable {
     var groupPages: [UUID: (name: String, publishers: Set<String>)] = [:]
     var articleGroups: [UUID: UUID] = [:]
     var offline = false
+    var batches = false
+    var batchRequests = 0
     /// The next writes arrive, but the answer is lost on the way back.
     var loseReplies = false
     var feedRequests = 0
@@ -129,6 +131,16 @@ struct FakeSocial: SocialServer {
                 .map(view).sorted { $0.date > $1.date }.prefix(SocialPage.size))
             let reposts = repostEntries(by: [username]).filter { before == nil || $0.feedDate < before! }
             return RestSocialServer.merged(posts, Array(reposts.sorted { $0.feedDate > $1.feedDate }.prefix(SocialPage.size)), pageSize: SocialPage.size)
+        }
+    }
+
+    /// Off by default, as on today's server.
+    func posts(withIDs ids: [UUID]) async throws -> [SocialPost] {
+        try world.lock.withLock {
+            if world.offline { throw SocialError.offline }
+            guard world.batches else { throw SocialError.refused("no such function") }
+            world.batchRequests += 1
+            return ids.compactMap { world.posts[$0].map(view) }
         }
     }
 

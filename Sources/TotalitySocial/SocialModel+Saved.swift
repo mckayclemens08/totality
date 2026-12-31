@@ -17,8 +17,13 @@ public struct SocialSnapshot: Codable, Equatable, Sendable {
     var following: [SavedPost] = []
     /// Friends and Close-friends posts, from the encrypted rooms.
     var friends: [SavedPost] = []
+    /// What you saved, so it opens offline however old it is. Optional, as copies from before have none.
+    var saved: [SavedPost]?
+    /// The temporary Bluesky posts as they were shown, kept apart so they're thinned again when mixed.
+    var blueskyForYou: [SavedPost]?
+    var blueskyFollowing: [SavedPost]?
 
-    var all: [SavedPost] { forYou + following + friends }
+    var all: [SavedPost] { forYou + following + friends + (saved ?? []) + (blueskyForYou ?? []) + (blueskyFollowing ?? []) }
     var ids: Set<UUID> { Set(all.map(\.id)) }
     /// The pictures a thumbnail may be kept for.
     var pictures: Set<String> { Set(all.compactMap { $0.media.first { $0.kind == .photo }?.path }) }
@@ -49,12 +54,14 @@ struct SavedPost: Codable, Equatable, Sendable {
     var reason: String?
     var room: String?
     var media: [PostMedia]
+    var bluesky: BlueskyRef?
 
     init(_ post: SocialPost) {
         (id, author, authorName, audience, title, body) = (post.id, post.author, post.authorName, post.audience, post.title, post.body)
         (articleSubtitle, groupName, tags, date, edited) = (post.articleSubtitle, post.groupName, post.tags, post.date, post.edited)
         (likes, comments, liked, likesHidden, saved) = (post.likes, post.comments, post.liked, post.likesHidden, post.saved)
         (reposts, reposted, reason, room, media) = (post.reposts, post.reposted, post.reason, post.room, post.media)
+        bluesky = post.bluesky
         (repostedBy, repostedName, repostedAt) = (post.repostedBy?.handle, post.repostedBy?.name, post.repostedBy?.date)
     }
 
@@ -63,7 +70,7 @@ struct SavedPost: Codable, Equatable, Sendable {
                               tags: tags, date: date, edited: edited, likes: likes, comments: comments, liked: liked,
                               reason: reason, room: room, media: media)
         (post.articleSubtitle, post.groupName, post.likesHidden) = (articleSubtitle, groupName, likesHidden)
-        (post.saved, post.reposts, post.reposted) = (saved, reposts, reposted)
+        (post.saved, post.reposts, post.reposted, post.bluesky) = (saved, reposts, reposted, bluesky)
         if let repostedBy, let repostedAt { post.repostedBy = Reposter(handle: repostedBy, name: repostedName, date: repostedAt) }
         return post
     }
@@ -92,7 +99,16 @@ extension SocialModel {
     public func readingFeed() { readerLooking = true }
 
     /// The person asked for what's new.
-    func showNewPosts() { savedShowing = false }
+    func showNewPosts() {
+        savedShowing = false
+        newPostsWaiting = false
+    }
+
+    /// Lights the "New posts" pill when an answer has something the held list doesn't.
+    func noteWaiting(_ fresh: [SocialPost], beyond shown: [SocialPost]) {
+        let known = Set(shown.map(\.id))
+        if !shown.isEmpty, fresh.contains(where: { !known.contains($0.id) }) { newPostsWaiting = true }
+    }
 
     /// The list on screen, updated where the answer has the same post. What's new waits.
     func held(_ shown: [SocialPost], fresh: [SocialPost], keeping keep: (SocialPost) -> Bool) -> [SocialPost] {
@@ -133,10 +149,14 @@ extension SocialModel {
         let friends = copy.friends.map(\.post).filter { mayStillRead($0, as: copy.username) }
         let shown = copy.forYou.map(\.post)
         let followed = copy.following.map(\.post) + friends
-        guard !shown.isEmpty || !followed.isEmpty else { return updateSaved() }
-        savedOnly = Set((shown + followed).map(\.id))
+        let kept = (copy.saved ?? []).map(\.post)
+            .filter { ($0.audience == .everyone || mayStillRead($0, as: copy.username)) && (showBluesky || $0.bluesky == nil) }
+        let outside = showBluesky ? (copy.blueskyForYou ?? []).map(\.post) : []
+        let outsideFollowed = showBluesky ? (copy.blueskyFollowing ?? []).map(\.post) : []
+        guard !(shown + followed + kept + outside + outsideFollowed).isEmpty else { return updateSaved() }
+        savedOnly = Set((shown + followed + kept).filter { $0.bluesky == nil }.map(\.id))
         savedShowing = true
-        savedPrivate.formUnion(Set(friends.filter(\.saved).map(\.id)))
+        savedPrivate.formUnion(Set((friends + kept).filter { $0.saved && $0.audience != .everyone }.map(\.id)))
         for (name, face) in faces where photos[name] == nil { photos[name] = face }
         if feed == .forYou, let last = Feed(rawValue: copy.feed) { feed = last }
         // Without this the two lists would be saved half-filled between the two lines.
@@ -144,6 +164,9 @@ extension SocialModel {
         privateFeed = friends
         forYou = shown
         following = followed.sorted { $0.feedDate > $1.feedDate }
+        saved = kept
+        if blueskyPosts.isEmpty { blueskyPosts = outside }
+        if blueskyFollowing.isEmpty { blueskyFollowing = outsideFollowed }
         savedIsRead = true
         // What went while the app was closed goes from the file too, not only from here.
         updateSaved()
@@ -200,7 +223,7 @@ extension SocialModel {
         savedShowing = false
     }
 
-    /// Brings the copy in line with what's on screen. A tag's page isn't For You, and Bluesky isn't kept.
+    /// Brings the copy in line with what's on screen. A tag's page isn't For You.
     func updateSaved() {
         guard snapshotStore != nil, savedIsRead, let accountID, let username = me ?? savedCopy?.username else { return }
         func keep(_ posts: [SocialPost]) -> [SavedPost] {
@@ -208,12 +231,26 @@ extension SocialModel {
                 $0.bluesky == nil && !blockedAuthors.contains($0.author.lowercased()) && !deletedPostIDs.contains($0.id)
             }.prefix(SocialSnapshot.kept).map(SavedPost.init)
         }
-        let next = SocialSnapshot(
+        func outside(_ posts: [SocialPost]) -> [SavedPost] {
+            guard showBluesky else { return [] }
+            return posts.lazy.filter { [blueskyHiddenSet] in !blueskyHiddenSet.contains($0.bluesky?.did ?? "") }
+                .prefix(SocialSnapshot.kept).map(SavedPost.init)
+        }
+        let mine = saved.lazy.filter { [blockedAuthors, deletedPostIDs, showBluesky] post in
+            !blockedAuthors.contains(post.author.lowercased()) && !deletedPostIDs.contains(post.id)
+                && (showBluesky || post.bluesky == nil)
+                && (post.audience == .everyone || self.mayStillRead(post, as: username))
+        }.prefix(SocialSnapshot.kept).map(SavedPost.init)
+        var next = SocialSnapshot(
             account: accountID, username: username, feed: feed.rawValue,
             forYou: tag == nil ? keep(forYou) : keep(savedCopy?.forYou.map(\.post) ?? []),
             following: keep(following.filter { $0.audience == .everyone }),
             friends: keep(following.filter { $0.audience != .everyone })
         )
+        next.saved = mine.isEmpty ? nil : Array(mine)
+        let (forYouOutside, followedOutside) = (outside(blueskyPosts), outside(blueskyFollowing))
+        next.blueskyForYou = forYouOutside.isEmpty ? nil : forYouOutside
+        next.blueskyFollowing = followedOutside.isEmpty ? nil : followedOutside
         guard next != savedCopy, savedCopy != nil || !next.all.isEmpty else { return }
         if let old = savedCopy {
             if !old.ids.isSubset(of: next.ids) { savedLostAccess = true }
@@ -253,33 +290,96 @@ extension SocialModel {
 
     // MARK: Rechecking
 
-    /// Public posts still only saved are asked for one by one: the server's own rules say whether this person may
+    /// Public posts still only saved are asked for together: the server's own rules say whether this person may
     /// still see each. One that's gone leaves the screen and the file; no answer leaves it as it was.
     func recheckSaved() {
-        let waiting = Array(Set((forYou + following).filter { $0.audience == .everyone && savedOnly.contains($0.id) }.map(\.id)))
-        guard !waiting.isEmpty, savedRecheck == nil else { return }
+        func wanted(_ posts: [SocialPost]) -> [UUID] {
+            posts.filter { $0.audience == .everyone && $0.bluesky == nil && savedOnly.contains($0.id) }.map(\.id)
+        }
+        var asked = Set<UUID>()
+        let feeds = [wanted(forYou), wanted(following), wanted(saved)]
+            .map { $0.filter { asked.insert($0).inserted } }.filter { !$0.isEmpty }
+        guard !feeds.isEmpty, savedRecheck == nil else { return }
         let server = server
         let turn = savedTurn
         savedRecheck = Task { [weak self] in
-            for start in stride(from: 0, to: waiting.count, by: 6) {
-                let answers = await withTaskGroup(of: (UUID, Result<SocialPost?, any Error>).self) { group in
-                    for id in waiting[start..<min(start + 6, waiting.count)] {
-                        group.addTask {
-                            do { return (id, .success(try await server.post(id))) } catch { return (id, .failure(error)) }
-                        }
-                    }
-                    var found: [(UUID, Result<SocialPost?, any Error>)] = []
-                    for await answer in group { found.append(answer) }
-                    return found
+            for ids in feeds {
+                let answers: [(UUID, SocialPost?)]
+                do {
+                    let found = try await server.posts(withIDs: ids)
+                    let byID = Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                    answers = ids.map { ($0, byID[$0]) }
+                } catch {
+                    // A server without the one request yet is asked post by post.
+                    answers = await Self.eachPost(ids, from: server)
                 }
                 guard let self, savedTurn == turn, !Task.isCancelled else { return }
-                for (id, answer) in answers {
-                    guard case .success(let found) = answer, savedOnly.remove(id) != nil else { continue }
+                for (id, found) in answers where savedOnly.remove(id) != nil {
                     if let found { checked(found) } else { gone(id) }
                 }
             }
             self?.savedRecheck = nil
         }
+    }
+
+    /// Only the posts that got an answer, found or not.
+    private nonisolated static func eachPost(_ ids: [UUID], from server: any SocialServer) async -> [(UUID, SocialPost?)] {
+        var answers: [(UUID, SocialPost?)] = []
+        for start in stride(from: 0, to: ids.count, by: 6) {
+            await withTaskGroup(of: (UUID, SocialPost?)?.self) { group in
+                for id in ids[start..<min(start + 6, ids.count)] {
+                    group.addTask { do { return (id, try await server.post(id)) } catch { return nil } }
+                }
+                for await answer in group { if let answer { answers.append(answer) } }
+            }
+        }
+        return answers
+    }
+
+    /// What's already on the phone with this tag.
+    func loadedPosts(tagged name: String) -> [SocialPost] {
+        var seen = Set<UUID>()
+        return (forYou + following + saved).filter { $0.tags.contains(name.lowercased()) && seen.insert($0.id).inserted }
+    }
+
+    func follows(_ username: String) -> Bool { followingSet.contains { $0.lowercased() == username.lowercased() } }
+
+    /// People you already know come first; the server's order holds otherwise.
+    func knownFirst(_ people: [SocialProfile]) -> [SocialProfile] {
+        let known = Set((Array(followingSet) + Array(friends)).map { $0.lowercased() })
+        func isKnown(_ person: SocialProfile) -> Bool { person.followsMe || known.contains(person.username.lowercased()) }
+        return people.filter(isKnown) + people.filter { !isKnown($0) }
+    }
+
+    /// The top tags that match, and the typed one so any tag can be opened.
+    func tags(matching query: String) -> [String] {
+        let typed = String(query.lowercased().drop { $0 == "#" })
+        guard !typed.isEmpty else { return tags }
+        let found = tags.filter { $0.contains(typed) }
+        return typed.contains(" ") || found.contains(typed) ? found : found + [typed]
+    }
+
+    /// Before anything is typed: people who follow you that you don't follow back.
+    func loadSuggestions() async {
+        #if DEBUG
+        if usesHomeSample { return }
+        #endif
+        guard let me, let names = try? await server.followers(of: me) else { return }
+        var found: [SocialProfile] = []
+        for name in names.filter({ !follows($0) }).prefix(5) {
+            if let profile = try? await server.profile(name) { found.append(profile) }
+        }
+        suggestedPeople = found
+    }
+
+    /// A #tag's posts for its own page, leaving For You as it is. Opening one finds it here.
+    func tagPosts(_ name: String) async throws -> [SocialPost] {
+        #if DEBUG
+        if usesHomeSample { return loadedPosts(tagged: name) }
+        #endif
+        let posts = try await server.forYou(tag: name.lowercased())
+        for post in posts { opened[post.id] = post }
+        return posts
     }
 
     // MARK: Thumbnails

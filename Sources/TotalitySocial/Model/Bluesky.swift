@@ -4,7 +4,7 @@ import Foundation
 /// Where a Bluesky post shown in Totality came from (issue 303). Public Bluesky posts mix into For you while
 /// Totality is small. They're read from Bluesky's public AppView by this iPhone alone: no account, and
 /// Totality's server never sees which ones you read. Nothing from Totality ever goes to Bluesky.
-public struct BlueskyRef: Hashable, Sendable {
+public struct BlueskyRef: Hashable, Codable, Sendable {
     /// `at://<did>/app.bsky.feed.post/<rkey>`.
     public let uri: String
     public let cid: String
@@ -24,7 +24,7 @@ public struct BlueskyRef: Hashable, Sendable {
 }
 
 /// The record and exact revision used in a Bluesky reply.
-public struct BlueskyPostLink: Decodable, Hashable, Sendable {
+public struct BlueskyPostLink: Codable, Hashable, Sendable {
     public let uri: String
     public let cid: String
 

@@ -36,6 +36,7 @@ struct SocialProfileView: View {
     let open: (SocialHomeView.Route) -> Void
     /// Your own profile shown as the Profile tab, where there is nothing to go back to.
     var isTab = false
+    var onActivity: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var refresher = Refresher()
@@ -253,6 +254,10 @@ struct SocialProfileView: View {
             Spacer(minLength: 0)
             if let profile {
                 if isMe {
+                    HeaderMenu("More", systemImage: "ellipsis") {
+                        Button("Saved", systemImage: "bookmark") { open(.saved) }
+                        if let onActivity { Button("Activity", systemImage: "bell", action: onActivity) }
+                    }
                     HeaderButton("Social settings", systemImage: "gearshape") { showingSettings = true }
                 } else {
                     HeaderMenu("More", systemImage: "ellipsis") { otherProfileActions(profile) }
@@ -552,61 +557,63 @@ struct SocialProfileView: View {
     }
 }
 
-/// Finding people by handle or name.
+/// Find people: names, usernames and tags in one search, people you already know first.
 struct PeopleSearchView: View {
     let model: SocialModel
-    let onPick: (String) -> Void
+    let onBack: () -> Void
+    let open: (SocialHomeView.Route) -> Void
     @State private var query = ""
     @State private var results: [SocialProfile] = []
     /// The query the shown results answer, so "No one matches" never shows while a newer search is still running.
     @State private var answered = ""
 
     private var wanted: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var people: [SocialProfile] { wanted.isEmpty ? model.suggestedPeople : model.knownFirst(results) }
 
     var body: some View {
         let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s4) {
-            ScreenTitle("Search")
-            SearchBox("People on Totality", text: $query)
-            PageScroll {
-                VStack(alignment: .leading, spacing: Space.s3) {
-                    if !results.isEmpty {
-                        GlassGroup {
-                            ForEach(Array(results.enumerated()), id: \.element.username) { index, person in
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                ModuleHeader("Find people", backTitle: "Back", onBack: onBack)
+                SearchBox("Name, username or tag", text: $query)
+                if !people.isEmpty {
+                    GlassGroup {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(people.enumerated()), id: \.element.username) { index, person in
                                 if index > 0 {
                                     Rectangle().fill(theme.textSecondary.color.opacity(Glass.chip)).frame(height: Space.hairline)
                                 }
-                                Button { onPick(person.username) } label: {
-                                    HStack(spacing: Space.s3) {
-                                        PersonFace(photo: model.photos[person.username], name: person.name, diameter: Space.s6 + Space.s2)
-                                        VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                                            Text(person.name).font(Typeface.tileRow.weight(.medium)).foregroundStyle(theme.textPrimary.color)
-                                            Text(person.followsMe ? "\(Handle.display(person.username)) · Follows you" : Handle.display(person.username))
-                                                .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                                        }
-                                        Spacer(minLength: Space.s2)
-                                        Image(systemName: "chevron.right").font(Typeface.caption).foregroundStyle(theme.textTertiary.color)
-                                    }
-                                    .frame(minHeight: Metric.headerButton + Space.s2)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(SoftPress())
+                                row(person)
                             }
                         }
                     }
-                    if results.isEmpty && !wanted.isEmpty && answered != wanted {
-                        ProgressView().padding(Space.s4).frame(maxWidth: .infinity).accessibilityLabel("Searching")
-                    } else if results.isEmpty && !wanted.isEmpty {
-                        EmptyCard("No one matches “\(wanted)”", systemImage: "magnifyingglass")
-                    }
                 }
-                .padding(.bottom, Space.s5)
+                if !wanted.isEmpty && answered != wanted && people.isEmpty {
+                    ProgressView().padding(Space.s4).frame(maxWidth: .infinity).accessibilityLabel("Searching")
+                } else if !wanted.isEmpty && people.isEmpty {
+                    EmptyCard("No one matches “\(wanted)”", systemImage: "magnifyingglass")
+                }
+                let tags = model.tags(matching: wanted)
+                if !tags.isEmpty {
+                    SectionLabel("Tags")
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: Space.s2) {
+                            ForEach(tags, id: \.self) { tag in
+                                FilterPill("#" + tag, isSelected: false) { open(.tag(tag)) }
+                            }
+                        }
+                        .padding(.vertical, Space.s2)
+                    }
+                    .scrollClipDisabled()
+                }
             }
-            .topScrollFade()
-            .scrollDismissesKeyboard(.interactively)
+            .padding(Space.s4)
         }
-        .padding(Space.s4)
+        .topScrollFade()
+        .scrollDismissesKeyboard(.interactively)
         .background(Backdrop().ignoresSafeArea())
+        .hidesNavigationBar()
+        .task { await model.loadSuggestions() }
         .task(id: wanted) {
             try? await Task.sleep(for: Motion.askingPause)
             guard !Task.isCancelled else { return }
@@ -614,5 +621,31 @@ struct PeopleSearchView: View {
             results = await model.search(asked)
             answered = asked
         }
+    }
+
+    private func row(_ person: SocialProfile) -> some View {
+        let theme = Theme.current
+        let follows = model.follows(person.username)
+        return HStack(spacing: Space.s3) {
+            Button { open(.profile(person.username)) } label: {
+                HStack(spacing: Space.s3) {
+                    PersonFace(photo: model.photos[person.username], name: person.name, diameter: Space.s6 + Space.s2)
+                    VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                        Text(person.name).font(Typeface.tileRow.weight(.medium)).foregroundStyle(theme.textPrimary.color)
+                        Text(person.followsMe ? "Follows you" : Handle.display(person.username))
+                            .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(SoftPress())
+            if person.username.lowercased() != model.me?.lowercased() {
+                HeaderPill(follows ? "Following" : "Follow", isProminent: !follows) {
+                    Task { _ = await model.setFollowing(!follows, person.username) }
+                }
+            }
+        }
+        .frame(minHeight: Metric.headerButton + Space.s4)
     }
 }

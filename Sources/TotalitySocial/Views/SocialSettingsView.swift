@@ -19,45 +19,32 @@ struct SocialSettingsView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s2) {
-                    if model.onEditProfile != nil || onEditCover != nil {
-                        label("Profile")
-                        GlassGroup {
-                            if let edit = model.onEditProfile {
-                                row("Edit profile") { onClose(); edit() }
-                            }
-                            if let onEditCover {
-                                row("Cover photo") { onEditCover() }
-                            }
-                        }
-                    }
-
-                    label("Privacy")
                     GlassGroup {
-                        toggle("Private account", detail: "Only followers you approve see your public posts.",
-                               isOn: setting(\.privateAccount))
+                        toggle("Private account", detail: "You approve each follower", isOn: setting(\.privateAccount))
                         if model.settings.privateAccount {
                             row("Follow requests", value: "\(model.followRequests.count)") { showingRequests = true }
                         }
                     }
 
-                    label("People")
+                    label("Who can comment")
                     GlassGroup {
+                        ForEach(Reach.allCases) { reach in
+                            choice(reach, selected: model.settings.whoCanComment == reach) { setting(\.whoCanComment).wrappedValue = reach }
+                        }
+                    }
+
+                    GlassGroup {
+                        reachMenu("Who can message you", choices: Reach.forMessages, selection: setting(\.whoCanMessage))
                         row("Close friends", value: "\(model.closeFriends.count)") { editingCloseFriends = true }
                             .disabled(model.privateReason != nil)
-                        if model.blockList != nil { row("Blocked people") { showingBlocked = true } }
+                        if model.blockList != nil { row("Blocked") { showingBlocked = true } }
+                        toggle("Hide like counts", detail: "Others won't see the likes on your posts.", isOn: setting(\.hideLikeCounts))
+                        toggle("Hide likes everywhere", detail: "On this phone", isOn: $hideEverywhere)
                     }
+                    .padding(.top, Space.s3)
 
-                    label("For you")
                     GlassGroup { BlueskySettingsSection(model: model).padding(.vertical, Space.s2) }
-
-                    label("Interactions")
-                    GlassGroup {
-                        reachMenu("Who can comment", choices: Reach.allCases, selection: setting(\.whoCanComment))
-                        reachMenu("Who can message you", choices: Reach.forMessages, selection: setting(\.whoCanMessage))
-                        toggle("Hide likes on my posts", detail: "Others won't see your like counts. You still will.",
-                               isOn: setting(\.hideLikeCounts))
-                        toggle("Hide likes everywhere", detail: "On this phone, no post shows its like count.", isOn: $hideEverywhere)
-                    }
+                        .padding(.top, Space.s3)
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.bottom, Space.s5)
@@ -65,8 +52,16 @@ struct SocialSettingsView: View {
             }
             .topScrollFade()
             .safeAreaInset(edge: .top, spacing: 0) {
-                ModuleHeader("Settings", backTitle: "Close", onBack: onClose) {
+                ModuleHeader("Privacy", backTitle: "Close", onBack: onClose) {
                     if saving { ProgressView().tint(Theme.current.textSecondary.color) }
+                    if model.onEditProfile != nil || onEditCover != nil {
+                        HeaderMenu("More", systemImage: "ellipsis") {
+                            if let edit = model.onEditProfile {
+                                Button("Edit profile", systemImage: "person.crop.circle") { onClose(); edit() }
+                            }
+                            if let onEditCover { Button("Cover photo", systemImage: "photo", action: onEditCover) }
+                        }
+                    }
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s2)
@@ -96,6 +91,23 @@ struct SocialSettingsView: View {
                 }
             }
         )
+    }
+
+    private func choice(_ reach: Reach, selected: Bool, action: @escaping () -> Void) -> some View {
+        let theme = Theme.current
+        return Button(action: action) {
+            HStack {
+                Text(reach.name).font(Typeface.tileRow).foregroundStyle(theme.textPrimary.color)
+                Spacer(minLength: Space.s2)
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(Typeface.headline)
+                    .foregroundStyle(selected ? theme.accent.color : theme.textTertiary.color)
+            }
+            .frame(minHeight: Metric.headerButton)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func label(_ text: String) -> some View {
