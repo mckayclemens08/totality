@@ -14,7 +14,7 @@ enum PDFMarks {
     /// Marks our own annotations, so the file's are left alone.
     static let owner = "totality.mark"
 
-    static func token(_ color: ReaderMark.Color, kind: ReaderMark.Kind) -> ColorToken {
+    nonisolated static func token(_ color: ReaderMark.Color, kind: ReaderMark.Kind) -> ColorToken {
         // Pages keep their own light colours in dark mode.
         let theme = pdfHighlightTheme
         return switch color {

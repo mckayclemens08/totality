@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { align, pageText, locate } from "../src/bookAlign.js";
+import { align, pageText, locate, listenRange } from "../src/bookAlign.js";
 
 // Chapter 1 of Pride and Prejudice (1813, public domain), as a Project Gutenberg EPUB sets it out. The
 // page's text nodes include the spaces and line breaks between tags, and a page number Listen never reads.
@@ -98,4 +98,12 @@ test("text with nothing in common maps to nothing, and empty text is safe", () =
   assert.equal(empty.coverage, 0);
   assert.equal(empty.pageRange(0, 10), null);
   assert.equal(empty.listenOffset(0), null);
+});
+
+test("chosen words are placed in Listen's text, without the space around them", () => {
+  const at = page.text.indexOf("Mr. Bennet replied");
+  const [start, end] = listenRange(map, page.text, at - 2, at + "Mr. Bennet replied ".length);
+  assert.equal(listen.slice(start, end), "Mr. Bennet replied");
+  assert.equal(listenRange(map, page.text, 0, 3), null);
+  assert.equal(listenRange(null, page.text, at, at + 3), null);
 });

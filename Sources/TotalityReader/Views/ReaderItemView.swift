@@ -44,6 +44,7 @@ struct ReaderItemView: View {
     @State private var preparingShare = false
     @State private var sharingWithPeople = false
     @State private var remindDraft: RemindMeDraft?
+    @State private var markedCopy: MarkedCopy?
     @State private var readingFocusID = UUID()
     @Environment(\.chatSharePresenter) private var chatSharePresenter
 
@@ -61,8 +62,7 @@ struct ReaderItemView: View {
             } else if item.mime == "application/pdf" {
                 PDFReader(item: item, model: model, readAlong: along, onListen: openListen, ask: ask) { header($0) }
             } else if isBook, !plainText {
-                BookPagesReader(item: item, model: model, readAlong: along, onListen: openListen)
-                    .pageHeader(onBack: { dismiss() }) { header() }
+                BookPagesReader(item: item, model: model, readAlong: along, onListen: openListen, ask: ask) { header($0) }
             } else {
                 FileReader(item: item, model: model, readAlong: along, onListen: openListen, ask: ask) { header($0) }
             }
@@ -99,6 +99,7 @@ struct ReaderItemView: View {
             }
             if !Task.isCancelled { preparingShare = false }
         }
+        .savesMarkedCopy($markedCopy)
         .addToTasksSheet(Bindable(model).taskDraft, maker: model.taskMaker) { made in model.notice = made.line }
         .onPreferenceChange(ReaderSectionTitle.self) { readingSection = $0 }
         .sheet(item: $remindDraft) { draft in
@@ -110,8 +111,7 @@ struct ReaderItemView: View {
     private var ask: ((String) -> Void)? {
         guard let askTotality else { return nil }
         return { words in
-            model.pickedPassage = (item.id, "From “\(item.displayTitle)”\n" + words.prefix(6000))
-            askTotality(AIAskContext(id: item.id.uuidString, module: .reader, allowsOneTimeRead: true))
+            askTotality(AIAskContext(id: model.keepPassage(words, of: item), module: .reader, allowsOneTimeRead: true))
         }
     }
 
@@ -140,6 +140,11 @@ struct ReaderItemView: View {
             extraActions
             Divider()
         }
+        if item.kind == .file {
+            Button("Save a copy with marks", systemImage: "square.and.arrow.down.on.square") {
+                Task { markedCopy = await model.markedCopy(of: item) }
+            }
+        }
         if item.journal == nil, !isBorrowed {
             Button("Remind me", systemImage: "bell") {
                 remindDraft = RemindMeDraft(
@@ -163,7 +168,6 @@ struct ReaderItemView: View {
         }
         if let askTotality {
             Button("Ask Totality", systemImage: "sparkles") {
-                model.pickedPassage = nil
                 askTotality(AIAskContext(
                     id: item.id.uuidString, module: .reader, allowsOneTimeRead: item.kind == .note || item.kind == .file
                 ))
@@ -354,7 +358,7 @@ private struct FileReader: View {
         .sheet(isPresented: $showingMarks, onDismiss: {
             if let opened, opened.mark.kind == .comment { session?.draft = .reply(to: opened) }
         }) {
-            MarksSheet(marks: session?.marks ?? [], text: whole) { opened = $0 }
+            MarksSheet(marks: session?.marks ?? [], text: whole, onOpen: { opened = $0 }, copy: { await model.markedCopy(of: item) })
         }
         .sheet(item: Binding(get: { session?.draft }, set: { session?.draft = $0 })) { draft in
             if let session {
@@ -402,21 +406,12 @@ private struct FileReader: View {
     }
 
     private var actions: PassageActions {
-        let mark = { (kind: ReaderMark.Kind, range: NSRange, body: String?) -> ReaderMark? in
-            guard let anchor = TextAnchor(range, in: whole) else { return nil }
-            return ReaderMark(kind: kind, color: .yellow, spots: [], passage: anchor.quote, body: body, anchor: anchor)
-        }
         return PassageActions(
             highlight: { range in
-                if let made = mark(.highlight, range, nil) { Task { await session?.add(made) } }
+                if let made = ReaderMark.held(.highlight, over: range, in: whole) { Task { await session?.add(made) } }
             },
             note: { range in
-                guard let base = mark(.comment, range, nil) else { return }
-                session?.draft = NoteDraft(quote: base.passage) { words in
-                    var made = base
-                    made.body = words
-                    return made
-                }
+                if let base = ReaderMark.held(.comment, over: range, in: whole) { session?.draft = .note(on: base) }
             },
             addToTasks: model.taskMaker == nil ? nil : { model.addToTasks(item, quote: $0) },
             ask: ask)
@@ -634,7 +629,7 @@ private struct PDFReader: View {
         .sheet(isPresented: $showingMarks, onDismiss: {
             if let opened, opened.mark.kind == .comment { session?.draft = .reply(to: opened) }
         }) {
-            MarksSheet(marks: session?.marks ?? []) { opened = $0 }
+            MarksSheet(marks: session?.marks ?? [], onOpen: { opened = $0 }, copy: { await model.markedCopy(of: item) })
         }
         .sheet(item: Binding(get: { session?.draft }, set: { session?.draft = $0 })) { draft in
             if let session {

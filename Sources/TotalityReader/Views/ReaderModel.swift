@@ -132,11 +132,48 @@ public final class ReaderModel {
     /// Where the person stopped in each file, synced as one sealed record (issue 117).
     public var places: ReadingPlaceBook?
 
-    /// The words picked for Ask, which are then all it may read of that item.
-    @ObservationIgnored var pickedPassage: (item: UUID, text: String)?
+    /// Words picked for Ask, each waiting for the one question it was picked for.
+    @ObservationIgnored private var passages: [String: (item: UUID, text: String)] = [:]
+    private static let passagePrefix = "passage:"
+
+    /// Holds picked words for one Ask. The id names that Ask alone, so nothing else can read them, and a
+    /// question carrying it can't be mistaken for one about the whole file.
+    public func keepPassage(_ words: String, of item: ReaderItem) -> String {
+        let id = Self.passagePrefix + UUID().uuidString
+        passages[id] = (item.id, "From “\(item.displayTitle)”\n" + words.prefix(6000))
+        return id
+    }
+
+    public static func isPassage(_ id: String) -> Bool { id.hasPrefix(passagePrefix) }
+
+    /// The words and the item they're from, once. After that there's nothing to read, never the whole file.
+    public func takePassage(_ id: String) -> (item: UUID, text: String)? {
+        passages.removeValue(forKey: id)
+    }
 
     func marks(of item: UUID) async -> [ReaderMarks.Version] {
         (try? await places?.marks(of: item))?.shown ?? []
+    }
+
+    /// A new PDF of a file with its marks, or nil after saying why not.
+    func markedCopy(of item: ReaderItem) async -> MarkedCopy? {
+        do {
+            let kept = try await places?.marks(of: item.id)
+            guard let kept, !kept.shown.isEmpty else {
+                notice = "There are no marks to save yet."
+                return nil
+            }
+            let data: Data?
+            if item.mime == "application/pdf" {
+                let original = try ReadableText.whole(try await file(of: item.id))
+                data = MarkedCopyMaker.pdf(original, marks: kept.shown, password: kept.password)
+            } else {
+                data = MarkedCopyMaker.pdf(reading: try await document(of: item.id).plainText, marks: kept.shown)
+            }
+            if let data { return MarkedCopy(data: data, title: item.displayTitle) }
+        } catch {}
+        notice = "A copy with marks couldn’t be made."
+        return nil
     }
 
     /// Returns the marks to show, or says it couldn't and leaves what's kept as it was.
@@ -843,8 +880,6 @@ public final class ReaderModel {
     }
 
     public func askExcerpt(of item: ReaderItem) async throws -> String {
-        // Words the person picked are all that goes, never the page around them.
-        if let picked = pickedPassage, picked.item == item.id { return picked.text }
         if let current = listen.current, current.id == item.id {
             let passage = current.script.sentences.dropFirst(listen.sentence).prefix(8).map(\.text).joined(separator: " ")
             if !passage.isEmpty { return String(passage.prefix(1400)) }

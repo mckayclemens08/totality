@@ -68,7 +68,9 @@ struct MarksSheet: View {
     /// The doc or book as it reads now, to say which marks lost their words.
     var text: String?
     let onOpen: (ReaderMarks.Version) -> Void
-    var onSaveCopy: (() -> Void)?
+    /// Makes the copy with marks, which is then saved from here, over this sheet.
+    var copy: (() async -> MarkedCopy?)?
+    @State private var made: MarkedCopy?
 
     private enum Who: String, CaseIterable { case everyone = "Everyone", mine = "Mine" }
 
@@ -94,8 +96,8 @@ struct MarksSheet: View {
                         .padding(.horizontal, Space.s4)
                         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Space.s4))
                     }
-                    if let onSaveCopy, !marks.isEmpty {
-                        Button("Save a copy with marks", action: onSaveCopy)
+                    if let copy, !marks.isEmpty {
+                        Button("Save a copy with marks") { Task { made = await copy() } }
                             .frame(maxWidth: .infinity, minHeight: Space.s6)
                             .neumorphic(.raised, in: Capsule())
                             .buttonStyle(.plain)
@@ -106,6 +108,7 @@ struct MarksSheet: View {
             }
             .sheetHeader("Marks", onClose: { dismiss() })
         }
+        .savesMarkedCopy($made)
         .presentationDetents([.medium, .large])
     }
 
@@ -134,6 +137,16 @@ struct MarksSheet: View {
     }
 }
 
+extension View {
+    /// Asks where to save a copy with marks, once one has been made.
+    func savesMarkedCopy(_ copy: Binding<MarkedCopy?>) -> some View {
+        fileExporter(
+            isPresented: Binding(get: { copy.wrappedValue != nil }, set: { if !$0 { copy.wrappedValue = nil } }),
+            document: copy.wrappedValue, contentType: .pdf, defaultFilename: copy.wrappedValue?.name
+        ) { _ in copy.wrappedValue = nil }
+    }
+}
+
 /// A note being written: a new one on some words, a reply to one, or words to put on a page.
 struct NoteDraft: Identifiable {
     let id = UUID()
@@ -147,7 +160,24 @@ struct NoteDraft: Identifiable {
     var make: (String) -> ReaderMark
 }
 
+extension ReaderMark {
+    /// A mark on words in reading text, held to the words themselves.
+    static func held(_ kind: Kind, over range: NSRange, in text: String) -> ReaderMark? {
+        guard let anchor = TextAnchor(range, in: text) else { return nil }
+        return ReaderMark(kind: kind, color: .yellow, spots: [], passage: anchor.quote, anchor: anchor)
+    }
+}
+
 extension NoteDraft {
+    /// A first note on words.
+    static func note(on base: ReaderMark) -> NoteDraft {
+        NoteDraft(quote: base.passage) { words in
+            var made = base
+            made.body = words
+            return made
+        }
+    }
+
     /// Opens an existing comment to read it and answer.
     static func reply(to thread: ReaderMarks.Version) -> NoteDraft {
         NoteDraft(quote: thread.mark.passage, color: thread.mark.color, thread: thread) { words in

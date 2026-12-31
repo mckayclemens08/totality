@@ -36,6 +36,17 @@ export function pageText(pieces) {
   return { text: pieces.join(""), starts };
 }
 
+/// The place in Listen's text of the page's words from `start` up to `end`, without the space around them,
+/// or null when they aren't in it.
+export function listenRange(map, page, start, end) {
+  while (start < end && /\s/.test(page[start])) start++;
+  while (end > start && /\s/.test(page[end - 1])) end--;
+  if (!map || start >= end) return null;
+  const first = map.listenOffset(start);
+  const last = map.listenOffset(end - 1);
+  return first === null || last === null || last < first ? null : [first, last + 1];
+}
+
 /// `listen` is Listen's text for this page and `page` the page's own text. Returns a map that turns a
 /// place in one into a place in the other.
 export function align(listen, page) {
