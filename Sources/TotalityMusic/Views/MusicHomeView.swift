@@ -44,7 +44,7 @@ public struct MusicHomeView: View {
     @State private var spotifyPlaylistIssue: String?
     @State private var spotifyPlaylistLoad: Task<RefreshOutcome, Never>?
     @State private var showingNowPlaying = false
-    @State private var showingLiked = false
+    @State private var selectedAlbum: String?
     @State private var showingQueue = false
     @State private var showingSpotifyPlayer = false
     @State private var pendingPlayerTrack: (track: MusicTrack, queue: [MusicTrack])?
@@ -61,21 +61,36 @@ public struct MusicHomeView: View {
         let theme = Theme.current
         NavigationStack {
             VStack(spacing: 0) {
-                header
-                tabBar
+                if model.showingConnections {
+                    ModuleHeader("Connections", backTitle: "Back to Music", onBack: { model.showingConnections = false })
+                        .padding(.horizontal, Space.s4)
+                        .padding(.top, Space.s2)
+                } else {
+                    header
+                    SearchBox("Songs, artists, albums", text: Bindable(model).searchQuery)
+                        .padding(.horizontal, Space.s4)
+                        .padding(.top, Space.s2)
+                    if !searching { tabBar }
+                }
                 RefreshStatusLine(refresher)
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: Space.s4) {
-                        switch model.activeTab {
-                        case .library:
-                            libraryContent(theme: theme)
-                        case .playlists:
-                            playlistsContent(theme: theme)
-                        case .uploads:
-                            uploadsAndServersContent(theme: theme)
-                        case .connections:
+                    LazyVStack(alignment: .leading, spacing: Space.s4) {
+                        if model.showingConnections {
                             connectionsContent(theme: theme)
+                            uploadsAndServersContent(theme: theme)
+                        } else {
+                            sourceFilterChip
+                            if searching {
+                                libraryContent(theme: theme)
+                            } else {
+                                switch model.activeTab {
+                                case .library: libraryContent(theme: theme)
+                                case .playlists: playlistsContent(theme: theme)
+                                case .liked: likedContent(theme: theme)
+                                case .albums: albumsContent(theme: theme)
+                                }
+                            }
                         }
                     }
                     .padding(Space.s4)
@@ -89,25 +104,6 @@ public struct MusicHomeView: View {
             .clearsBottomBar()
             .background(Backdrop())
             .navigationBarBackButtonHidden(true)
-            .navigationDestination(isPresented: $showingLiked) {
-                let liked = model.catalog.tracks.filter(\.isLiked)
-                ScrollView {
-                    if liked.isEmpty {
-                        EmptyCard("No liked songs yet", systemImage: "heart")
-                    } else {
-                        LazyVStack(spacing: Space.s2) {
-                            ForEach(liked) { track in
-                                trackRow(track, theme: theme, queue: liked)
-                            }
-                        }
-                        .itemCard()
-                    }
-                }
-                .padding(Space.s4)
-                .clearsBottomBar()
-                .background(Backdrop())
-                .navigationTitle("Liked")
-            }
             .sheet(isPresented: $showingQueue, onDismiss: playPendingSelection) {
                 ScrollView {
                     MusicUpNext(model: model) { track in
@@ -239,8 +235,11 @@ public struct MusicHomeView: View {
                 Text(model.notice ?? "")
             }
         }
-        .edgeSwipeBack(onClose)
-        .onHomeShortcut(.liked, ready: model.phase == .ready) { showingLiked = true }
+        .edgeSwipeBack(model.showingConnections ? { model.showingConnections = false } : onClose)
+        .onHomeShortcut(.liked, ready: model.phase == .ready) {
+            model.searchQuery = ""
+            model.selectTab(.liked)
+        }
         .onHomeShortcut(.upNext, ready: model.phase == .ready) { showingQueue = true }
         .onChange(of: model.phase, initial: true) { _, phase in
             if phase == .ready { openRequestedPlayerIfNeeded() }
@@ -332,8 +331,17 @@ public struct MusicHomeView: View {
     private var header: some View {
         ModuleHeader("Music", onBack: onClose) {
             AskTotalityButton(context: AIAskContext(module: .player))
-            HeaderButton("Add audio files", systemImage: "plus") {
-                showingImporter = true
+            HeaderMenu("Add", systemImage: "plus") {
+                Button("Add audio files", systemImage: "square.and.arrow.up") { showingImporter = true }
+                Button("New playlist", systemImage: "music.note.list") { showingNewPlaylist = true }
+                Button("Connect a service", systemImage: "link") { model.showingConnections = true }
+            }
+            HeaderMenu("Music settings", systemImage: "ellipsis") {
+                Button("Connections", systemImage: "link") { model.showingConnections = true }
+                Picker("Show", selection: Bindable(model).selectedSourceFilter) {
+                    Text("All sources").tag(MusicSourceKind?.none)
+                    ForEach(MusicSourceKind.allCases, id: \.self) { Text($0.displayName).tag(Optional($0)) }
+                }
             }
         }
         .padding(.horizontal, Space.s4)
@@ -346,6 +354,66 @@ public struct MusicHomeView: View {
             .padding(.top, Space.s2)
     }
 
+    private var searching: Bool {
+        !model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    @ViewBuilder
+    private var sourceFilterChip: some View {
+        if let source = model.selectedSourceFilter {
+            HeaderPill("Only \(source.displayName)", systemImage: "xmark") { model.selectedSourceFilter = nil }
+                .accessibilityHint("Shows every source")
+        }
+    }
+
+    @ViewBuilder
+    private func likedContent(theme: Theme) -> some View {
+        let liked = model.likedTracks.filter { model.selectedSourceFilter == nil || $0.source == model.selectedSourceFilter }
+        if liked.isEmpty {
+            EmptyCard("No liked songs yet", systemImage: "heart")
+        } else {
+            trackList(liked, theme: theme, queue: liked)
+        }
+    }
+
+    @ViewBuilder
+    private func albumsContent(theme: Theme) -> some View {
+        let albums = model.albums
+        if let album = albums.first(where: { $0.id == selectedAlbum }) {
+            HeaderPill("All albums", systemImage: "chevron.left") { selectedAlbum = nil }
+            sectionHeader(album.name, theme: theme) {}
+            trackList(album.tracks, theme: theme, queue: album.tracks)
+        } else if albums.isEmpty {
+            EmptyCard("No albums yet", systemImage: "square.stack")
+        } else {
+            LazyVStack(spacing: 0) {
+                ForEach(albums) { album in
+                    playlistRow(album.name, detail: album.artist.isEmpty ? nil : album.artist, artwork: nil, theme: theme) {
+                        selectedAlbum = album.id
+                    }
+                    .padding(.horizontal, Space.s3)
+                }
+            }
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        }
+    }
+
+    private func trackList(_ tracks: [MusicTrack], theme: Theme, queue: [MusicTrack]? = nil) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(tracks) { track in
+                if track.id != tracks.first?.id {
+                    Rectangle()
+                        .fill(theme.textPrimary.color.opacity(0.08))
+                        .frame(height: Space.hairline)
+                        .padding(.leading, Space.s8)
+                        .accessibilityHidden(true)
+                }
+                trackRow(track, theme: theme, queue: queue)
+            }
+        }
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+    }
+
     // MARK: Library Tab
 
     private var spotifyConnected: Bool {
@@ -354,25 +422,8 @@ public struct MusicHomeView: View {
 
     @ViewBuilder
     private func libraryContent(theme: Theme) -> some View {
-        if model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           model.selectedSourceFilter == nil {
-            MusicOverview(
-                model: model,
-                artwork: miniArtwork,
-                service: serviceTile,
-                openPlayer: {
-                    if model.nowPlaying?.isSpotify == true { showingSpotifyPlayer = true } else { showingNowPlaying = true }
-                },
-                openPlaylists: { model.selectTab(.playlists) },
-                openService: {
-                    let connected = connectedServices
-                    model.selectTab(connected == [.spotify] ? .playlists : .connections)
-                }
-            )
-        }
-
-        // The shared search box, whose placeholder meets AA (the bare field's was too faint).
-        SearchBox("Search songs, artists, or albums", text: Bindable(model).searchQuery)
+        Color.clear.frame(height: 0)
+            .accessibilityHidden(true)
             .task(id: model.searchQuery) {
                 let query = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !query.isEmpty, !model.catalog.servers.isEmpty else { return }
@@ -381,10 +432,6 @@ public struct MusicHomeView: View {
                 // Offline, the library's own matches still show.
                 _ = try? await model.searchServers(query)
             }
-
-        FilterPills([MusicSourceKind?.none] + MusicSourceKind.allCases.map(Optional.some), selection: Bindable(model).selectedSourceFilter) {
-            $0?.displayName ?? "All"
-        }
 
         if model.selectedSourceFilter == nil || model.selectedSourceFilter == .spotify,
            model.connections.contains(where: { $0.provider == .spotify && $0.isConnected }) {
@@ -412,25 +459,35 @@ public struct MusicHomeView: View {
         }
 
         let tracks = model.filteredTracks
-        let searchingSpotify = spotifyConnected && !model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let searchingSpotify = spotifyConnected && searching
             && (model.selectedSourceFilter == nil || model.selectedSourceFilter == .spotify)
         if tracks.isEmpty {
             if !searchingSpotify { libraryEmptyState() }
         } else {
-            LazyVStack(spacing: 0) {
-                ForEach(tracks) { track in
-                    if track.id != tracks.first?.id {
-                        Rectangle()
-                            .fill(theme.textPrimary.color.opacity(0.08))
-                            .frame(height: Space.hairline)
-                            .padding(.leading, Space.s8)
-                            .accessibilityHidden(true)
-                    }
-                    trackRow(track, theme: theme)
-                }
-            }
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            trackList(tracks, theme: theme)
         }
+
+        if model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           model.selectedSourceFilter == nil {
+            MusicOverview(
+                model: model,
+                artwork: miniArtwork,
+                service: serviceTile,
+                openPlayer: {
+                    if model.nowPlaying?.isSpotify == true { showingSpotifyPlayer = true } else { showingNowPlaying = true }
+                },
+                openPlaylists: { model.selectTab(.playlists) },
+                openService: {
+                    let connected = connectedServices
+                    if connected == [.spotify] {
+                        model.selectTab(.playlists)
+                    } else {
+                        model.showingConnections = true
+                    }
+                }
+            )
+        }
+
     }
 
     private func libraryEmptyState() -> some View {
@@ -466,10 +523,10 @@ public struct MusicHomeView: View {
             } else if source == .upload || source == nil {
                 HeaderPill("Upload files", systemImage: "square.and.arrow.up", isProminent: true) { showingImporter = true }
                 if source == nil {
-                    HeaderPill("Connections") { model.selectTab(.connections) }
+                    HeaderPill("Connections") { model.showingConnections = true }
                 }
             } else {
-                HeaderPill("Connections", isProminent: !connected) { model.selectTab(.connections) }
+                HeaderPill("Connections", isProminent: !connected) { model.showingConnections = true }
             }
         }
     }

@@ -21,6 +21,8 @@ public final class MusicModel {
     private var catalogRead = UUID()
     private var closed = false
     public private(set) var activeTab = MusicFilterTab.library
+    /// Music's settings screen: connections, files and servers.
+    public var showingConnections = false
     public var selectedSourceFilter: MusicSourceKind? = nil
     public var searchQuery = ""
 
@@ -405,6 +407,18 @@ public final class MusicModel {
 
     public func selectTab(_ tab: MusicFilterTab) {
         activeTab = tab
+        showingConnections = false
+    }
+
+    public var likedTracks: [MusicTrack] { catalog.tracks.filter(\.isLiked) }
+
+    /// Songs without an album name aren't an album.
+    public var albums: [MusicAlbum] {
+        Dictionary(grouping: catalog.tracks.filter { !$0.album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            "\($0.artist)\u{1F}\($0.album)"
+        }
+        .values.map { MusicAlbum(name: $0[0].album, artist: $0[0].artist, tracks: $0) }
+        .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     // MARK: Importing Audio Files

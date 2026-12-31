@@ -486,3 +486,19 @@ extension MusicTests {
         #expect(MusicProviderManager.appleCatalogSongID(playingID: "i.local", providerURL: playlist) == nil)
     }
 }
+
+@Test @MainActor func albumsAndLikedComeFromTheLibraryAndATabLeavesConnections() throws {
+    let model = MusicModel(vault: MusicVault(store: MusicMemoryStore(), rootKey: try ContentRootKey.generate(), cacheDirectory: nil))
+    model.catalog.tracks = [
+        MusicTrack(title: "One", artist: "A", album: "First", source: .upload, sourceID: "1", isLiked: true),
+        MusicTrack(title: "Two", artist: "A", album: "First", source: .spotify, sourceID: "2"),
+        MusicTrack(title: "Three", artist: "B", source: .upload, sourceID: "3"),
+    ]
+    #expect(model.albums.map(\.name) == ["First"])
+    #expect(model.albums.first?.tracks.count == 2)
+    #expect(model.likedTracks.map(\.title) == ["One"])
+    #expect(MusicFilterTab.allCases.map(\.rawValue) == ["Library", "Playlists", "Liked", "Albums"])
+    model.showingConnections = true
+    model.selectTab(.liked)
+    #expect(!model.showingConnections)
+}

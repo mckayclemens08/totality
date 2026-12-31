@@ -364,10 +364,18 @@ public struct MusicCatalog: Codable, Equatable, Sendable, MergedRecord {
 public enum MusicFilterTab: String, CaseIterable, Identifiable, Sendable {
     case library = "Library"
     case playlists = "Playlists"
-    case uploads = "Files & servers"
-    case connections = "Connections"
+    case liked = "Liked"
+    case albums = "Albums"
 
     public var id: String { rawValue }
+}
+
+/// The library's songs that share an album name.
+public struct MusicAlbum: Identifiable, Equatable, Sendable {
+    public let name: String
+    public let artist: String
+    public let tracks: [MusicTrack]
+    public var id: String { "\(artist)\u{1F}\(name)" }
 }
 
 public enum MusicRepeatMode: String, Codable, Sendable, CaseIterable {

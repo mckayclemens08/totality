@@ -3649,7 +3649,7 @@ struct RootView: View {
             return false
         }
         if target.module == .player, target.kind == "uploads" {
-            music?.selectTab(.uploads)
+            music?.showingConnections = true
             return false
         }
         if target.module == .clock, target.kind == "alarms" {
