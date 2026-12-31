@@ -330,9 +330,11 @@ public final class TasksModel {
 
     /// Adds one task per line typed, each read for dates, tags and priority. Returns what was added.
     @discardableResult
-    public func add(_ text: String, in bucket: TaskBucket, list: UUID? = nil, heading: UUID? = nil) async -> [TaskItem] {
+    public func add(
+        _ text: String, in bucket: TaskBucket, list: UUID? = nil, heading: UUID? = nil, day: TaskDay? = nil, ignoring: [String] = []
+    ) async -> [TaskItem] {
         now = clock()
-        let parsed = QuickAddParser.parseLines(text, now: now, calendar: calendar)
+        let parsed = QuickAddParser.parseLines(text, now: now, calendar: calendar, lists: namedLists.map(\.name), ignoring: ignoring)
         var order = (tasks.map(\.order).max() ?? 0) + 1
         var added: [TaskItem] = []
         for item in parsed {
@@ -343,6 +345,18 @@ public final class TasksModel {
             if let list {
                 task.listID = list
                 task.headingID = heading
+            }
+            // A list typed with a slash wins over the one the sheet was opened in.
+            if let named = item.listName, let found = namedLists.first(where: { $0.name == named }), found.id != list {
+                task.listID = found.id
+                task.headingID = nil
+                if task.place == .inbox { task.place = .anytime }
+            }
+            // Today or Tomorrow, tapped under the words.
+            if let day {
+                task.when = day
+                task.place = .anytime
+                task.repeatRule?.start = day
             }
             order += 1
             guard await save(task, over: nil) else { break }
@@ -372,6 +386,11 @@ public final class TasksModel {
         }
         guard await save(task, over: nil) else { return nil }
         return task
+    }
+
+    /// The lists a task can be put in by name or by picking.
+    var namedLists: [TaskList] {
+        lists.filter { ($0.kind == .project && $0.status == .active) || $0.kind == .area }.sorted { $0.order < $1.order }
     }
 
     /// Projects a new task can go into.

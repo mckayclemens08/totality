@@ -36,6 +36,8 @@ public struct TasksHomeView: View {
     @State private var localSplit = true
     @State private var localProgress = true
     @State private var routed = false
+    /// The When, Move to or Remind me page a screenshot asked for.
+    @State private var sampleTarget: ScheduleTarget?
 
     private var split: Binding<Bool> {
         #if DEBUG
@@ -237,6 +239,9 @@ public struct TasksHomeView: View {
         }
         .sheet(item: $selectionSheet) { selectionContent($0) }
         .sensoryFeedback(.success, trigger: model.completions)
+        .sheet(item: $sampleTarget) { target in
+            ScheduleSheet(model: model, target: target) { sampleTarget = nil }
+        }
         .sheet(item: $addingTo) { bucket in
             QuickAddView(model: model, bucket: bucket) { addingTo = nil }
         }
@@ -295,6 +300,11 @@ public struct TasksHomeView: View {
             selection.begin()
             selection.selectAll(Array(model.todayRows.prefix(2).map(\.id)))
         case "m-tasks": menuPresented = true
+        case "quickadd": addingTo = .today
+        case "task", "m-task", "m-repeat2": openTask = model.todayRows.dropFirst().first?.id
+        case "when": if let id = model.todayRows.dropFirst().first?.id { sampleTarget = ScheduleTarget(id: id, kind: .when) }
+        case "pick-list": if let id = model.todayRows.dropFirst().first?.id { sampleTarget = ScheduleTarget(id: id, kind: .move) }
+        case "remind-place": if let id = model.todayRows.dropFirst().first?.id { sampleTarget = ScheduleTarget(id: id, kind: .remind) }
         default: break
         }
     }

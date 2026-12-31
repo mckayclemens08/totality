@@ -254,13 +254,15 @@ struct TaskRows: View {
                     AskTotalityMenuButton(context: AIAskContext(
                         id: task.id.uuidString, module: .tasks
                     ))
-                    Button("Select several", systemImage: "checkmark.circle") {
+                    Button("When", systemImage: "calendar") { scheduling = ScheduleTarget(id: task.id, kind: .when) }
+                    Button("Move to a list", systemImage: "folder") { scheduling = ScheduleTarget(id: task.id, kind: .move) }
+                    Button("Remind me", systemImage: "bell") { scheduling = ScheduleTarget(id: task.id, kind: .remind) }
+                    Button("Select", systemImage: "checkmark") {
                         withMotion(Motion.snappy) { selection.start(with: task.id) }
                     }
                     Button(model.isDone(task.id) ? "Reopen" : "Complete", systemImage: "checkmark") {
                         Task { await model.toggle(task.id) }
                     }
-                    Button("Schedule", systemImage: "calendar") { scheduling = ScheduleTarget(id: task.id, kind: .when) }
                     if let draft = model.alarmOffer(for: task) {
                         Button("Set an alarm", systemImage: "alarm") { model.alarmDraft = draft }
                     }

@@ -155,18 +155,21 @@ struct WaitingScreen: View {
 struct LinkedCard: View {
     let model: TasksModel
     let task: TaskItem
-    @State private var adding = false
+    @Binding var adding: Bool
 
     var body: some View {
+        Group {
+            if !task.links.isEmpty { card }
+        }
+        .sheet(isPresented: $adding) { searchSheet }
+    }
+
+    private var card: some View {
         let theme = Theme.current
         return GlassGroup {
             VStack(alignment: .leading, spacing: Space.s3) {
                 SectionLabel("Linked")
-                if task.links.isEmpty {
-                    Text("No linked items").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
-                } else {
-                    ForEach(task.links, id: \.self) { link in row(link) }
-                }
+                ForEach(task.links, id: \.self) { link in row(link) }
                 if model.linkSearch != nil, task.links.count < TaskItem.linkLimit {
                     HeaderPill("Add link", systemImage: "plus") { adding = true }
                 }
@@ -175,7 +178,9 @@ struct LinkedCard: View {
             .padding(.top, Space.s1)
             .padding(.bottom, Space.s2)
         }
-        .sheet(isPresented: $adding) {
+    }
+
+    @ViewBuilder private var searchSheet: some View {
             if let search = model.linkSearch?() {
                 SearchView(
                     search: search,
@@ -192,7 +197,6 @@ struct LinkedCard: View {
                 }
                 .padding(Space.s4)
             }
-        }
     }
 
     private func row(_ link: TaskSource) -> some View {

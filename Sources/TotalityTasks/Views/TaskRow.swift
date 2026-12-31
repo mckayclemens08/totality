@@ -158,7 +158,7 @@ struct PriorityMarker: View {
 
 /// Which of a task's dates the scheduling sheet is setting.
 struct ScheduleTarget: Identifiable, Equatable {
-    enum Kind { case when, deadline }
+    enum Kind { case when, deadline, move, remind }
 
     let id: UUID
     let kind: Kind
