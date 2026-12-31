@@ -10,26 +10,138 @@ struct ScheduleSheet: View {
     /// The deadline's optional time, which "1 hour before" counts back from.
     @State private var deadlineTime: Date?
 
+    @State private var picksDay = false
+    @State private var editingRepeat = false
+    @State private var editingDeadline = false
+
     var body: some View {
+        switch target.kind {
+        case .when: whenPage
+        case .deadline: deadlinePicker
+        case .move: MoveSheet(model: model, ids: Set(target.ids), onDone: onDone)
+        case .remind: RemindersSheet(model: model, taskID: target.id, onDone: onDone)
+        }
+    }
+
+    /// The day choices, then what goes with a day. A day tapped is saved and closes, as it always has.
+    private var whenPage: some View {
+        let today = model.today
+        let calendar = model.calendar
+        let task = model.tasks.first { $0.id == target.id }
+        let tomorrow = today.adding(days: 1, in: calendar)
+        let weekend = Self.weekend(from: today, in: calendar)
+        return NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    FlowRow {
+                        choice("Today", isOn: task?.when == today && task?.isEvening == false) { .day(today, evening: false) }
+                        choice("This evening", isOn: task?.when == today && task?.isEvening == true) { .day(today, evening: true) }
+                        choice("Tomorrow", isOn: task?.when == tomorrow) { .day(tomorrow, evening: false) }
+                        choice("Weekend", isOn: task?.when == weekend && weekend != today && weekend != tomorrow) { .day(weekend, evening: false) }
+                        FilterPill("Pick a day", isSelected: picksDay) { picksDay.toggle() }
+                        choice("Anytime", isOn: task?.when == nil && task?.place == .anytime) { .anytime }
+                        choice("Someday", isOn: task?.place == .someday) { .someday }
+                    }
+                    if picksDay {
+                        DateTimeField("Day", selection: Binding(get: { day }, set: { new in
+                            day = new
+                            Task { await model.schedule(target.ids, .day(TaskDay(new, in: calendar), evening: false)) }
+                        }), displayedComponents: .date)
+                        .look(.month)
+                        .environment(\.calendar, calendar)
+                        .environment(\.timeZone, calendar.timeZone)
+                        .padding(Space.s4)
+                        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                    }
+                    if let task {
+                        GlassGroup {
+                            TaskTimeControl(time: Binding(get: { task.time }, set: { time in
+                                change { item in
+                                    if item.when == nil { item.when = today; item.place = .anytime }
+                                    item.time = time
+                                }
+                            }), calendar: calendar)
+                            Menu {
+                                ForEach(Self.blocks, id: \.self) { minutes in
+                                    Button(Self.blockName(minutes)) {
+                                        change { item in
+                                            item.blockMinutes = minutes
+                                            guard minutes != nil else { return }
+                                            if item.when == nil { item.when = today; item.place = .anytime }
+                                            if item.time == nil { item.time = TaskTime(hour: 9) }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                SettingsRow("Block time", value: Self.blockName(task.blockMinutes), systemImage: "calendar", hasChevron: false)
+                            }
+                            Menu {
+                                RepeatMenuItems(model: model, taskID: task.id) { editingRepeat = true }
+                            } label: {
+                                SettingsRow("Repeat", value: task.repeatRule?.shortSummary(in: calendar) ?? "Never", systemImage: "repeat", hasChevron: false)
+                            }
+                            .menuOrder(.fixed)
+                            Button { editingDeadline = true } label: {
+                                SettingsRow("Deadline", value: task.deadline.map { TaskText.day($0, today: today, in: calendar) } ?? "None",
+                                            systemImage: "flag", hasChevron: false)
+                            }
+                            .buttonStyle(SoftPress())
+                        }
+                    }
+                    HeaderPill("Done", isProminent: true, expands: true, action: onDone)
+                }
+                .padding(Space.s4)
+            }
+            .background(Backdrop())
+            .sheetHeader("When", close: "Cancel", onClose: onDone)
+        }
+        .tint(Theme.current.accent.color)
+        .sheet(isPresented: $editingRepeat) {
+            RepeatSheet(model: model, taskID: target.id) { editingRepeat = false }
+        }
+        .sheet(isPresented: $editingDeadline) {
+            ScheduleSheet(model: model, target: ScheduleTarget(id: target.id, kind: .deadline, others: target.others)) {
+                editingDeadline = false
+            }
+        }
+        .onAppear { day = (task?.when ?? today).start(in: calendar).addingTimeInterval(12 * 3600) }
+    }
+
+    static let blocks: [Int?] = [nil, 15, 30, 60, 120]
+
+    static func blockName(_ minutes: Int?) -> String {
+        guard let minutes else { return "None" }
+        if minutes < 60 || minutes % 60 != 0 { return "\(minutes) min" }
+        return minutes == 60 ? "1 hour" : "\(minutes / 60) hours"
+    }
+
+    /// The coming Saturday, or today on a Saturday.
+    static func weekend(from today: TaskDay, in calendar: Calendar) -> TaskDay {
+        today.adding(days: (7 - today.weekday(in: calendar)) % 7, in: calendar)
+    }
+
+    private func change(_ edit: @escaping (inout TaskItem) -> Void) {
+        Task { for id in target.ids { await model.change(id, edit) } }
+    }
+
+    private func choice(_ name: String, isOn: Bool, _ choice: @escaping () -> ScheduleChoice) -> some View {
+        FilterPill(name, isSelected: isOn) {
+            Task {
+                await model.schedule(target.ids, choice())
+                onDone()
+            }
+        }
+    }
+
+    private var deadlinePicker: some View {
         let theme = Theme.current
         let today = model.today
         let calendar = model.calendar
         let task = model.tasks.first { $0.id == target.id }
-        NavigationStack {
+        return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    if target.kind == .when {
-                        VStack(spacing: 0) {
-                            option("Today", systemImage: "star") { .day(today, evening: false) }
-                            option("This evening", systemImage: "moon") { .day(today, evening: true) }
-                            option("Tomorrow", systemImage: "sunrise") { .day(today.adding(days: 1, in: calendar), evening: false) }
-                            option("Anytime", systemImage: "square.stack") { .anytime }
-                            option("Someday", systemImage: "archivebox") { .someday }
-                        }
-                        .padding(Space.s2)
-                        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                    }
-                    DateTimeField(target.kind == .when ? "Day" : "Deadline", selection: $day, displayedComponents: .date)
+                    DateTimeField("Deadline", selection: $day, displayedComponents: .date)
                         .look(.month)
                         .environment(\.calendar, calendar)
                         .environment(\.timeZone, calendar.timeZone)
@@ -52,7 +164,7 @@ struct ScheduleSheet: View {
                         }
                         .raisedField()
                     }
-                    if target.kind == .deadline, task?.deadline != nil {
+                    if task?.deadline != nil {
                         HeaderPill("Remove deadline", expands: true, isDestructive: true) {
                             Task {
                                 for id in target.ids {
@@ -69,13 +181,10 @@ struct ScheduleSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .sheetHeader(target.kind == .when ? "When" : "Deadline", close: "Cancel", onClose: onDone) {
+            .sheetHeader("Deadline", close: "Cancel", onClose: onDone) {
                 HeaderPill("Save", isProminent: true) {
                     let chosen = TaskDay(day, in: calendar)
                     Task {
-                        if target.kind == .when {
-                            await model.schedule(target.ids, .day(chosen, evening: false))
-                        } else {
                             let time = deadlineTime.map { TaskTime($0, in: calendar) }
                             for id in target.ids {
                                 await model.change(id) {
@@ -83,7 +192,6 @@ struct ScheduleSheet: View {
                                     $0.deadlineTime = time
                                 }
                             }
-                        }
                         onDone()
                     }
                 }
@@ -91,30 +199,48 @@ struct ScheduleSheet: View {
         }
         .tint(theme.accent.color)
         .onAppear {
-            let current = target.kind == .when ? task?.when : task?.deadline
+            let current = task?.deadline
             day = (current ?? today).start(in: calendar).addingTimeInterval(12 * 3600)
-            if target.kind == .deadline, let time = task?.deadlineTime {
+            if let time = task?.deadlineTime {
                 deadlineTime = TaskDay(year: 2026, month: 1, day: 15).date(at: time, in: calendar)
             }
         }
     }
+}
 
-    private func option(_ name: String, systemImage: String, _ choice: @escaping () -> ScheduleChoice) -> some View {
-        let theme = Theme.current
-        return Button {
-            Task {
-                await model.schedule(target.ids, choice())
-                onDone()
+extension DestinationChoice {
+    var isList: Bool {
+        if case .list = destination { return true }
+        return false
+    }
+}
+
+/// The quick repeat choices, as a menu. "Custom" opens the full picker: intervals, days and how it ends.
+struct RepeatMenuItems: View {
+    let model: TasksModel
+    let taskID: UUID
+    let onCustom: () -> Void
+
+    var body: some View {
+        let task = model.tasks.first { $0.id == taskID }
+        let rule = task?.repeatRule
+        ForEach(RepeatRule.Unit.allCases, id: \.self) { unit in
+            Button("Every \(unit.rawValue)", systemImage: "repeat") {
+                let day = task.flatMap(TaskRepeats.anchor(of:)) ?? model.today
+                set(.choosing(unit, replacing: rule, on: day, in: model.calendar))
             }
-        } label: {
-            Label(name, systemImage: systemImage)
-                .font(Typeface.body)
-                .foregroundStyle(theme.textPrimary.color)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Space.s3)
-                .padding(.vertical, Space.s3)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        if let rule {
+            Button("After I finish", systemImage: rule.kind == .afterFinish ? "checkmark" : "clock.arrow.circlepath") {
+                set(rule.togglingAfterFinish())
+            }
+            Button("Skip the next one", systemImage: "forward.end.fill") { Task { await model.skipNext(taskID) } }
+            Button("Stop repeating", systemImage: "xmark", role: .destructive) { set(nil) }
+        }
+        Button("Custom…", systemImage: "slider.horizontal.3", action: onCustom)
+    }
+
+    private func set(_ rule: RepeatRule?) {
+        Task { await model.setRepeat(taskID, rule) }
     }
 }

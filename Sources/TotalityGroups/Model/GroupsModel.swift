@@ -35,6 +35,8 @@ public final class GroupsModel {
     @ObservationIgnored private var triedToJoin: Set<SharedRoomInvite> = []
     /// The Reader, for adding what's in it to a group's Docs.
     @ObservationIgnored public var readerAttachments: (any ReaderAttachmentSource)?
+    /// Where group docs' files came from, on this person's side only.
+    @ObservationIgnored public var origins: (any GroupOriginKeeping)?
     /// What's on its way from the Reader, by group, so a failed one can be made again.
     /// What was last added from the Reader to each group, and whether it's there yet.
     struct ReaderAdd: Equatable { let id: UUID; let item: UUID; var isDone: Bool }
@@ -43,6 +45,10 @@ public final class GroupsModel {
     public internal(set) var activeInviteLinks: [String: [StoredCreatedInviteLink]] = [:]
     public internal(set) var pendingJoinRequests: [PersistedJoinRequest] = []
     public internal(set) var processingInviteLinks = false
+    /// Links other admins sent this phone. Never saved.
+    var sharedInviteLinks: [String: [StoredCreatedInviteLink]] = [:]
+    var syncingLinkKeys: Set<String> = []
+    var madeLinksRooms: [String: String] = [:]
     /// People this phone invited by link who aren't Members yet.
     public internal(set) var linkInvitees: [LinkInvitee] = []
     public private(set) var joining: SharedRoomInvite?
@@ -105,6 +111,10 @@ public final class GroupsModel {
     /// The Docs list is made up for a screenshot, so nothing reads over it.
     @ObservationIgnored var debugDocs = false
     @ObservationIgnored var debugDocsPage: String?
+    /// The made-up database behind "Garden plan", given by the app since Groups can't build one.
+    @ObservationIgnored public var debugDatabaseHistory: SharedRoomHistory?
+    @ObservationIgnored var debugDatabasePage: String?
+    @ObservationIgnored public var debugListHistory: SharedRoomHistory?
     @ObservationIgnored var debugDocHistory: SharedRoomHistory?
     @ObservationIgnored var debugDocState = ""
     func debugSignIn(as username: String) { ownUsername = username }
@@ -1956,6 +1966,7 @@ public final class GroupsModel {
         // Ending a custom role goes through `settle`, where docs and the editors' views wait for the owner's phone.
         let waits = !keepingCustomRole && !role.manages && ownRole(in: now) != .owner && now.roles.assigned[shown.username.lowercased()] != nil
         let changed = await changeRole(role, for: shown, in: shownGroup, keepingCustomRole: keepingCustomRole)
+        await syncLinkKeys(in: shownGroup.room)
         if changed { forgetLinkInvitee(shown.username, in: shownGroup.room) }
         return waits ? changed : await syncEditorViews(after: changed, in: shownGroup)
     }
@@ -2187,6 +2198,7 @@ public final class GroupsModel {
             notice = "@\(handle) may still be in \(Self.places(stillIn, group: group)). Try again."
         }
         await load()
+        await syncLinkKeys(in: group.room)
         return stillIn.isEmpty
     }
 
@@ -2395,7 +2407,7 @@ public final class GroupsModel {
                 try? await rooms.leave(channel.room)
             }
             if let docInvites = try? await rooms.docInvites() {
-                let listedDocs = Set(groups.flatMap { $0.docs + $0.docPool + $0.retiredDocs }.map(\.room))
+                let listedDocs = Set(groups.flatMap { $0.docs + $0.docPool + $0.retiredDocs }.map(\.room) + groups.compactMap(\.linksRoom))
                 for doc in docInvites where doc.inviter?.lowercased() == inviter && !listedDocs.contains(doc.room) {
                     try? await rooms.leave(doc.room)
                 }

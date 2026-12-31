@@ -84,7 +84,7 @@ let package = Package(
         .testTarget(name: "TotalitySocialTests", dependencies: ["TotalitySocial"]),
         .testTarget(name: "TotalityWeatherTests", dependencies: ["TotalityWeather"]),
         .testTarget(name: "TotalityClockTests", dependencies: ["TotalityClock"]),
-        .testTarget(name: "TotalityGroupsTests", dependencies: ["TotalityGroups"]),
+        .testTarget(name: "TotalityGroupsTests", dependencies: ["TotalityGroups", "TotalityReader"]),
         .testTarget(name: "TotalityContactsTests", dependencies: ["TotalityContacts"]),
         .testTarget(name: "TotalityHikingTests", dependencies: ["TotalityHiking"]),
         .testTarget(name: "TotalityHealthTests", dependencies: ["TotalityHealth"]),

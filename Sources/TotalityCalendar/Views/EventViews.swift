@@ -276,7 +276,7 @@ struct EventDetailView: View {
                     connectionNotice = "This chat isn’t available."
                 }
             } label: {
-                SettingsRow("From Messages · \(source.title)", systemImage: "bubble.left", hasChevron: true)
+                LinkTileRow("From Messages · \(source.title)", systemImage: "bubble.left", tint: Theme.current.pine)
             }
             .buttonStyle(.plain)
         }
@@ -287,7 +287,7 @@ struct EventDetailView: View {
                     else { mailLine = "Mail isn’t available right now." }
                 }
             } label: {
-                SettingsRow(ref.preview.title, detail: mailLine ?? "The mail this came from", systemImage: "envelope", hasChevron: true)
+                LinkTileRow(ref.preview.title, detail: mailLine ?? "The mail this came from", systemImage: "envelope", tint: Theme.current.blue)
             }
             .buttonStyle(.plain)
         }
@@ -444,6 +444,28 @@ struct EventDetailView: View {
     }
 }
 
+/// Something an event links to: a colored tile for its kind, its name and a chevron.
+private struct LinkTileRow: View {
+    let title: String
+    let detail: String?
+    let systemImage: String
+    let tint: ColorToken
+
+    init(_ title: String, detail: String? = nil, systemImage: String, tint: ColorToken) {
+        self.title = title
+        self.detail = detail
+        self.systemImage = systemImage
+        self.tint = tint
+    }
+
+    var body: some View {
+        HStack(spacing: Space.s3) {
+            TileIconSquare(systemImage, color: tint.color)
+            SettingsRow(title, detail: detail, hasChevron: true)
+        }
+    }
+}
+
 private struct AttachmentRow: View {
     let ref: ContentRef
     let model: CalendarModel
@@ -459,10 +481,9 @@ private struct AttachmentRow: View {
                 Button {
                     startLookup(open: true)
                 } label: {
-                    Label(current.preview.title, systemImage: current.kind == .note ? "note.text" : "doc")
-                        .foregroundStyle(theme.accent.color)
+                    LinkTileRow(current.preview.title, systemImage: current.kind == .note ? "note.text" : "doc.text", tint: theme.clay)
                 }
-                .buttonStyle(TextPress())
+                .buttonStyle(SoftPress())
             case .missing:
                 Label("\(ref.preview.title) is no longer here.", systemImage: "questionmark.folder")
                     .foregroundStyle(theme.textSecondary.color)
@@ -535,6 +556,8 @@ struct EventEditorView: View {
     @State private var countingLater = false
     @State private var choosingGoogleScope = false
     @State private var choosingScope = false
+    /// The guest the typed line added, so changing the line can take them back.
+    @State private var guestFromLine: String?
     @State private var attaching = false
     @State private var showingNotes = false
     /// The notes, with their mention links, from before a new event was moved to Google.
@@ -761,29 +784,33 @@ struct EventEditorView: View {
 
     private var rows: some View {
         GlassGroup {
-            Label {
+            // A row like the others, not a field set into the card.
+            HStack(spacing: Space.s3) {
+                Image(systemName: "mappin")
+                    .foregroundStyle(Theme.current.clay.color)
+                    .frame(width: Space.s5)
+                    .fixedIcon()
+                    .accessibilityHidden(true)
                 TextField("Place", text: $draft.location, prompt: .prompt("Place"))
-                    .raisedField()
-            } icon: {
-                Image(systemName: "mappin.and.ellipse")
+                    .textFieldStyle(.plain)
             }
             .frame(minHeight: Metric.headerButton)
             if occurrence == nil, google == nil, draft.inviteUID == nil, model.invitationMailer != nil {
                 if target == nil {
-                    row("Guests", guestLine, "person.2") { addingGuests = true }
+                    row("Guests", guestLine, "person.2", Theme.current.plum) { addingGuests = true }
                 } else if !draft.guests.isEmpty {
                     Text("Guests aren’t added to a Google event from here.")
                 }
             }
             if !isGoogle, calendarCalls != nil || draft.callRoomID != nil {
-                row("Call in this chat", draft.callRoomID == nil ? "" : callName ?? "Linked", "phone") { choosingCallChat = true }
+                row("Call in this chat", draft.callRoomID == nil ? "" : callName ?? "Linked", "phone", Theme.current.pine) { choosingCallChat = true }
                     .task(id: draft.callRoomID) {
                         callName = nil
                         if let room = draft.callRoomID { callName = await calendarCalls?.check(room).person }
                     }
             }
             if target == nil {
-                row("Alert", alertLine, "bell") { showingAlerts.toggle() }
+                row("Alert", alertLine, "bell", Theme.current.gold) { showingAlerts.toggle() }
             }
             if shows(.calendar) { valued { calendarField } }
             if shows(.repeats) { valued { repeatFields } }
@@ -836,9 +863,9 @@ struct EventEditorView: View {
         draft.alerts.isEmpty ? "None" : draft.alerts.map { AlertOffset.name($0, allDay: draft.isAllDay) }.joined(separator: ", ")
     }
 
-    private func row(_ name: String, _ value: String, _ icon: String, action: @escaping () -> Void) -> some View {
+    private func row(_ name: String, _ value: String, _ icon: String, _ tint: ColorToken, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            SettingsRow(name, value: value, systemImage: icon, hasChevron: false)
+            SettingsRow(name, value: value, systemImage: icon, iconColor: tint.color, hasChevron: false)
         }
         .buttonStyle(.plain)
     }
@@ -900,6 +927,28 @@ struct EventEditorView: View {
         draft.title = found.title
         guard !timeByHand else { return }
         draft = found.applied(to: draft, base: base, now: model.currentDate, calendar: model.display)
+        readGuest(from: found.title)
+    }
+
+    /// Who the line says it is with, when exactly one contact answers to that name. Naming a guest sends
+    /// nothing: an invitation still waits for its own tap.
+    private func readGuest(from title: String) {
+        guard occurrence == nil, google == nil, target == nil, draft.inviteUID == nil, model.invitationMailer != nil else { return }
+        let name = EventLine.companion(in: title)
+        let match = name.flatMap { name in
+            let people = model.guestSuggestions(name).filter { EventLine.answers($0, to: name) }
+            return people.count == 1 ? people[0] : nil
+        }
+        let address = match?.emails.first.flatMap { EventGuest.isAddress($0) ? $0 : nil }
+        guard address != guestFromLine else { return }
+        // Only the guest the line itself added is taken back; one picked by hand stays.
+        if let before = guestFromLine { draft.guests.removeAll { $0.address == before } }
+        guestFromLine = nil
+        if let match, let address, !draft.guests.contains(where: { $0.address == address }),
+           draft.guests.count < EventGuest.maxPerEvent {
+            draft.guests.append(EventGuest(address: address, name: match.shownName))
+            guestFromLine = address
+        }
     }
 
     private func keep() {

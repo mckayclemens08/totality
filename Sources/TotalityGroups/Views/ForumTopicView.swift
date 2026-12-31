@@ -71,7 +71,8 @@ struct ForumTopicView: View {
     }
 
     private func header(_ topic: Forum.Item, replies: Int) -> some View {
-        ModuleHeader(topic.title ?? "", backTitle: "Back", onBack: { dismiss() }) {
+        ModuleHeader(topic.title ?? "", subtitle: replies == 1 ? "1 reply" : "\(replies) replies",
+                     backTitle: "Back", onBack: { dismiss() }) {
             HeaderMenu("More for this topic", systemImage: "ellipsis") {
                 Button("Quote in chat", systemImage: "quote.opening") { quote = topic }.disabled(channels.isEmpty)
                 Button("Copy link", systemImage: "link") { copy(topic) }

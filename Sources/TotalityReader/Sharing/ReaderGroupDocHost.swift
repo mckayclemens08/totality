@@ -115,6 +115,58 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
         return try SharedDocPost.chunked(gone, first: SharedDocPost(kind: .blocks, docID: docID), rest: .blocks) ?? []
     }
 
+    /// The block that holds a doc's file: the named one in a folder's doc, else the first that is a file.
+    private static func fileBlock(_ file: UUID?, _ state: SharedDocState) -> SharedBlock? {
+        if let file { return state.blocks[file].flatMap { $0.deleted ? nil : $0 } }
+        return state.visibleBlocks.first { GroupDocAttachmentCrypto.parseBlock($0.text) != nil }
+    }
+
+    public func currentFile(_ file: UUID?, room: String, replay: GroupDocReplay) -> (place: UUID, attachment: GroupDocAttachment)? {
+        guard !replay.isVoided else { return nil }
+        let state = SharedDocState.build(room: room, history: replay.sanitizedHistory)
+        guard state.isComplete, let block = Self.fileBlock(file, state),
+              let attachment = GroupDocAttachmentCrypto.parseBlock(block.text) else { return nil }
+        return (block.id, attachment)
+    }
+
+    /// One post that changes one file's contents, so it's either the old file or the new one wherever this stops.
+    /// Its place, folder, caption and name stay, and so do the comments, which name its place.
+    public func payloads(replacing file: UUID, with new: GroupDocAttachment, room: String, replay: GroupDocReplay) throws -> [String] {
+        let state = SharedDocState.build(room: room, history: replay.sanitizedHistory)
+        guard let docID = state.docID ?? replay.docID, state.isComplete, !state.isClosed,
+              let block = Self.fileBlock(file, state), let old = GroupDocAttachmentCrypto.parseBlock(block.text)
+        else { throw SharedRoomError.notAllowed }
+        let changed = SharedBlock(
+            id: block.id, order: block.order, text: try GroupDocAttachmentCrypto.blockText(for: new.replacing(old)), rev: block.rev + 1
+        )
+        guard let posts = try SharedDocPost.chunked([changed], first: SharedDocPost(kind: .blocks, docID: docID), rest: .blocks),
+              posts.count == 1 else { throw SharedRoomError.failed("This file couldn’t be updated.") }
+        return posts
+    }
+
+    /// Every file that has been at this place, oldest first, from the room's own word on who sent each and when.
+    public func versions(of file: UUID, room: String, replay: GroupDocReplay) -> [GroupFileVersion] {
+        Self.history(of: file, room: room, replay: replay)
+    }
+
+    static func history(of file: UUID?, room: String, replay: GroupDocReplay) -> [GroupFileVersion] {
+        guard !replay.isVoided else { return [] }
+        guard let file = file ?? fileBlock(nil, SharedDocState.build(room: room, history: replay.sanitizedHistory))?.id else { return [] }
+        var versions: [GroupFileVersion] = [], rev = 0
+        for event in replay.sanitizedHistory.events {
+            guard case .post(let event, let sender, let date, let body) = event, let post = SharedDocPost.decode(body) else { continue }
+            for block in post.blocks ?? [] where block.id == file && !block.deleted && block.rev >= rev {
+                guard let attachment = GroupDocAttachmentCrypto.parseBlock(block.text) else { continue }
+                rev = block.rev
+                // A copy for someone who joined later repeats the file, and a new name isn't a new file.
+                if versions.last?.attachment.keyData != attachment.keyData {
+                    versions.append(GroupFileVersion(attachment: attachment, author: sender, date: date, id: event))
+                }
+            }
+        }
+        return versions
+    }
+
     /// Whether the doc was made as a synced-block source: its owner's opening post starts with the marker.
     /// An editor adding a marker later can't turn an ordinary doc into one.
     static func isSource(_ replay: GroupDocReplay) -> Bool {
@@ -188,9 +240,13 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
             }
             body = loaded.body
         }
+        return try initialPayloads(title: effectiveTitle, text: body)
+    }
+
+    public func initialPayloads(title: String, text: String) throws -> (docID: UUID, payloads: [String]) {
         let docID = UUID()
-        let cleanTitle = String(effectiveTitle.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SharedDocPost.titleLimit))
-        let splitBlocks = DocBlocks.split(body).enumerated().map { index, blockText in
+        let cleanTitle = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SharedDocPost.titleLimit))
+        let splitBlocks = DocBlocks.split(text).enumerated().map { index, blockText in
             SharedBlock(order: Double(index + 1), text: blockText)
         }
         let first = SharedDocPost(kind: .doc, docID: docID, title: cleanTitle, titleRev: 1)
@@ -338,8 +394,10 @@ private struct ReaderGroupDocView: View {
     let articles: ReaderModel?
     let accessLevel: Int
     let replay: GroupDocReplay
+    @State private var fileVersions: [GroupFileVersion]?
     let postMutation: GroupDocEventPoster
     let postComment: GroupDocCommentPoster
+    @Environment(\.freshDocLevel) private var freshLevel
 
     private static let savePause = Duration.milliseconds(900)
 
@@ -499,12 +557,36 @@ private struct ReaderGroupDocView: View {
         guard let articles, !isCopying else { return }
         isCopying = true
         defer { isCopying = false }
+        if let refusal = await publishRefusal(50) {
+            errorMessage = refusal
+            return
+        }
         guard let body = await publicBody() else {
             errorMessage = "The doc is still saving. Try again in a moment."
             return
         }
         errorMessage = nil
         article = DocArticle(title: postedTitle, body: body, group: await articles.articleGroupOfDoc?(room))
+    }
+
+    /// This doc's web page, where the server can make one.
+    private var webPage: PublishPageSheet<SharedBlockText>? {
+        guard let publishing, let docID = docState.docID else { return nil }
+        return PublishPageSheet(
+            docID: docID, title: Publishing.cleanTitle(postedTitle), groupName: Publishing.cleanGroup(publishing.groupName(room)),
+            canPublish: canPublish, service: publishing.service,
+            warning: "Anyone with the link can read the published page, which shows your username. Public content is not encrypted. Synced blocks go public with their text as it is now. Attachments and comments stay private.",
+            refusal: { await publishRefusal(75) },
+            preview: { SharedBlockText(text: $0) }
+        ) { await publicBody() }
+    }
+
+    /// Whether this person still has `level` in the doc, read from the room now. No answer is never a yes.
+    private func mayStill(_ level: Int) async -> Bool { await RightsCheck.ask(freshLevel, atLeast: level) == .yes }
+
+    /// Why nothing may go public right now, or nil when it may.
+    private func publishRefusal(_ level: Int) async -> String? {
+        await RightsCheck.ask(freshLevel, atLeast: level).refusal
     }
 
     /// The doc as it goes public: saved text in order, synced blocks as their current text, no attachments.
@@ -733,15 +815,10 @@ private struct ReaderGroupDocView: View {
         }
         .task(id: editor.syncedRooms) { await refreshEditorBlocks(editor.syncedRooms) }
         .sheet(isPresented: $showingPublish) {
-            if let publishing, let docID = docState.docID {
-                PublishPageSheet(
-                    docID: docID, title: Publishing.cleanTitle(postedTitle), groupName: Publishing.cleanGroup(publishing.groupName(room)),
-                    canPublish: canPublish, service: publishing.service
-                ) { await publicBody() }
-            }
+            if let page = webPage { page }
         }
         .sheet(item: $article) { article in
-            if let articles { DocArticleView(article: article, model: articles) }
+            if let articles { DocArticleView(article: article, model: articles, webPage: webPage) }
         }
         .task {
             await openEditorIfNeeded()
@@ -937,7 +1014,8 @@ private struct ReaderGroupDocView: View {
     }
 
     private func commentsSection(titled: Bool) -> some View {
-        GroupDocCommentsSection(comments: comments, canComment: canComment, isBusy: isPostingComment, titled: titled) { value in
+        let versions = fileVersions ?? ReaderGroupDocHost.history(of: fileID, room: room, replay: replay)
+        return GroupDocCommentsSection(comments: comments, canComment: canComment, isBusy: isPostingComment, titled: titled) { value in
             guard canComment, !isPostingComment else { return false }
             isPostingComment = true
             defer { isPostingComment = false }
@@ -946,6 +1024,7 @@ private struct ReaderGroupDocView: View {
                 return true
             } catch { return false }
         }
+        .environment(\.docFileVersions, versions)
     }
 
     private func openEditorIfNeeded() async {
@@ -971,6 +1050,7 @@ private struct ReaderGroupDocView: View {
     private func take(_ replay: GroupDocReplay) async {
         guard !accessLost else { return }
         comments = Self.comments(replay, fileID: fileID)
+        fileVersions = ReaderGroupDocHost.history(of: fileID, room: room, replay: replay)
         isVoided = replay.isVoided
         let built = Self.read(replay, room: room, fileID: fileID)
         guard built != docState else { return }

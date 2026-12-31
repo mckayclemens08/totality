@@ -6,10 +6,13 @@ import TotalityCore
 public struct DatabaseRulesRecord: Codable, Equatable, Sendable, MergedRecord {
     public var rules: [String: DBAutomation]
     public var removed: [String: Date]
+    /// Each database's personal views, by its ID. Nil in a record from before they moved here.
+    public var personal: [String: DatabasePersonal]?
 
-    public init(rules: [String: DBAutomation] = [:], removed: [String: Date] = [:]) {
+    public init(rules: [String: DBAutomation] = [:], removed: [String: Date] = [:], personal: [String: DatabasePersonal]? = nil) {
         self.rules = rules
         self.removed = removed
+        self.personal = personal
     }
 
     public static func merged(_ one: DatabaseRulesRecord, _ other: DatabaseRulesRecord) -> DatabaseRulesRecord {
@@ -21,7 +24,8 @@ public struct DatabaseRulesRecord: Codable, Equatable, Sendable, MergedRecord {
             if let existing = rules[id], (existing.updatedAt ?? .distantPast) > stamp { continue }
             rules[id] = rule
         }
-        return DatabaseRulesRecord(rules: rules, removed: removed)
+        let personal = (one.personal ?? [:]).merging(other.personal ?? [:], uniquingKeysWith: DatabasePersonal.merged)
+        return DatabaseRulesRecord(rules: rules, removed: removed, personal: personal.isEmpty ? nil : personal)
     }
 }
 
@@ -50,6 +54,15 @@ public actor DatabaseRulesBook: SyncArea {
         let merged = existing.map { DatabaseRulesRecord.merged($0, value) } ?? value
         if merged != existing { try record.write(merged) }
         return merged
+    }
+
+    /// Read without waiting, so a database opens on its last view at once. Writes replace the file whole.
+    public nonisolated func peek(_ docID: UUID) -> DatabasePersonal? {
+        (try? record.load())?.personal?[docID.uuidString]
+    }
+
+    public func keep(_ docID: UUID, _ personal: DatabasePersonal) throws {
+        try save(DatabaseRulesRecord(personal: [docID.uuidString: personal]))
     }
 
     public nonisolated var kinds: Set<ContentKind> { [.dbRules] }

@@ -27,17 +27,16 @@ struct DocShareSheet: View {
                         LabeledContent("Who can open it", value: Self.whoCanOpen(published: published))
                             .padding(.vertical, Space.s3)
                     }
-                    if onPerson != nil || onChat != nil || onGroup != nil {
+                    if let onPerson {
+                        HeaderPill("Add people", systemImage: "plus", expands: true, action: onPerson)
+                    }
+                    if onChat != nil || onGroup != nil {
                         GlassGroup {
                             VStack(spacing: 0) {
-                                if let onPerson { row("Share with a person", "person.badge.plus", onPerson) }
-                                if let onChat {
-                                    if onPerson != nil { RowLine() }
-                                    row(ShareWords.chat, "bubble.left", onChat)
-                                }
+                                if let onChat { row(ShareWords.chat, "bubble.left", onChat) }
                                 if let onGroup {
-                                    if onPerson != nil || onChat != nil { RowLine() }
-                                    row("Add to a group", "person.3", onGroup)
+                                    if onChat != nil { RowLine() }
+                                    row("Put it in a group", "chevron.right", onGroup)
                                 }
                             }
                         }

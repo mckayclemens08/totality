@@ -52,6 +52,8 @@ public enum KeyPurpose: String, Sendable, Hashable {
     case readerPlaces = "reader-places"
     /// One Reader file's marks and its PDF password. Its own purpose, so it can't pass for a place record.
     case readerMarks = "reader-marks"
+    /// Where the files a person put in a group came from.
+    case groupOrigins = "group-origins"
     /// A Reader file sealed in pieces with `ChunkedCipher` (issue 124), so it opens a piece at a time. Its
     /// own purpose, so a piece file can't pass for a single-piece body, or for a photo's video.
     case readerPieces = "reader-pieces"

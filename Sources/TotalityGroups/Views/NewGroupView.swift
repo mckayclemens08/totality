@@ -165,6 +165,7 @@ struct GroupSettingsView: View {
     @State private var name: String
     @State private var summary: String
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var adminTags: Bool
     @State private var docDefault: GroupDocAccess
     @State private var confirmingDefault = false
@@ -319,12 +320,17 @@ struct GroupSettingsView: View {
 
     private func row(_ title: String, _ value: String? = nil) -> some View {
         let theme = Theme.current
-        return HStack(spacing: Space.s2) {
+        // At large text the value goes under the title, so neither is broken or cut off.
+        let line = typeSize.isAccessibilitySize && value != nil
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s1)) : AnyLayout(HStackLayout(spacing: Space.s2))
+        return line {
             Text(title).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                 .multilineTextAlignment(.leading)
-            Spacer(minLength: Space.s2)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if let value {
-                Text(value).font(Typeface.callout).foregroundStyle(theme.textSecondary.color).lineLimit(1)
+                Text(value).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
             } else {
                 Chevron()
             }

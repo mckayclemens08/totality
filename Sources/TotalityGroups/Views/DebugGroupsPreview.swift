@@ -88,7 +88,7 @@ public enum DebugGroupsPreview {
 
     /// The pages over Trail Crew, for `-show groups -at <page>`. Nil for any other name.
     public static let samplePages: Set<String> = ["members", "invite", "newlink", "roles", "creating", "joining", "role", "role-pick", "viewas", "m-roles",
-                                                   "group", "m-group", "m-channel", "gmute", "gsearch", "removed",
+                                                   "group", "m-group", "m-channel", "gmute", "gsearch", "removed", "gpublic",
                                                    "gsettings", "gleave", "gdelete", "gexport", "garticles", "gforum", "topic", "m-topic",
                                                    "gcal", "gevent", "gask", "gfind", "gavail"]
 
@@ -105,6 +105,7 @@ public enum DebugGroupsPreview {
         switch page {
         // A held menu can't be opened by a launch option, so the menu routes show the page it's on.
         case "group", "m-group", "m-channel", "gforum": groupPage(forum: page == "gforum")
+        case "gpublic": PublicGroupPage(directory: SampleDirectory(), card: publicCard, join: { _ in }, onClose: onDone)
         case "gmute": GroupNotificationsSheet(model: talking(), group: talkingGroup, onClose: onDone)
         case "gsearch": GroupSearchView(model: talking(), group: talkingGroup, openWiki: { _ in }, openDocument: { _ in })
         case "gsettings": NavigationStack { GroupSettingsView(model: talking(), group: talkingGroup) { _ in } }
@@ -175,12 +176,31 @@ public enum DebugGroupsPreview {
 
     private static func groupPage(forum: Bool) -> some View {
         let model = talking()
-        if forum { model.showingForum = talkingGroup.room }
+        var group = talkingGroup
+        if pageState == "empty", !forum {
+            group.members = group.members.filter { $0.username == "mckay" }
+            model.groups = [group]
+        }
+        if forum { model.showingForum = group.room }
+        // Scrolls as Home does, so large text is never squeezed.
         return NavigationStack {
-            GroupView(model: model, group: talkingGroup).padding(Space.s4)
-                .frame(maxHeight: .infinity, alignment: .top).background(Backdrop().ignoresSafeArea())
+            ScrollView { GroupView(model: model, group: group).padding(Space.s4) }
+                .background(Backdrop().ignoresSafeArea())
         }
     }
+
+    /// Two made-up listings, and nothing that reaches the server.
+    private struct SampleDirectory: PublicGroupDirectory {
+        func searchPublicGroups(_ query: String) async throws -> [PublicGroupCard] { [] }
+        func blockPublicGroup(_ id: UUID) async throws {}
+        func blockedPublicGroups() async throws -> [BlockedPublicGroup] { [] }
+        func unblockPublicGroup(_ id: UUID) async throws {}
+        func reportPublicGroup(_ id: UUID, reason: String) async throws {}
+    }
+
+    private static let publicCard = PublicGroupCard(
+        id: sampleJob, name: "Wasatch Hikers", description: "Weekend hikes along the Wasatch front.", picture: nil,
+        memberCount: 128, inviteLink: URL(string: InviteLink.generate().urlString))
 
     static let sampleJob = UUID(uuidString: "00000000-0000-0000-0000-000000000003")!
 

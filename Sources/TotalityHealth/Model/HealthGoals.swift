@@ -88,7 +88,7 @@ public struct BodyDetails: Codable, Equatable, Sendable {
         public var name: String {
             switch self {
             case .lose: "Lose"
-            case .keep: "Keep"
+            case .keep: "Stay the same"
             case .gain: "Gain"
             }
         }
@@ -137,13 +137,36 @@ public enum GoalCalculator {
     /// The safe floor: the calculator never suggests eating less than this, whatever the aim.
     public static func floor(_ body: BodyDetails) -> Double { body.formula == .male ? 1500 : 1200 }
 
-    public static func goals(for body: BodyDetails, steps: Int = HealthGoals.starting.steps) -> HealthGoals {
-        let change: Double = switch body.aim {
+    /// The sum behind a calculated energy goal, in kcal: `resting + moving + change` is the goal, unless the
+    /// safe floor raised it.
+    public struct Working: Equatable, Sendable {
+        public let resting: Double
+        public let moving: Double
+        public let change: Double
+        public let total: Double
+        public let raised: Bool
+    }
+
+    public static func working(for body: BodyDetails) -> Working {
+        func tens(_ value: Double) -> Double { (value / 10).rounded() * 10 }
+        let rest = tens(resting(body))
+        let change = change(body.aim)
+        return Working(
+            resting: rest, moving: tens(maintenance(body)) - rest, change: change,
+            total: goals(for: body).kilocalories, raised: maintenance(body) + change < floor(body)
+        )
+    }
+
+    static func change(_ aim: BodyDetails.Aim) -> Double {
+        switch aim {
         case .lose: -500
         case .keep: 0
         case .gain: 300
         }
-        let energy = max(maintenance(body) + change, floor(body))
+    }
+
+    public static func goals(for body: BodyDetails, steps: Int = HealthGoals.starting.steps) -> HealthGoals {
+        let energy = max(maintenance(body) + change(body.aim), floor(body))
         let kilocalories = (energy / 10).rounded() * 10
         // More protein while losing keeps muscle; the range's low end is enough to keep weight.
         let perKilogram: Double = switch body.aim {

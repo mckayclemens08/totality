@@ -14,6 +14,7 @@ struct GroupMembersView: View {
     @State private var inviting = false
     @Environment(\.peopleFaces) private var faces
     @Environment(\.personCard) private var card
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var viewing: GroupMember?
     @State private var picking: GroupMember?
     @State private var giving: Giving?
@@ -100,7 +101,8 @@ struct GroupMembersView: View {
                 }
             }
         } message: {
-            Text("They leave every channel. What they wrote stays. They can’t read anything sent after.")
+            Text("They leave every channel. What they wrote stays. They can’t read anything sent after."
+                 + (removing.map { model.endsLinks(losing: $0, in: current) } == true ? Self.linksEnd : ""))
         }
         .confirmationDialog(
             giving.map { "Give \(shown($0.member.username)) the \($0.name) role?" } ?? "",
@@ -108,11 +110,13 @@ struct GroupMembersView: View {
             titleVisibility: .visible
         ) {
             if let giving {
-                Button("Give role") { change(giving.member) { await model.give(giving.choice, to: giving.member, in: current) } }
+                Button(giving.consequence == Self.linksEnd ? "Change role" : "Give role") {
+                    change(giving.member) { await model.give(giving.choice, to: giving.member, in: current) }
+                }
                 Button("Cancel", role: .cancel) {}
             }
         } message: {
-            Text(giving?.consequence ?? "")
+            Text(giving?.consequence.trimmingCharacters(in: .whitespaces) ?? "")
         }
         .navigationDestination(isPresented: $showingRoles) { GroupRolesView(model: model, group: current) }
         .sheet(item: $guest) { member in
@@ -217,15 +221,23 @@ struct GroupMembersView: View {
         let now = GroupsModel.choice(of: member)
         guard choice != now else { return }
         let difference = model.difference(from: now, to: choice, in: current)
+        let links = choice != .base(.admin) && model.endsLinks(losing: member, in: current) ? Self.linksEnd : ""
         guard case .base = now, case .base = choice else {
             if !difference.isEmpty {
-                giving = Giving(member: member, choice: choice, name: name, consequence: difference.sentence(for: shown(member.username)))
+                giving = Giving(member: member, choice: choice, name: name,
+                                consequence: difference.sentence(for: shown(member.username)) + links)
                 return
             }
             return change(member) { await model.give(choice, to: member, in: current) }
         }
+        guard links.isEmpty else {
+            giving = Giving(member: member, choice: choice, name: name, consequence: links)
+            return
+        }
         change(member) { await model.give(choice, to: member, in: current) }
     }
+
+    private static let linksEnd = " Invite links they could copy stop working."
 
     /// One person: their face, name and role. A tap offers what can be done with them.
     private func row(_ member: GroupMember) -> some View {
@@ -254,13 +266,20 @@ struct GroupMembersView: View {
                     if let note {
                         Text(note).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     }
+                    // Large text leaves no room beside the name, so the role goes under it.
+                    if typeSize.isAccessibilitySize {
+                        Text(model.isComingByLink(member, in: current) ? GroupRole.member.name : member.roleName)
+                            .font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                    }
                 }
                 Spacer(minLength: Space.s2)
                 if changing == member.id {
                     ProgressView()
                 } else {
-                    Text(model.isComingByLink(member, in: current) ? GroupRole.member.name : member.roleName)
-                        .font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                    if !typeSize.isAccessibilitySize {
+                        Text(model.isComingByLink(member, in: current) ? GroupRole.member.name : member.roleName)
+                            .font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                    }
                 }
             }
             .multilineTextAlignment(.leading)

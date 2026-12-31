@@ -8,12 +8,14 @@ struct ModuleSharingEnvironment: ViewModifier {
     let chatPresenter: ChatSharePresenter?
     let photoSaver: (any PhotoCopySaver)?
     let groupPresenter: GroupFilePresenter?
+    var groupDocs: GroupDocPresenter? = nil
 
     func body(content: Content) -> some View {
         content
             .environment(\.chatSharePresenter, chatPresenter)
             .environment(\.photoCopySaver, photoSaver)
             .environment(\.groupFilePresenter, groupPresenter)
+            .environment(\.groupDocPresenter, groupDocs)
     }
 }
 

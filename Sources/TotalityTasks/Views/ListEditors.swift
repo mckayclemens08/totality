@@ -124,7 +124,7 @@ struct SmartListEditor: View {
     @State private var typingTagFor: UUID?
     @State private var typedTag = ""
 
-    private static let dayChoices: [Int?] = [0, 1, 3, 7, 14, 30, nil]
+    private static let dayChoices: [Int?] = [-1, 0, 1, 3, 7, 14, 30, nil]
 
     var body: some View {
         let theme = Theme.current
@@ -141,7 +141,7 @@ struct SmartListEditor: View {
             HStack(spacing: Space.s2) {
                 Text("Match")
                 ForEach(SmartRules.Match.allCases, id: \.self) { match in
-                    FilterPill(match.rawValue, isSelected: rules.match == match) {
+                    FilterPill(match == .all ? "All of these" : "Any of these", isSelected: rules.match == match) {
                         withMotion(Motion.snappy) { rules.match = match }
                     }
                     .accessibilityLabel("Match \(match.rawValue) rules")
@@ -305,6 +305,7 @@ struct SmartListEditor: View {
 
     private func daysName(_ days: Int?) -> String {
         switch days {
+        case -1: "before today"
         case nil: "is set"
         case 0: "is today or earlier"
         case 1: "is within 1 day"
@@ -377,43 +378,65 @@ struct DestinationChoice: Identifiable, Hashable {
     }
 }
 
-/// Moves the picked tasks to a list.
+/// "Move to": tap a list and the tasks go there.
 struct MoveSheet: View {
     let model: TasksModel
     let ids: Set<UUID>
+    var title = "Move to"
+    /// Set by quick add, which only wants to know which list: nothing is moved.
+    var onPick: ((TaskDestination) -> Void)?
     let onDone: () -> Void
+    @State private var asking: String?
 
     var body: some View {
-        let theme = Theme.current
         NavigationStack {
             ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(DestinationChoice.all(in: model)) { choice in
+                GlassGroup {
+                    ForEach(DestinationChoice.all(in: model).filter { onPick == nil || $0.destination == .bucket(.inbox) || $0.isList }) { choice in
                         Button {
+                            if let onPick {
+                                onPick(choice.destination)
+                                onDone()
+                                return
+                            }
                             Task {
                                 await model.move(ids, to: choice.destination)
                                 onDone()
                             }
                         } label: {
-                            Label(choice.name, systemImage: choice.systemImage)
-                                .labelStyle(RowLabel())
-                                .font(Typeface.body)
-                                .foregroundStyle(theme.textPrimary.color)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(Space.s3)
-                                .contentShape(Rectangle())
+                            SettingsRow(choice.name, systemImage: choice.isList ? "list.bullet" : choice.systemImage, hasChevron: false)
                         }
                         .buttonStyle(SoftPress())
                     }
+                    // Quick add only picks among your own lists.
+                    if onPick == nil {
+                        ForEach(model.shareTargets) { state in
+                            Button { asking = state.room } label: {
+                                SettingsRow(state.displayName, systemImage: "person.2", hasChevron: false)
+                            }
+                            .buttonStyle(SoftPress())
+                        }
+                    }
                 }
-                .padding(Space.s2)
-                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .sheetHeader(ids.count == 1 ? "Move 1 task" : "Move \(ids.count) tasks", close: "Cancel", onClose: onDone)
+            .sheetHeader(title, close: "Cancel", onClose: onDone)
+            .confirmationDialog(
+                "Move to a shared list?", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
+                titleVisibility: .visible, presenting: asking
+            ) { room in
+                Button("Move") {
+                    Task {
+                        if await model.moveToShared(ids, room: room) { onDone() }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { room in
+                Text(model.sharedMoveQuestion(ids, to: room))
+            }
         }
-        .tint(theme.accent.color)
+        .tint(Theme.current.accent.color)
     }
 }
 

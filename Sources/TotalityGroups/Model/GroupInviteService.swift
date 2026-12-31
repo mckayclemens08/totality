@@ -659,6 +659,8 @@ public struct StoredCreatedInviteLink: Codable, Sendable, Equatable, Identifiabl
     public let createdAt: Date
     public var revokedAt: Date?
     public var originalURL: String?
+    /// Made by a version that sends it to the other admins. Older links stay where they were made.
+    public var shared: Bool?
 
     public init(
         id: String,

@@ -1,26 +1,33 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
-/// Health's settings (mockup screen 7's Health section, kept in Health until Account can host it): goals set
-/// by hand or worked out, units, and Apple Health access.
-struct HealthSettingsSheet: View {
+/// Goals (mockup "goals"): set by hand, or worked out with the sum shown.
+struct HealthGoalsSheet: View {
+    enum Mode: String, CaseIterable, Identifiable {
+        case hand, work
+        var id: String { rawValue }
+        var name: String { self == .hand ? "By hand" : "Work it out" }
+    }
+
     @Bindable var model: HealthModel
     let onDone: () -> Void
+    @State private var chosenMode: Mode?
     @State private var energy = ""
     @State private var protein = ""
     @State private var carbs = ""
     @State private var fat = ""
     @State private var steps = ""
-    @State private var showsCalculator = false
-    @State private var exportFiles: HealthExportFiles?
 
     var body: some View {
-        let theme = Theme.current
+        let mode = chosenMode ?? (model.settings.goalsSet ? .hand : .work)
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.s5) {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        SectionLabel("Daily goals")
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    FilterPills(Mode.allCases, selection: Binding(get: { mode }, set: { chosenMode = $0 })) { $0.name }
+                    if mode == .work {
+                        GoalCalculatorView(model: model, onDone: onDone)
+                    } else {
                         GlassGroup {
                             field("Energy", unit: model.units.energy.symbol, text: $energy)
                             divider
@@ -32,80 +39,17 @@ struct HealthSettingsSheet: View {
                             divider
                             field("Steps", unit: "", text: $steps)
                         }
-                        HStack(spacing: Space.s2) {
-                            HeaderPill("Work them out", systemImage: "function", expands: true) { showsCalculator = true }
-                            HeaderPill("Save goals", isProminent: true, expands: true) { Task { await save() } }
-                                .disabled(typed == nil || typed == model.goals)
-                        }
-                        Text(model.keepsItems ? "Encrypted on this iPhone before it syncs." : "Kept encrypted on this iPhone.")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        SectionLabel("Units")
-                        GlassGroup {
-                            VStack(spacing: Space.s2) {
-                                ChoiceRow("Weight", HealthUnits.Mass.allCases, selection: $model.units.mass) { $0.symbol }
-                                ChoiceRow("Height", HealthUnits.Length.allCases, selection: $model.units.length) { $0.symbol }
-                                ChoiceRow("Energy", HealthUnits.Energy.allCases, selection: $model.units.energy) { $0.symbol }
-                            }
-                        }
-                    }
-                    if model.isAvailable {
-                        VStack(alignment: .leading, spacing: Space.s2) {
-                            SectionLabel("Apple Health")
-                            Text(model.connected
-                                 ? "Reading \(model.chosen.count) of \(HealthReadKind.allCases.count) types. To turn one off, open Settings › Health › Data Access & Devices › Totality."
-                                 : "Not connected")
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if model.connected {
-                                Toggle("Save workouts and food to Apple Health", isOn: Binding(
-                                    get: { model.savesToHealth },
-                                    set: { on in Task { await model.setSavesToHealth(on) } }
-                                ))
-                                .font(Typeface.callout)
-                                .tint(theme.accent.color)
-                                .padding(.vertical, Space.s2)
-                            }
-                        }
-                    }
-                    if model.keepsItems {
-                        VStack(alignment: .leading, spacing: Space.s2) {
-                            SectionLabel("Your data")
-                            HeaderPill("Export food diary and workouts", systemImage: "square.and.arrow.up") { exportFiles = model.exportFiles() }
-                            ExportWarning("copy", extra: "It’s two CSV files, in your units.")
-                            Text("Your goals, diary, workouts, routines and own foods sync to your other devices, encrypted on this iPhone first. Apple Health's numbers never leave it.")
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        SectionLabel("Data sources")
-                        Text("Foods: USDA FoodData Central (public domain) and Open Food Facts (Open Database License, openfoodfacts.org). Exercises: free-exercise-db by yuhonas (public domain).")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .fixedSize(horizontal: false, vertical: true)
+                        HeaderPill("Save goals", isProminent: true, expands: true) { Task { await save() } }
+                            .disabled(typed == nil || (model.settings.goalsSet && typed == model.goals))
                     }
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .sheetHeader("Health settings", onClose: onDone)
-            #if os(iOS)
-            .sheet(item: $exportFiles, onDismiss: { HealthExportFiles.clearAll() }) { files in
-                SystemShareSheet(items: files.urls)
-            }
-            #endif
-            .navigationDestination(isPresented: $showsCalculator) {
-                GoalCalculatorView(model: model) { showsCalculator = false }
-            }
+            .sheetHeader("Goals", onClose: onDone)
         }
         .onAppear(perform: fill)
         .onChange(of: model.goals) { fill() }
-        .onChange(of: model.units.energy) { fill() }
     }
 
     private var divider: some View { Divider().overlay(Theme.current.highlight.color) }
@@ -170,6 +114,7 @@ struct HealthSettingsSheet: View {
 struct GoalCalculatorView: View {
     let model: HealthModel
     let onDone: () -> Void
+    @State private var editsBody = false
     @State private var weight = ""
     @State private var height = ""
     @State private var feet = ""
@@ -181,99 +126,96 @@ struct GoalCalculatorView: View {
 
     var body: some View {
         let theme = Theme.current
-        ScrollView {
+        VStack(alignment: .leading, spacing: Space.s4) {
             VStack(alignment: .leading, spacing: Space.s4) {
                 GlassGroup {
-                    row("Weight", unit: model.units.mass.symbol, text: $weight)
-                    Divider().overlay(theme.highlight.color)
-                    if model.units.length == .inch {
-                        HStack(spacing: Space.s2) {
-                            Text("Height").font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
-                            Spacer(minLength: Space.s2)
-                            number(text: $feet, width: Space.s6)
-                            Text("ft").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                            number(text: $inches, width: Space.s6)
-                            Text("in").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    Button { editsBody.toggle() } label: {
+                        SideBySide(alignment: .center) {
+                            Text("Weight, height, age").font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text(bodySummary).font(Typeface.caption).monospacedDigit().foregroundStyle(theme.textSecondary.color)
                         }
                         .padding(.vertical, Space.s3)
-                    } else {
-                        row("Height", unit: "cm", text: $height)
+                        .contentShape(Rectangle())
                     }
-                    Divider().overlay(theme.highlight.color)
-                    row("Age", unit: "years", text: $age)
-                }
-                label("Formula")
-                FilterPills(BodyDetails.Formula.allCases, selection: $formula) { $0.name }
-                Text("The formula has a version for female and male bodies. It's only used for this arithmetic.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                label("Activity")
-                GlassGroup {
-                    ForEach(Array(BodyDetails.Activity.allCases.enumerated()), id: \.element) { index, level in
-                        Button { activity = level } label: {
-                            HStack(spacing: Space.s3) {
-                                VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                                    Text(level.name).font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
-                                    Text(level.detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                                }
+                    .buttonStyle(SoftPress())
+                    if editsBody || details == nil {
+                        Divider().overlay(theme.highlight.color)
+                        row("Weight", unit: model.units.mass.symbol, text: $weight)
+                        if let kilograms = model.appleHealthWeight {
+                            HeaderPill("Use \(model.units.weight(kilograms)) from Apple Health", expands: true) {
+                                weight = model.units.massValue(kilograms).formatted(.number.precision(.fractionLength(0...1)).grouping(.never))
+                            }
+                            .padding(.bottom, Space.s2)
+                        }
+                        if model.units.length == .inch {
+                            HStack(spacing: Space.s2) {
+                                Text("Height").font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
                                 Spacer(minLength: Space.s2)
-                                if activity == level {
-                                    Image(systemName: "checkmark")
-                                        .font(Typeface.callout)
-                                        .foregroundStyle(theme.accent.color)
-                                }
+                                number(text: $feet, width: Space.s6)
+                                Text("ft").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                                number(text: $inches, width: Space.s6)
+                                Text("in").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                             }
                             .padding(.vertical, Space.s3)
-                            .contentShape(Rectangle())
+                        } else {
+                            row("Height", unit: "cm", text: $height)
                         }
-                        .buttonStyle(SoftPress())
-                        .accessibilityAddTraits(activity == level ? .isSelected : [])
-                        if index < BodyDetails.Activity.allCases.count - 1 {
-                            Divider().overlay(theme.highlight.color)
-                        }
+                        row("Age", unit: "years", text: $age)
                     }
+                    Divider().overlay(theme.highlight.color)
+                    ChoiceRow("Aim", BodyDetails.Aim.allCases, selection: $aim) { $0.name }
+                    Divider().overlay(theme.highlight.color)
+                    ChoiceRow("Activity", BodyDetails.Activity.allCases, selection: $activity) { $0.name }
+                    Divider().overlay(theme.highlight.color)
+                    // The formula has a version for female and male bodies.
+                    ChoiceRow("Formula", BodyDetails.Formula.allCases, selection: $formula) { $0.name }
                 }
-                label("Aim")
-                FilterPills(BodyDetails.Aim.allCases, selection: $aim) { $0.name }
                 if let body = details {
                     let goals = GoalCalculator.goals(for: body, steps: model.goals.steps)
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        Text(model.units.energyText(goals.kilocalories))
+                        Text(model.units.energyValue(goals.kilocalories).formatted())
                             .font(Typeface.number)
                             .monospacedDigit()
                             .foregroundStyle(theme.textPrimary.color)
-                        Text("\(Int(goals.protein)) g protein · \(Int(goals.carbs)) g carbs · \(Int(goals.fat)) g fat")
-                            .font(Typeface.callout.weight(.regular))
-                            .monospacedDigit()
-                            .foregroundStyle(theme.textPrimary.color)
-                        Text("About \(model.units.energyText(GoalCalculator.maintenance(body))) keeps your weight. You can change any number afterwards.")
+                        Text(Self.math(GoalCalculator.working(for: body), units: model.units))
                             .font(Typeface.caption)
+                            .monospacedDigit()
                             .foregroundStyle(theme.textSecondary.color)
                             .fixedSize(horizontal: false, vertical: true)
+                        Text("\(Int(goals.protein)) g protein · \(Int(goals.carbs)) g carbs · \(Int(goals.fat)) g fat")
+                            .font(Typeface.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(theme.textPrimary.color)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .itemCard()
-                    HeaderPill("Use these goals", isProminent: true, expands: true) {
+                    HeaderPill("Use this", isProminent: true, expands: true) {
                         Task {
                             await model.setGoals(goals, body: body)
                             onDone()
                         }
                     }
-                } else {
-                    Text("Fill in weight, height and age to see your goals.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
                 }
             }
-            .padding(Space.s4)
         }
-        .background(Backdrop())
-        .pushedHeader("Work out goals")
         .onAppear(perform: fill)
     }
 
-    private func label(_ text: String) -> some View {
-        SectionLabel(text)
-            .padding(.top, Space.s2)
+    /// "calories a day: 1,740 at rest and 260 for moving", with what the aim takes away or adds.
+    static func math(_ working: GoalCalculator.Working, units: HealthUnits) -> String {
+        let what = units.energy == .kJ ? "kJ" : "calories"
+        var text = "\(what) a day: \(units.energyValue(working.resting).formatted()) at rest and \(units.energyValue(working.moving).formatted()) for moving"
+        if working.change < 0 { text += ", less \(units.energyValue(-working.change).formatted()) to lose" }
+        if working.change > 0 { text += ", plus \(units.energyValue(working.change).formatted()) to gain" }
+        if working.raised { text += ", raised to \(units.energyValue(working.total).formatted()), the least we suggest" }
+        return text
+    }
+
+    private var bodySummary: String {
+        guard let body = details else { return "" }
+        let units = model.units
+        return "\(units.weight(body.kilograms)), \(units.height(body.centimetres)), \(body.age)"
     }
 
     private func row(_ name: String, unit: String, text: Binding<String>) -> some View {
@@ -328,14 +270,14 @@ struct GoalCalculatorView: View {
     /// Starts from the details used last time, else the latest weigh-in from Apple Health.
     private func fill() {
         let units = model.units
-        if let body = model.settings.body {
+        if let body = model.calculatorStart {
             formula = body.formula
             activity = body.activity
             aim = body.aim
             age = "\(body.age)"
             setHeight(body.centimetres)
         }
-        if let kilograms = model.day?.kilograms ?? model.settings.body?.kilograms {
+        if let kilograms = model.calculatorStart?.kilograms {
             weight = units.massValue(kilograms).formatted(.number.precision(.fractionLength(0...1)).grouping(.never))
         }
     }
@@ -347,6 +289,111 @@ struct GoalCalculatorView: View {
             inches = "\(total % 12)"
         } else {
             height = "\(Int(centimetres.rounded()))"
+        }
+    }
+}
+
+/// Weight, height and energy units. The weight choice is the one Weather and Hiking share.
+struct HealthUnitsSheet: View {
+    @Bindable var model: HealthModel
+    let onDone: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                GlassGroup {
+                    VStack(spacing: Space.s2) {
+                        ChoiceRow("Weight", HealthUnits.Mass.allCases, selection: $model.units.mass) { $0.symbol }
+                        ChoiceRow("Height", HealthUnits.Length.allCases, selection: $model.units.length) { $0.symbol }
+                        ChoiceRow("Energy", HealthUnits.Energy.allCases, selection: $model.units.energy) { $0.symbol }
+                    }
+                }
+                .padding(Space.s4)
+            }
+            .background(Backdrop())
+            .sheetHeader("Units", onClose: onDone)
+        }
+    }
+}
+
+/// The evening reminder (mockup "hremind"): food and steps, and when.
+struct HealthReminderSheet: View {
+    let model: HealthModel
+    let onDone: () -> Void
+
+    var body: some View {
+        let theme = Theme.current
+        NavigationStack {
+            ScrollView {
+                GlassGroup {
+                    toggle("Food goal", keys: ["calories", "protein"])
+                    Divider().overlay(theme.highlight.color)
+                    toggle("Steps goal", keys: ["steps"])
+                    Divider().overlay(theme.highlight.color)
+                    ChoiceRow("At", Array(Set([18, 19, 20, 21, 22].map { $0 * 60 } + [model.reminderMinutes])).sorted(), selection: Binding(
+                        get: { model.reminderMinutes },
+                        set: { minutes in Task { await model.setReminderTime(minutes: minutes) } }
+                    )) { minutes in
+                        HealthClock.time(Calendar.current.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: Date()) ?? Date())
+                    }
+                }
+                .padding(Space.s4)
+            }
+            .background(Backdrop())
+            .sheetHeader("Evening reminder", onClose: onDone)
+        }
+    }
+
+    private func toggle(_ title: String, keys: [String]) -> some View {
+        let theme = Theme.current
+        let hub = NotificationHub.shared
+        let kinds = NotificationHub.healthGoalKinds.filter { keys.contains($0.key) }
+        return Toggle(title, isOn: Binding(
+            get: { hub.preferences.isOn(.health) && kinds.contains(where: hub.allows) },
+            set: { on in
+                for kind in kinds { hub.preferences.set(kind, on: on) }
+                if on { hub.preferences.set(.health, on: true) }
+                Task { await model.planGoalReminders() }
+            }
+        ))
+        .font(Typeface.callout)
+        .tint(theme.accent.color)
+        .padding(.vertical, Space.s3)
+    }
+}
+
+/// The person's own data, out as two files.
+struct HealthExportSheet: View {
+    let model: HealthModel
+    let onDone: () -> Void
+    @State private var exportFiles: HealthExportFiles?
+
+    var body: some View {
+        let theme = Theme.current
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    HeaderPill("Export food diary and workouts", systemImage: "square.and.arrow.up", expands: true) { exportFiles = model.exportFiles() }
+                    ExportWarning("copy", extra: "It’s two CSV files, in your units.")
+                    Text("Your goals, diary, workouts, routines and own foods sync to your other devices, encrypted on this iPhone first. Apple Health's numbers never leave it.")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                    SectionLabel("Data sources")
+                    Text("Foods: USDA FoodData Central (public domain) and Open Food Facts (Open Database License, openfoodfacts.org). Exercises: free-exercise-db by yuhonas (public domain).")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(Space.s4)
+            }
+            .background(Backdrop())
+            .sheetHeader("Export", onClose: onDone)
+            #if os(iOS)
+            .sheet(item: $exportFiles, onDismiss: { HealthExportFiles.clearAll() }) { files in
+                SystemShareSheet(items: files.urls)
+            }
+            #endif
         }
     }
 }

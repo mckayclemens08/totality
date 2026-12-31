@@ -12,6 +12,7 @@ struct ExercisePicker: View {
     @State private var muscle: Exercise.Muscle?
     @State private var picked: [String] = []
     @State private var making = false
+    @State private var teaching: Exercise?
 
     private enum Filter: Hashable {
         case all
@@ -24,7 +25,7 @@ struct ExercisePicker: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) {
-                    SearchBox("Search exercises", text: $query)
+                    SearchBox("Search \(model.exercises.count) exercises", text: $query)
                     FilterPills([Filter.all] + Exercise.Muscle.allCases.map(Filter.muscle), selection: Binding(
                         get: { muscle.map(Filter.muscle) ?? .all },
                         set: { if case .muscle(let m) = $0 { muscle = m } else { muscle = nil } }
@@ -38,21 +39,36 @@ struct ExercisePicker: View {
                         GlassGroup {
                             ForEach(Array(found.enumerated()), id: \.element.id) { index, exercise in
                                 if index > 0 { Divider().overlay(theme.highlight.color) }
-                                Button { tap(exercise.id) } label: { row(exercise) }
-                                    .buttonStyle(SoftPress())
+                                HStack(spacing: Space.s2) {
+                                    Button { tap(exercise.id) } label: { row(exercise) }
+                                        .buttonStyle(SoftPress())
+                                    if !exercise.steps.isEmpty {
+                                        Button { teaching = exercise } label: {
+                                            Image(systemName: "info.circle")
+                                                .font(Typeface.body)
+                                                .foregroundStyle(theme.textSecondary.color)
+                                                .touchTarget()
+                                        }
+                                        .buttonStyle(SoftPress())
+                                        .accessibilityLabel("How to do \(exercise.name)")
+                                    }
+                                }
                             }
                         }
                     }
-                    HeaderPill("New exercise", systemImage: "plus") { making = true }
                     HealthNote("Exercises from free-exercise-db (public domain).")
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
             .sheetHeader(multiple && !picked.isEmpty ? "\(picked.count) picked" : "Add exercise", close: "Cancel", onClose: { onDone([]) }) {
-                if multiple {
-                    HeaderPill("Add", isProminent: true) { onDone(picked) }.disabled(picked.isEmpty)
+                HeaderButton("New exercise", systemImage: "plus") { making = true }
+                if multiple, !picked.isEmpty {
+                    HeaderPill("Add", isProminent: true) { onDone(picked) }
                 }
+            }
+            .sheet(item: $teaching) { exercise in
+                ExerciseHowToSheet(exercise: exercise) { teaching = nil }
             }
             .sheet(isPresented: $making) {
                 CustomExerciseSheet(model: model) { exercise in
@@ -80,9 +96,12 @@ struct ExercisePicker: View {
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
                     .multilineTextAlignment(.leading)
-                Text("\(exercise.muscle.name) · \(exercise.equipment.name)\(exercise.isCustom ? " · yours" : "")")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
+                HStack(spacing: Space.s2) {
+                    MuscleDot(muscle: exercise.muscle)
+                    Text("\(exercise.muscle.name) · \(exercise.equipment.name)\(exercise.isCustom ? " · yours" : "")")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
             }
             Spacer()
             if multiple {

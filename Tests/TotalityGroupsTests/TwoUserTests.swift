@@ -831,7 +831,11 @@ extension OfflineDocsTwoUserTests {
             ("Sources/TotalityReader/Sharing/ReaderGroupDocHost.swift", "DebugSampleAssets.page"),
             ("Sources/TotalityUI/GroupDocComments.swift", "DebugSampleAssets.page"),
             ("App/Totality/InstantOpenSupport.swift", "let docPages ="),
-            ("App/Totality/RootView.swift", "groups?.applyDebugDocs")
+            ("App/Totality/RootView.swift", "groups?.applyDebugDocs"),
+            ("Sources/TotalityCalendar/Views/CalendarDebugSample.swift", "sampleTravel = 24"),
+            ("Sources/TotalityTasks/Views/TasksDebugSample.swift", "struct TasksSample"),
+            ("Sources/TotalityTasks/Model/SharedListsModel.swift", "static func sampleLists"),
+            ("Sources/TotalityTasks/Database/DatabaseSample.swift", "static func gardenHistory")
         ] {
             let source = try String(contentsOf: repo.appending(path: path), encoding: .utf8)
             var conditions: [String] = []

@@ -48,10 +48,8 @@ extension DatabaseDocView {
                     .foregroundStyle(theme.textPrimary.color)
                     .lineLimit(2, reservesSpace: true)
                     .multilineTextAlignment(.leading)
-                if let status = statusProperty.flatMap({ row.value($0) }) {
-                    Text(status)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
+                if let property = statusProperty, let status = row.value(property) {
+                    DatabaseChip(text: status, tint: property.tint(status))
                 }
                 HStack(spacing: Space.s2) {
                     if let person = personProperty.flatMap({ row.value($0) }) { initials(person) }
@@ -137,6 +135,20 @@ extension DatabaseDocView {
                         }
                     }
                 }
+                undated(DatabaseQuery.undated(rows, by: [dateProperty]))
+            }
+        }
+    }
+
+    /// Rows with no date sit under the calendar or timeline, never left out.
+    @ViewBuilder
+    func undated(_ rows: [DBRow]) -> some View {
+        if !rows.isEmpty {
+            Text("No date")
+                .font(Typeface.headline)
+                .foregroundStyle(Theme.current.textPrimary.color)
+            LazyVStack(spacing: Space.s2) {
+                ForEach(rows) { row in listRow(row) }
             }
         }
     }
@@ -185,6 +197,7 @@ extension DatabaseDocView {
 
     // MARK: Timeline
 
+    /// Names stay put; the days and their bars scroll sideways under the day numbers.
     @ViewBuilder
     func timeline(_ rows: [DBRow]) -> some View {
         let theme = Theme.current
@@ -196,46 +209,63 @@ extension DatabaseDocView {
             let first = DBDay.date(spans.map(\.start).min()) ?? Date()
             let last = DBDay.date(spans.map(\.end).max()) ?? first
             let cal = Calendar.current
-            let dayCount = min((cal.dateComponents([.day], from: first, to: last).day ?? 0) + 1, 366)
-            let width = Space.s6 + Space.s2
+            let dayCount = min(max(1, (cal.dateComponents([.day], from: first, to: last).day ?? 0) + 1), 366)
+            let width = Space.s6
             VStack(alignment: .leading, spacing: Space.s2) {
                 Text("\(first.formatted(.dateTime.month(.abbreviated).day()))–\(last.formatted(.dateTime.month(.abbreviated).day().year()))")
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        HStack(spacing: 0) {
-                            ForEach(0..<dayCount, id: \.self) { offset in
-                                let date = cal.date(byAdding: .day, value: offset, to: first) ?? first
-                                Text("\(cal.component(.day, from: date))")
-                                    .font(Typeface.micro)
-                                    .foregroundStyle(theme.textTertiary.color)
-                                    .frame(width: width)
-                            }
-                        }
+                HStack(alignment: .top, spacing: Space.s3) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Color.clear.frame(height: Space.s6)
                         ForEach(spans) { span in
-                            let from = cal.dateComponents([.day], from: first, to: DBDay.date(span.start) ?? first).day ?? 0
-                            let length = (cal.dateComponents([.day], from: DBDay.date(span.start) ?? first, to: DBDay.date(span.end) ?? first).day ?? 0) + 1
-                            Button { editing = span.row } label: {
-                                let person = personProperty.flatMap { span.row.value($0) }.map { " · @\($0)" } ?? ""
-                                Text(title(span.row) + person)
-                                    .font(Typeface.caption)
-                                    .foregroundStyle(theme.accentOn.color)
-                                    .lineLimit(1)
-                                    .padding(.horizontal, Space.s2)
-                                    .frame(width: max(width * CGFloat(min(length, dayCount)), Space.s8 * 2), height: Space.s6, alignment: .leading)
-                                    .background(theme.accent.color, in: Capsule())
-                            }
-                            .buttonStyle(SoftPress())
-                            .padding(.leading, width * CGFloat(min(from, dayCount)))
-                            .accessibilityLabel("\(title(span.row)), \(DBDay.short(span.start) ?? "") to \(DBDay.short(span.end) ?? "")")
+                            RowLine()
+                            Text(title(span.row))
+                                .font(Typeface.callout)
+                                .foregroundStyle(theme.textPrimary.color)
+                                .lineLimit(1)
+                                .frame(height: timelineRow, alignment: .leading)
+                                .accessibilityHidden(true)
                         }
                     }
-                    .padding(Space.s3)
+                    .frame(width: Space.s8 * 2)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            LazyHStack(spacing: 0) {
+                                ForEach(0..<dayCount, id: \.self) { offset in
+                                    let date = cal.date(byAdding: .day, value: offset, to: first) ?? first
+                                    Text("\(cal.component(.day, from: date))")
+                                        .font(Typeface.micro)
+                                        .foregroundStyle(theme.textTertiary.color)
+                                        .frame(width: width)
+                                }
+                            }
+                            .frame(width: width * CGFloat(dayCount), height: Space.s6)
+                            ForEach(spans) { span in
+                                let from = cal.dateComponents([.day], from: first, to: DBDay.date(span.start) ?? first).day ?? 0
+                                let length = (cal.dateComponents([.day], from: DBDay.date(span.start) ?? first, to: DBDay.date(span.end) ?? first).day ?? 0) + 1
+                                let person = personProperty.flatMap { span.row.value($0) }
+                                let tint = statusProperty.flatMap { property in span.row.value(property).flatMap { property.tint($0) } }
+                                RowLine()
+                                Button { editing = span.row } label: {
+                                    Capsule()
+                                        .fill(tint ?? theme.accent.color)
+                                        .frame(width: width * CGFloat(max(1, min(length, dayCount))), height: Space.s4)
+                                        .padding(.leading, width * CGFloat(min(max(0, from), dayCount - 1)))
+                                        .frame(width: width * CGFloat(dayCount), alignment: .leading)
+                                        .frame(height: timelineRow)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(SoftPress())
+                                .accessibilityLabel("\(title(span.row)), \(DBDay.short(span.start) ?? "") to \(DBDay.short(span.end) ?? "")\(person.map { ", @\($0)" } ?? "")")
+                            }
+                        }
+                    }
                 }
-                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+                .itemCard()
             }
         }
+        undated(DatabaseQuery.undated(rows, by: [start, dateProperty]))
     }
 }
 

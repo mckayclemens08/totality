@@ -119,6 +119,7 @@ private struct TasksGroupDocView: View {
     @State private var state: SharedListState
     @State private var renaming: Renaming?
     @State private var newName = ""
+    @State private var removing: SharedTask?
     @State private var dating: SharedTask?
     @State private var date = Date()
     @State private var comments: [GroupDocComment]
@@ -170,7 +171,7 @@ private struct TasksGroupDocView: View {
     var body: some View {
         let theme = Theme.current
         ScrollView {
-            VStack(alignment: .leading, spacing: Space.s4) {
+            LazyVStack(alignment: .leading, spacing: Space.s4) {
                 if accessLost {
                     ProblemCard(
                         "No access",
@@ -235,6 +236,15 @@ private struct TasksGroupDocView: View {
                         }
                     }
 
+                    if !state.activity.isEmpty {
+                        SectionLabel("Activity")
+                        ForEach(state.activity.reversed()) { entry in
+                            if let item = state.tasks[entry.taskID] {
+                                Text(SharedActivityText.describe(entry, title: item.task.displayTitle, who: entry.actor, name: { $0 }))
+                                    .font(Typeface.callout)
+                            }
+                        }
+                    }
                     if !comments.isEmpty || canComment {
                         commentsSection
                     }
@@ -252,6 +262,12 @@ private struct TasksGroupDocView: View {
         .background(Backdrop())
         .sheet(isPresented: $addingTask) {
             newTaskSheet
+        }
+        .clearsBottomBar()
+        .confirmationDialog("Remove this task for everyone?", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }
+        ), presenting: removing) { task in
+            Button("Remove", role: .destructive) { Task { await removeTask(task) } }
         }
         .onChange(of: replay) { take(replay) }
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { what in
@@ -317,7 +333,7 @@ private struct TasksGroupDocView: View {
                         renaming = .task(sharedTask.id)
                     }
                     Menu("Assign to", systemImage: "person.crop.circle.badge.plus") {
-                        ForEach(state.members.filter(\.role.canEdit), id: \.username) { member in
+                        ForEach(state.members.filter({ $0.role.canEdit && !$0.isInvited }), id: \.username) { member in
                             Button(member.username) { assign(sharedTask.id, to: member.username) }
                         }
                         Button("Nobody") { assign(sharedTask.id, to: nil) }
@@ -329,7 +345,7 @@ private struct TasksGroupDocView: View {
                 }
                 .disabled(isBusy)
                 Button {
-                    Task { await removeTask(sharedTask) }
+                    removing = sharedTask
                 } label: {
                     Image(systemName: "trash")
                         .font(Typeface.caption)

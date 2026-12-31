@@ -251,8 +251,11 @@ private struct ReaderFileLevel: View {
 }
 
 public typealias GroupFilePresenter = @MainActor @Sendable (ReaderAttachment) -> AnyView
+/// Picks a group and makes a doc there with these words, as a group doc of its own.
+public typealias GroupDocPresenter = @MainActor @Sendable (_ title: String, _ text: String) -> AnyView
 
 extension EnvironmentValues {
     /// Puts something from the Reader in a group's Docs. Nil where there are no groups to add to.
     @Entry public var groupFilePresenter: GroupFilePresenter? = nil
+    @Entry public var groupDocPresenter: GroupDocPresenter? = nil
 }

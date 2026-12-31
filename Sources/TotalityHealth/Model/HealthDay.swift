@@ -23,7 +23,7 @@ public enum HealthReadKind: String, Codable, Sendable, CaseIterable, Identifiabl
         case .activeEnergy: "Energy burned moving"
         case .sleep: "Time asleep last night"
         case .restingHeartRate: "Daily resting value"
-        case .bodyWeight: "Your latest weigh-in, for goals"
+        case .bodyWeight: "Your weigh-ins"
         }
     }
 
@@ -35,6 +35,21 @@ public enum HealthReadKind: String, Codable, Sendable, CaseIterable, Identifiabl
         case .restingHeartRate: "heart"
         case .bodyWeight: "scalemass"
         }
+    }
+}
+
+/// What Health saves to Apple Health, each with its own switch.
+public enum HealthSaveKind: String, CaseIterable, Identifiable, Sendable {
+    case workouts, food, hikes
+
+    public var id: String { rawValue }
+    public var title: String { "Save \(rawValue) there" }
+    var defaultsKey: String { "health.writes.\(rawValue)" }
+
+    /// All on, unless the one switch there used to be was off.
+    static func stored(in defaults: UserDefaults) -> Set<HealthSaveKind> {
+        let before = defaults.object(forKey: "health.writes") as? Bool ?? true
+        return Set(allCases.filter { defaults.object(forKey: $0.defaultsKey) as? Bool ?? before })
     }
 }
 
@@ -132,5 +147,18 @@ enum HealthClock {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "h:mm a"
         return formatter.string(from: date).lowercased()
+    }
+}
+
+extension HealthDay {
+    /// Only what the person has left on to read.
+    func keeping(_ kinds: Set<HealthReadKind>) -> HealthDay {
+        var day = self
+        if !kinds.contains(.steps) { day.steps = nil }
+        if !kinds.contains(.activeEnergy) { day.activeKilocalories = nil; day.activeAsOf = nil }
+        if !kinds.contains(.sleep) { day.sleep = nil }
+        if !kinds.contains(.restingHeartRate) { day.restingHeartRate = nil; day.restingAverage = nil }
+        if !kinds.contains(.bodyWeight) { day.kilograms = nil; day.weighedAt = nil }
+        return day
     }
 }

@@ -105,11 +105,11 @@ public struct SavedSocialHomeTile: View {
                         Text(displayName)
                             .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
                             .foregroundStyle(.white)
-                            .lineLimit(1)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                         Text(copy.headline)
                             .font(.custom("Geist", size: 14, relativeTo: .subheadline))
                             .foregroundStyle(Color.white.opacity(0.92))
-                            .lineLimit(1)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     }
                     Spacer(minLength: Space.s2)
                 }
@@ -126,6 +126,7 @@ public struct SavedSocialHomeTile: View {
 /// Social's home tile at each size (approved mockup, 2026-11-21). The avatar opens your profile, the
 /// newest post from someone you follow opens that post, and the two pills open the composer and Search.
 public struct SocialHomeTile: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     private let model: SocialModel
     private let size: TileSize
     private let onOpen: @MainActor () -> Void
@@ -286,7 +287,7 @@ public struct SocialHomeTile: View {
                             .font(Typeface.tileDetail)
                             .foregroundStyle(theme.textSecondary.color)
                     }
-                    .lineLimit(1)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     Spacer(minLength: 0)
                 }
                 .tileLink("\(post.byline): \(post.headline)") { open(post) }
@@ -390,11 +391,11 @@ private struct SocialPictureCard: View {
                             Text(name)
                                 .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
                                 .foregroundStyle(.white)
-                                .lineLimit(1)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                             Text(post.headline)
                                 .font(.custom("Geist", size: 14, relativeTo: .subheadline))
                                 .foregroundStyle(Color.white.opacity(0.92))
-                                .lineLimit(1)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                         }
                         Spacer(minLength: Space.s2)
                         HStack(spacing: Space.s3) {

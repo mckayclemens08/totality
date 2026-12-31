@@ -710,3 +710,9 @@ public struct HidesHomeGroupBar: PreferenceKey {
     public static var defaultValue: Bool { false }
     public static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
+
+/// A page with a bar of its own at the foot (a selection, a comment field) asks the app to put its bar away.
+public struct HidesModuleBar: PreferenceKey {
+    public static var defaultValue: Bool { false }
+    public static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}

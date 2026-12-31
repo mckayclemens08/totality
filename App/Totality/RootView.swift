@@ -115,6 +115,8 @@ struct RootView: View {
     @State private var lookedUp: UUID?
     /// A module's cover is up or still on its way down, so nothing can be presented over Home yet.
     @State private var coverIsUp = false
+    /// The module whose page asked for the app bar to be put away, for a bar of its own.
+    @State private var barHiddenBy: ModuleID?
     /// Social, made the first time it's opened (issue 149). It needs the sign-in, not the content key.
     private var social: SocialModel? {
         get { sharedAccess.social }
@@ -221,6 +223,7 @@ struct RootView: View {
     @State private var calendarSnapshot: CalendarSnapshot?
     @State private var callsListOverride: CallsListState?
     #if DEBUG
+    @State private var taskSample: TasksSample?
     @State private var requestedDebugLaunch = DebugScreenLaunch.parse()
     // Use the isolated sample launch path for saved-state pictures, including its
     // account, background-job and snapshot-write guards.
@@ -236,7 +239,7 @@ struct RootView: View {
         let socialFixture = request.state != .normal && (request.module == .social || request.screen == "activity"
             || (request.screen == "notifications" && ["lock", "m-ntf2"].contains(request.scrollPosition ?? "")))
         let calendarFixture = request.module == .calendar && request.scrollPosition != nil && [.empty, .loading, .failed, .offline].contains(request.state)
-        guard calendarFixture || readerFixture || docsFixture || socialFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
+        guard calendarFixture || (request.module == .tasks && request.state != .normal) || readerFixture || docsFixture || socialFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
         return DebugScreenLaunch(screen: request.screen, state: .sample,
                                  scrollPosition: request.scrollPosition, facesPath: request.facesPath)
     }
@@ -851,6 +854,7 @@ struct RootView: View {
             }
         }
         .onChange(of: open) {
+            barHiddenBy = nil
             #if os(iOS)
             if open != nil { coverIsUp = true }
             #endif
@@ -1571,6 +1575,7 @@ struct RootView: View {
     private func withModuleNavBar<Content: View>(_ content: Content, module: ModuleID) -> some View {
         content
             .environment(\.bottomBarInset, coveredByBar(module))
+            .onPreferenceChange(HidesModuleBar.self) { hides in Task { @MainActor in barHiddenBy = hides ? module : nil } }
             .safeAreaInset(edge: .bottom, spacing: 0) { moduleNavigation(module) }
     }
 
@@ -1584,6 +1589,7 @@ struct RootView: View {
     private func showsModuleBar(_ module: ModuleID) -> Bool {
         // Open reading pages and photo selections each supply their own bottom controls.
         if module == .reader, reader?.showsLibraryBar == false { return false }
+        if barHiddenBy == module { return false }
         return !(module == .photos && photos.isSelecting) && showsMiniPlayer && MainNavTab.showsBar(
             in: module, inChatList: messages.showsListNavigation, inMailList: mail.current.showsInboxControls,
             inSocialList: social?.showsListNavigation ?? true
@@ -2155,6 +2161,49 @@ struct RootView: View {
         let model: ObjectIdentifier?
     }
 
+    private var taskReviews: [TaskReview] {
+        guard let ai else { return [] }
+        func review(_ id: UUID, _ title: String, _ date: Date) -> TaskReview {
+            TaskReview(ref: ContentRef(module: .ai, kind: .aiMemory, id: id, keyRef: .crk(objectID: id),
+                                       preview: .init(title: title)), date: date)
+        }
+        var rows = ai.schedules.followUps.filter { $0.status == .watching }.map { review($0.id, $0.subject, $0.deadline) }
+        for item in ai.schedules.reviews {
+            var due = item.firstDue
+            if item.repeatsWeekly {
+                let after = max(Date(), item.handledThrough ?? .distantPast)
+                let weeks = max(0, Calendar.current.dateComponents([.weekOfYear], from: due, to: after).weekOfYear ?? 0)
+                due = Calendar.current.date(byAdding: .weekOfYear, value: weeks, to: due) ?? due
+                if due <= after { due = Calendar.current.date(byAdding: .weekOfYear, value: 1, to: due) ?? due }
+            } else if item.handledThrough != nil { continue }
+            rows.append(review(item.id, item.title, due))
+        }
+        return rows.sorted { $0.date < $1.date }
+    }
+
+    @ViewBuilder private var liveTasksScreen: some View {
+            if let tasks {
+                TasksHomeView(model: tasks, shared: sharedLists, reviews: taskReviews, cancelReview: { ref in
+                    guard let bridge = registry?.handler(for: ref) as? TaskScheduleBridge else { throw ContentSetup.SignedOut() }
+                    try await bridge.cancel(ref)
+                }, onClose: closeModule)
+                    .onAppear { if tasks.phase == .ready { AppTiming.shared.end(module: .tasks) } }
+                    // Someone was asked in, joined or left.
+                    .onChange(of: messages.sharedContentRevision) { Task { await sharedLists?.refresh() } }
+                    .onChange(of: tasks.phase) { _, phase in
+                        if phase == .ready {
+                            AppTiming.shared.end(module: .tasks)
+                            saveModuleSnapshot(.tasks)
+                        }
+                    }
+                    .onChange(of: tasks.refreshFailed) { _, failed in
+                        if failed { Haptics.play(.fail) }
+                    }
+            } else {
+                contentMessage { open = nil }
+            }
+    }
+
     @ViewBuilder
     private func module(_ id: ModuleID) -> some View {
         switch id {
@@ -2204,23 +2253,15 @@ struct RootView: View {
                 contentMessage { open = nil }
             }
         case .tasks:
-            if let tasks {
-                TasksHomeView(model: tasks, shared: sharedLists, onClose: closeModule)
-                    .onAppear { if tasks.phase == .ready { AppTiming.shared.end(module: .tasks) } }
-                    // Someone was asked in, joined or left.
-                    .onChange(of: messages.sharedContentRevision) { Task { await sharedLists?.refresh() } }
-                    .onChange(of: tasks.phase) { _, phase in
-                        if phase == .ready {
-                            AppTiming.shared.end(module: .tasks)
-                            saveModuleSnapshot(.tasks)
-                        }
-                    }
-                    .onChange(of: tasks.refreshFailed) { _, failed in
-                        if failed { Haptics.play(.fail) }
-                    }
-            } else {
-                contentMessage { open = nil }
-            }
+            #if DEBUG
+            if let taskSample {
+                TasksHomeView(model: taskSample.model, shared: taskSample.shared, onClose: closeModule)
+            } else if debugLaunch?.module == .tasks && debugLaunch?.state == .sample {
+                SkeletonList(rows: 6)
+            } else { liveTasksScreen }
+            #else
+            liveTasksScreen
+            #endif
         case .clock:
             if let clock {
                 ClockHomeView(model: clock, onClose: closeModule)
@@ -2420,7 +2461,7 @@ struct RootView: View {
             #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
             .modifier(VoiceCallPresentation(calls: voiceCalls, people: messages.people, showingCalls: open == .calls, isTop: isTop))
             #endif
-            .modifier(ModuleSharingEnvironment(chatPresenter: chatSharePresenter(from: presenter), photoSaver: photoCopySaver, groupPresenter: groupFilePresenter))
+            .modifier(ModuleSharingEnvironment(chatPresenter: chatSharePresenter(from: presenter), photoSaver: photoCopySaver, groupPresenter: groupFilePresenter, groupDocs: groupDocPresenter))
             // On whatever is on top, so a date tapped in a full-screen chat still asks.
             .confirmationDialog(mentionedDate?.shown ?? "", isPresented: gate(dateMentionShown), titleVisibility: .visible) {
                 dateMentionActions
@@ -3871,6 +3912,10 @@ struct RootView: View {
                         DebugSampleAssets.page = page
                         groups?.docHosts[.reader] = ReaderGroupDocHost()
                     }
+                    groups?.docHosts[.list] = TasksGroupDocHost()
+                    if groups?.debugListHistory == nil { groups?.debugListHistory = try? TasksSample.packingHistory() }
+                    groups?.docHosts[.database] = DatabaseGroupDocHost()
+                    if groups?.debugDatabaseHistory == nil { groups?.debugDatabaseHistory = try? DatabaseSample.gardenHistory() }
                     groups?.applyDebugDocs(state: (requestedDebugLaunch?.state ?? launch.state).rawValue, page: page)
                 }
             }
@@ -3892,7 +3937,13 @@ struct RootView: View {
             if launch.module == .messages && requestedDebugLaunch?.state == .failed { messages.markRefreshFailed() }
             calendar?.applyDebugSample()
             if launch.module == .calendar { calendar?.applyDebugRoute(launch.scrollPosition, state: requestedDebugLaunch?.state.rawValue ?? "sample") }
-            tasks?.applyDebugSample()
+            if launch.module == .tasks {
+                if taskSample == nil {
+                    taskSample = TasksSample(page: launch.scrollPosition, state: requestedDebugLaunch?.state.rawValue ?? "sample")
+                }
+            } else {
+                tasks?.applyDebugSample()
+            }
             applyMailFixture(launch)
             if social == nil { social = makeSocial() }
             photos.applyDebugSample()
@@ -3909,7 +3960,7 @@ struct RootView: View {
             }
             weather?.applyDebugSample(at: launch.module == .weather ? launch.scrollPosition : nil)
             hiking?.applyDebugSample(at: launch.module == .hiking ? launch.scrollPosition : nil)
-            health?.applyDebugSample()
+            health?.applyDebugSample(at: launch.module == .health ? launch.scrollPosition : nil)
             music?.applyDebugSample()
             news?.applyDebugSample()
             clock?.applyDebugSample(at: launch.module == .clock ? launch.scrollPosition : nil)
@@ -4353,6 +4404,7 @@ struct RootView: View {
             }
             messages.openElsewhere = { room, place in openRoom(room, place) }
             groups?.readerAttachments = content.registry.readerAttachments
+            groups?.origins = content.reader.places as? any GroupOriginKeeping
             mail.onSentToReader = { Task { await reader?.load() } }
             mail.onOpenInReader = { ref in
                 if open == .mail { show(ref) }
@@ -4632,6 +4684,11 @@ struct RootView: View {
             show(ref)
         }
         model.contactMaker = registry?.contactMaker
+        model.onUpdateArticle = { [weak model] post in
+            guard let model, social === model, let reader else { return }
+            if let ref = reader.editArticle(publication: post.id) { show(ref) }
+            else { model.notice = "The draft of this article isn’t on this iPhone." }
+        }
         model.backgroundStore = account?.backgroundStore
         model.onListenToArticle = { [weak model] post in
             guard let model, social === model, contentSession != nil, let reader,
@@ -5914,6 +5971,18 @@ struct RootView: View {
               groups.groups.contains(where: { groups.canCreateDocs(in: $0) }) else { return nil }
         return { item in
             AnyView(AddToGroupSheet(model: groups, item: item, source: source) { group in
+                guard contentSession == session else { return }
+                open = nil
+                homeGroup = group.room
+            })
+        }
+    }
+
+    private var groupDocPresenter: GroupDocPresenter? {
+        // Offered before the groups have loaded: the sheet loads them, and says when you run none.
+        guard let session = contentSession, let groups else { return nil }
+        return { title, text in
+            AnyView(AddDocToGroupSheet(model: groups, title: title, text: text) { group in
                 guard contentSession == session else { return }
                 open = nil
                 homeGroup = group.room

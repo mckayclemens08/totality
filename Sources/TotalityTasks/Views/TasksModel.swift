@@ -45,7 +45,7 @@ public final class TasksModel {
     /// Tasks that wouldn't open on this device.
     public private(set) var unreadable = 0
     /// Upcoming's events, from the calendar, held in memory only.
-    public private(set) var events: [AgendaItem] = []
+    public internal(set) var events: [AgendaItem] = []
     /// The moment the screens count days from. Moves forward with each refresh.
     public private(set) var now: Date
     public private(set) var lastCompleted: Completion?
@@ -154,13 +154,22 @@ public final class TasksModel {
         lastCompleted = nil
         alarmQuestion = nil
         waitingReminders = 0
+        quickAddDraft = ""
+        movedToShared = []
         notice = nil
         phase = .loading
     }
 
     @ObservationIgnored private var closed = false
+    /// Words typed into the new-task sheet and not added yet, so a sheet closed by accident keeps them.
+    /// Memory only.
+    var quickAddDraft = ""
+    /// Tasks moved into a shared list, so a page open on one goes back.
+    public private(set) var movedToShared: Set<UUID> = []
     #if DEBUG
     @ObservationIgnored public var skipsAutomaticLoad = false
+    var samplePage: String?
+    var sampleReviews: [TaskReview] = []
     #endif
 
     public func load() async {
@@ -217,7 +226,8 @@ public final class TasksModel {
 
     public func count(_ bucket: TaskBucket) -> Int {
         if bucket == .upcoming {
-            return upcoming.reduce(later.count) { count, day in
+            let days = TaskRules.upcoming(from: tasks, events: events, today: today, in: calendar)
+            return days.reduce(TaskRules.later(from: tasks, today: today, in: calendar).count) { count, day in
                 count + day.events.count + day.tasks.count + day.deadlines.count
             }
         }
@@ -327,9 +337,11 @@ public final class TasksModel {
 
     /// Adds one task per line typed, each read for dates, tags and priority. Returns what was added.
     @discardableResult
-    public func add(_ text: String, in bucket: TaskBucket, list: UUID? = nil, heading: UUID? = nil) async -> [TaskItem] {
+    public func add(
+        _ text: String, in bucket: TaskBucket, list: UUID? = nil, heading: UUID? = nil, day: TaskDay? = nil, ignoring: [String] = []
+    ) async -> [TaskItem] {
         now = clock()
-        let parsed = QuickAddParser.parseLines(text, now: now, calendar: calendar)
+        let parsed = QuickAddParser.parseLines(text, now: now, calendar: calendar, lists: namedLists.map(\.name), ignoring: ignoring)
         var order = (tasks.map(\.order).max() ?? 0) + 1
         var added: [TaskItem] = []
         for item in parsed {
@@ -340,6 +352,18 @@ public final class TasksModel {
             if let list {
                 task.listID = list
                 task.headingID = heading
+            }
+            // A list typed with a slash wins over the one the sheet was opened in.
+            if let named = item.listName, let found = namedLists.first(where: { $0.name == named }), found.id != list {
+                task.listID = found.id
+                task.headingID = nil
+                if task.place == .inbox { task.place = .anytime }
+            }
+            // Today or Tomorrow, tapped under the words.
+            if let day {
+                task.when = day
+                task.place = .anytime
+                task.repeatRule?.start = day
             }
             order += 1
             guard await save(task, over: nil) else { break }
@@ -369,6 +393,11 @@ public final class TasksModel {
         }
         guard await save(task, over: nil) else { return nil }
         return task
+    }
+
+    /// The lists a task can be put in by name or by picking.
+    var namedLists: [TaskList] {
+        lists.filter { ($0.kind == .project && $0.status == .active) || $0.kind == .area }.sorted { $0.order < $1.order }
     }
 
     /// Projects a new task can go into.
@@ -549,6 +578,16 @@ public enum TaskDestination: Hashable, Sendable {
 // MARK: - Step 2: areas, projects, smart lists, moving, several at once, and undoable delete
 
 extension TasksModel {
+    var finishedProjects: [TaskList] {
+        lists.filter { $0.kind == .project && $0.status != .active }
+            .sorted { ($0.order, $0.displayName) < ($1.order, $1.displayName) }
+    }
+
+    var todayRows: [TaskItem] {
+        tasks.filter { TaskRules.countsToday($0, today: today, in: calendar) }
+            .sorted { ($0.order, $0.createdAt) < ($1.order, $1.createdAt) }
+    }
+
     public var areas: [TaskList] { ListRules.areas(in: lists) }
     public var smartLists: [TaskList] { ListRules.smartLists(in: lists) }
 
@@ -681,16 +720,86 @@ extension TasksModel {
         }
     }
 
-    /// Puts a dragged task just above another, taking its heading when they share a project.
-    public func place(_ id: UUID, before target: UUID, in shown: [TaskItem]) async {
-        guard id != target, let index = shown.firstIndex(where: { $0.id == target }) else { return }
-        let above = shown[..<index].last { $0.id != id }
-        let order = above.map { ($0.order + shown[index].order) / 2 } ?? shown[index].order - 1
-        let targetTask = shown[index]
-        await change(id) { task in
-            task.order = order
-            if task.listID == targetTask.listID, task.listID != nil { task.headingID = targetTask.headingID }
+    /// The shared lists this person may add to.
+    var shareTargets: [SharedListState] {
+        guard let shared = observedLists, let own = shared.own else { return [] }
+        return shared.lists.filter {
+            $0.list != nil && $0.isComplete && $0.isEncrypted && !$0.isClosed
+                && $0.member(own)?.isInvited == false && shared.canEdit($0.room)
         }
+    }
+
+    /// What's asked before private tasks go into a shared list: who will see them, and what stays behind.
+    func sharedMoveQuestion(_ ids: Set<UUID>, to room: String) -> String {
+        guard let shared = observedLists, let state = shared.list(room) else { return "" }
+        let names = state.members.filter { $0.username != shared.own }.map { shared.name(of: $0.username) }
+        let what = ids.count == 1 ? "it" : "them"
+        var lines = [names.isEmpty
+            ? "Anyone who joins \(state.displayName) will see \(what)."
+            : "\(names.formatted(.list(type: .and))) will see \(what)."]
+        let moving = tasks.filter { ids.contains($0.id) }
+        var lost: [String] = []
+        if moving.contains(where: { !$0.reminders.isEmpty }) { lost.append("reminders") }
+        if moving.contains(where: { $0.source != nil || !$0.links.isEmpty }) { lost.append("links") }
+        if moving.contains(where: { $0.repeatRule != nil }) { lost.append("repeat") }
+        if !lost.isEmpty { lines.append("The \(lost.formatted(.list(type: .and))) will be removed.") }
+        return lines.joined(separator: " ")
+    }
+
+    /// Moves private tasks into a shared list, after the person has said yes. Each private copy is removed
+    /// only once the shared one has been sent. False if any couldn't move.
+    @discardableResult
+    func moveToShared(_ ids: Set<UUID>, room: String) async -> Bool {
+        guard let shared = observedLists, shareTargets.contains(where: { $0.room == room }) else {
+            notice = "You can't add to that list. Ask its owner if you'd like to edit it."
+            return false
+        }
+        var all = true
+        for task in tasks.filter({ ids.contains($0.id) }).sorted(by: { $0.order < $1.order }) {
+            guard await shared.adopt(task, into: room) else {
+                all = false
+                notice = "That task couldn't be moved. It's still in your list."
+                continue
+            }
+            await delete(task.id)
+            movedToShared.insert(task.id)
+        }
+        return all
+    }
+
+    /// Adds what the new-task sheet holds, and forgets the draft once it's in.
+    @discardableResult
+    func submitQuickAdd(
+        _ text: String, in bucket: TaskBucket, list: UUID?, heading: UUID?, day: TaskDay?, ignoring: [String]
+    ) async -> [TaskItem] {
+        let made = await add(text, in: bucket, list: list, heading: heading, day: day, ignoring: ignoring)
+        if !made.isEmpty, quickAddDraft == text { quickAddDraft = "" }
+        return made
+    }
+
+    /// A drop from above goes below the target, so the last position is reachable.
+    func drop(_ id: UUID, onto target: UUID, in shown: [TaskItem], project: Bool) async {
+        guard let destination = shown.firstIndex(where: { $0.id == target }), id != target,
+              let moving = tasks.first(where: { $0.id == id }) else { return }
+        var rows = shown.filter { $0.id != id }
+        guard let index = rows.firstIndex(where: { $0.id == target }) else { return }
+        let downward = shown.firstIndex(where: { $0.id == id }).map { $0 < destination } ?? false
+        rows.insert(moving, at: downward ? index + 1 : index)
+        let heading = shown[destination].headingID
+        let slots = rows.map(\.order).sorted()
+        let distinct = Set(slots).count == slots.count
+        for (offset, row) in rows.enumerated() {
+            let order = distinct ? slots[offset] : Double(offset + 1)
+            await change(row.id) { task in
+                task.order = order
+                if project && row.id == id && task.listID == shown[destination].listID { task.headingID = heading }
+            }
+        }
+    }
+
+    /// Explicit insertion before a row, including into another heading.
+    public func place(_ id: UUID, before target: UUID, in shown: [TaskItem]) async {
+        await drop(id, onto: target, in: shown.filter { $0.id != id }, project: true)
     }
 
     // MARK: Several at once

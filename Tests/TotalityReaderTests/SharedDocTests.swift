@@ -171,6 +171,55 @@ struct SharedDocTwoUserTests {
         return (owner, friend, room)
     }
 
+    @Test func twoPeopleCommentOnADocSharedOutsideAGroup() async throws {
+        let (owner, friend, room) = await pair()
+        await owner.reload(room)
+        let text = owner.doc(room)?.text
+        #expect(await friend.comment(try GroupDocCommentPost(text: "Gas first?").encoded(), in: room))
+        await owner.reload(room)
+        let first = try #require(owner.doc(room)?.comments.first)
+        #expect(first.author == "jonah" && first.text == "Gas first?")
+        // Only its writer edits or deletes; the owner may resolve.
+        #expect(await owner.comment(try GroupCommentChange(.edit, event: first.id, text: "No").encoded(), in: room) == false)
+        #expect(await owner.comment(try GroupCommentChange(.delete, event: first.id).encoded(), in: room) == false)
+        #expect(await friend.comment(try GroupCommentChange(.edit, event: first.id, text: "Gas in Green River?").encoded(), in: room))
+        #expect(await owner.comment(try GroupCommentChange(.resolve, event: first.id).encoded(), in: room))
+        await friend.reload(room)
+        #expect(friend.doc(room)?.comments.first?.text == "Gas in Green River?")
+        #expect(friend.doc(room)?.comments.first?.resolved == true)
+        #expect(await friend.comment(try GroupCommentChange(.delete, event: first.id).encoded(), in: room))
+        await owner.reload(room)
+        #expect(owner.doc(room)?.comments.isEmpty == true)
+        // Comments are never part of the doc, so an app without them opens it as before.
+        #expect(owner.doc(room)?.text == text)
+        #expect(SharedDocPost.decode(try GroupDocCommentPost(text: "x").encoded()) == nil)
+    }
+
+    @Test func aViewerCommentsAndSomeoneRemovedCannot() async throws {
+        let (owner, friend, room) = await pair()
+        await owner.reload(room)
+        await owner.setRole(.viewer, for: "jonah", in: room)
+        #expect(await friend.comment(try GroupDocCommentPost(text: "Looks good").encoded(), in: room))
+        await owner.remove("jonah", from: room)
+        // Jonah's phone hasn't heard yet: the check before sending is what stops it.
+        #expect(friend.doc(room) != nil)
+        #expect(await friend.comment(try GroupDocCommentPost(text: "Still here").encoded(), in: room) == false)
+        #expect(friend.doc(room) == nil)
+        await owner.reload(room)
+        #expect(owner.doc(room)?.comments.map(\.text) == ["Looks good"])
+    }
+
+    @Test func acceptingFromTheListOpensTheDoc() async throws {
+        let owner = SharedDocsModel(rooms: server.device(for: "mckay"))
+        let friend = SharedDocsModel(rooms: server.device(for: "jonah"))
+        await owner.refresh()
+        _ = await owner.share(title: "Cabin rules", text: "Boots off.", with: ["jonah": .editor])
+        await friend.refresh()
+        await friend.acceptAndOpen(friend.invites[0])
+        #expect(friend.invites.isEmpty)
+        #expect(friend.requestedLinkedRoom == friend.docs.first?.room && friend.docs.count == 1)
+    }
+
     @Test func aSharedDocReachesTheFriend() async throws {
         let (_, friend, room) = await pair()
         let doc = try #require(friend.doc(room))

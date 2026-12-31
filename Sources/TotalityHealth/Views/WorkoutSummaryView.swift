@@ -54,7 +54,7 @@ struct WorkoutSummaryView: View {
                         }
                     }
                     if workout.savedToHealth {
-                        HealthNote("Saved to Apple Health as a strength workout.")
+                        HealthNote("In Apple Health")
                     }
                 }
                 .padding(Space.s4)

@@ -250,6 +250,9 @@ enum ContentSetup {
         let dbRulesBook = DatabaseRulesBook(store: stores.tasks, rootKey: rootKey)
         DatabaseAutomations.shared.rulesBook = dbRulesBook
         Task { @MainActor in await DatabaseAutomations.shared.attachRulesBook(dbRulesBook) }
+        // Personal database views from earlier versions move out of plain settings into the sealed store.
+        let viewsOwner = SharedContainer.signedInAccount
+        Task { await DatabasePersonal.moveOld(into: dbRulesBook, account: viewsOwner) }
         let devices = SystemCalendarSource()
         let google = GoogleCalendars(accounts: googleAccounts(), store: stores.googleCalendar, rootKey: rootKey)
         let home = HomeChoicesBook(store: stores.home, rootKey: rootKey)
@@ -393,7 +396,7 @@ enum ContentSetup {
                 guard let hiking, hiking.phase == .ready else { return nil }
                 return hiking.hikes
             }),
-            AIModule(),
+            TaskScheduleBridge(model: ai),
             MusicModule(vault: musicVault),
             news,
             HealthModule(vault: healthVault),
@@ -755,5 +758,19 @@ struct HomeGatedReminders: ReminderScheduler {
     func replace(with reminders: [PlannedReminder]) async {
         let removed = await MainActor.run { AppRefresh.shared.removed.contains(.calendar) }
         await inner.replace(with: removed ? [] : reminders)
+    }
+}
+
+/// The app joins the two modules. Only a schedule reference and its next date reach Tasks.
+struct TaskScheduleBridge: ContentHandler {
+    let module = AIModule().module
+    let kinds: Set<ContentKind> = [.aiMemory]
+    weak var model: AIModel?
+
+    @MainActor func cancel(_ ref: ContentRef) async throws {
+        guard ref.module == module, ref.kind == .aiMemory, let model,
+              model.schedules.reviews.contains(where: { $0.id == ref.id }) ||
+              model.schedules.followUps.contains(where: { $0.id == ref.id }) else { throw ContentSetup.SignedOut() }
+        try await model.cancelSchedule(ref.id)
     }
 }

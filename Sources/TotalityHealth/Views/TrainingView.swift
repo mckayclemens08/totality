@@ -44,36 +44,24 @@ struct TrainingView: View {
                 }
                 .buttonStyle(SoftPress())
             } else {
-                SideBySide(alignment: .center) {
-                    Text("Empty workout")
-                        .font(Typeface.headline)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    HeaderPill("Start", isProminent: true) { start(nil) }
-                }
-                .itemCard()
+                HeaderPill("Start a workout", isProminent: true, expands: true) { start(nil) }
             }
 
-            SideBySide(alignment: .center, spacing: Space.s2) {
-                SectionLabel("Routines")
-                if !model.routines.isEmpty {
-                    HeaderPill("New routine", systemImage: "plus") { editingRoutine = Routine(name: "", exerciseIDs: []) }
-                }
-            }
             if model.routines.isEmpty {
                 EmptyCard(
                     "No routines yet", systemImage: "list.bullet.rectangle"
                 ) {
                     HeaderPill("New routine", systemImage: "plus", isProminent: true) { editingRoutine = Routine(name: "", exerciseIDs: []) }
                 }
+            } else {
+                GlassGroup {
+                    ForEach(Array(model.routines.enumerated()), id: \.element.id) { index, routine in
+                        if index > 0 { Divider().overlay(theme.highlight.color) }
+                        routineRow(routine, color: Self.colors(theme)[index % Self.colors(theme).count])
+                    }
+                }
+                HeaderPill("New routine", systemImage: "plus") { editingRoutine = Routine(name: "", exerciseIDs: []) }
             }
-            ForEach(model.routines) { routine in
-                routineRow(routine)
-            }
-
-            SectionLabel("This week")
-            WeekStrip(days: model.activeDaysThisWeek)
-                .itemCard()
 
             if !history.isEmpty {
                 SectionLabel("History")
@@ -84,6 +72,10 @@ struct TrainingView: View {
                     }
                 }
             }
+
+            SectionLabel("This week")
+            WeekStrip(days: model.activeDaysThisWeek)
+                .itemCard()
         }
         .sheet(item: $editingRoutine) { routine in
             RoutineEditor(model: model, routine: routine) { editingRoutine = nil }
@@ -107,34 +99,33 @@ struct TrainingView: View {
         }
     }
 
-    private func routineRow(_ routine: Routine) -> some View {
+    private static func colors(_ theme: Theme) -> [ColorToken] {
+        [theme.teal, theme.clay, theme.plum, theme.gold, theme.blue]
+    }
+
+    /// The row starts the routine; its arrow opens it to change.
+    private func routineRow(_ routine: Routine, color: ColorToken) -> some View {
         let theme = Theme.current
-        let names = routine.exerciseIDs.map(model.exerciseName).joined(separator: ", ")
-        var last = "Not done yet"
-        if let date = model.lastDone(routine) { last = "Last done " + date.ago() }
-        return HStack(alignment: .center, spacing: Space.s3) {
-            Button { editingRoutine = routine } label: {
-                VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                    Text(routine.name)
-                        .font(Typeface.headline)
-                        .foregroundStyle(theme.textPrimary.color)
-                    Text(names.isEmpty ? "No exercises yet" : names)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    Text(last)
-                        .font(Typeface.micro)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+        let count = routine.exerciseIDs.count
+        var detail = count == 1 ? "1 exercise" : "\(count) exercises"
+        if let date = model.lastDone(routine) { detail += " · last " + date.ago() }
+        return HStack(spacing: Space.s2) {
+            Button {
+                if model.activeWorkout == nil { start(routine) } else { showsWorkout = true }
+            } label: {
+                row(icon: "dumbbell", color: color, title: routine.name, detail: detail)
             }
             .buttonStyle(SoftPress())
-            HeaderPill("Start") { start(routine) }
-                .disabled(model.activeWorkout != nil)
+            .accessibilityHint(model.activeWorkout == nil ? "Starts this routine" : "Opens the workout in progress")
+            Button { editingRoutine = routine } label: {
+                Image(systemName: "chevron.right")
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .touchTarget()
+            }
+            .buttonStyle(SoftPress())
+            .accessibilityLabel("Edit \(routine.name)")
         }
-        .itemCard()
         .contextMenu {
             Button("Edit", systemImage: "pencil") { editingRoutine = routine }
             Divider()
@@ -167,39 +158,36 @@ struct TrainingView: View {
     @ViewBuilder
     private func historyRow(_ item: HistoryItem) -> some View {
         let theme = Theme.current
+        let day = item.date.formatted(.dateTime.month(.abbreviated).day())
         switch item {
         case .workout(let workout):
             Button { viewing = workout } label: {
-                row(
-                    icon: "dumbbell", title: workout.title,
-                    detail: "\(workout.startedAt.formatted(.dateTime.weekday().month(.abbreviated).day())) · \(HealthClock.minutes(workout.seconds)) · \(model.units.weight(workout.volume))"
-                )
+                HStack(spacing: Space.s2) {
+                    row(
+                        icon: "dumbbell", color: theme.teal, title: workout.title,
+                        detail: "\(day) · \(HealthClock.minutes(workout.seconds)) · \(model.units.weight(workout.volume))"
+                    )
+                    Image(systemName: "chevron.right").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                }
             }
             .buttonStyle(SoftPress())
             .contextMenu {
                 Button("Delete permanently", systemImage: "trash", role: .destructive) { pendingDeletion = .workout(workout) }
             }
         case .activity(let hike):
-            row(
-                icon: "figure.hiking", title: hike.title,
-                detail: "\(hike.start.formatted(.dateTime.weekday().month(.abbreviated).day())) · \(HealthClock.minutes(hike.seconds)) · from Hiking"
-            )
-            .foregroundStyle(theme.textPrimary.color)
+            row(icon: "figure.hiking", color: theme.pine, title: hike.title, detail: "\(day) · \(model.activityDetail(hike))")
         }
     }
 
-    private func row(icon: String, title: String, detail: String) -> some View {
+    private func row(icon: String, color: ColorToken, title: String, detail: String) -> some View {
         let theme = Theme.current
         return HStack(spacing: Space.s3) {
-            Image(systemName: icon)
-                .font(Typeface.callout)
-                .foregroundStyle(theme.textSecondary.color)
-                .fixedIcon()
-                .frame(width: Space.s5)
+            TileIconSquare(icon, color: color.color, size: Metric.headerButton)
             VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                Text(title).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                Text(title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
                 Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
+            .multilineTextAlignment(.leading)
             Spacer()
         }
         .padding(.vertical, Space.s3)

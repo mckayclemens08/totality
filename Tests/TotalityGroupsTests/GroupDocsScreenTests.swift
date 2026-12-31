@@ -13,6 +13,30 @@ struct GroupDocsScreenTests {
         )
     }
 
+    /// What someone typed into a shared folder is a row without a file. It must never go along with a gone file:
+    /// removed on its own it would close the folder for everyone.
+    @Test func bringingAFolderUpToDateOnlyTakesOutTheGoneFiles() {
+        let gone = UUID(), kept = UUID()
+        func row(_ file: UUID?, room: String = "!d:x") -> GroupDocRowItem {
+            GroupDocRowItem(
+                doc: GroupDoc(room: room, docKind: .reader, restricted: false, order: 0),
+                preview: GroupDocPreview(docID: nil, title: "Trip", itemCount: nil, isComplete: true, isClosed: false, hasUnreadable: false),
+                accessLevel: 100, file: file, folderName: "Trip"
+            )
+        }
+        func plan(_ folder: ReaderPlace?, gone places: [UUID]) -> GroupRefresh {
+            GroupRefresh(room: "!d:x", folder: folder, isDrive: false, gone: places.map { .init(place: $0, name: "Old map") })
+        }
+        let trip = ReaderPlace(id: UUID(), title: "Trip")
+        let rows = [row(gone), row(kept), row(nil), row(gone, room: "!other:x")]
+        #expect(GroupsModel.rowsLeaving(plan(trip, gone: [gone]), from: rows) == [row(gone)])
+        // The gone file's row is no longer listed, but the typed words still are.
+        #expect(GroupsModel.rowsLeaving(plan(trip, gone: [gone]), from: [row(kept), row(nil)]).isEmpty)
+        #expect(GroupsModel.rowsLeaving(plan(trip, gone: []), from: rows).isEmpty)
+        // A doc that is one file goes whole.
+        #expect(GroupsModel.rowsLeaving(plan(nil, gone: [gone]), from: [row(nil)]) == [row(nil)])
+    }
+
     @Test func wikiShowsTheProfileNameAndHandlesMissingProfiles() {
         #expect(WikiScreen.authorName("dana", shown: "Dana Lee") == "Dana Lee")
         #expect(WikiScreen.authorName("dana", shown: nil) == "Dana")

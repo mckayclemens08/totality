@@ -1151,6 +1151,12 @@ extension GroupsModel {
         try await sendCommentBody(GroupDocCommentPost(targetID: targetID, text: text).encoded(), in: doc, group: shown)
     }
 
+    /// This person's level in the doc's room, read now. Nil when they can't read it.
+    public func freshDocLevel(_ doc: GroupDoc, group shown: Group) async -> Int? {
+        guard let state = try? await readDoc(doc, in: shown), !state.isClosed, let own = await rooms.ownUsername else { return nil }
+        return state.replay.sanitizedHistory.members.first { $0.username.lowercased() == own.lowercased() && !$0.isInvited }?.level
+    }
+
     private func sendCommentBody(_ body: String, in doc: GroupDoc, group shown: Group) async throws {
         try checkNotCopying(shown)
         let state = try await readDoc(doc, in: shown)
@@ -1676,6 +1682,31 @@ extension GroupsModel {
         }
     }
 
+    /// A new Reader doc with these words, sealed into its own room.
+    public func createDoc(title: String, text: String, in shown: Group) async -> String? {
+        guard canCreateDocs(in: shown), let host = docHosts[.reader], hasAvailablePoolRoom(in: shown) else {
+            notice = hasAvailablePoolRoom(in: shown) ? "Only admins and the owner can create docs." : Self.poolEmptyMessage
+            return nil
+        }
+        do {
+            let initial = try host.initialPayloads(title: title, text: text)
+            let created = await createDocImpl(
+                kind: .reader, docID: initial.docID, restricted: false, grants: nil,
+                initialPayloads: { _ in initial.payloads }, in: shown
+            )
+            if created != nil {
+                await loadDocs(in: shown)
+                scheduleOwnedDocPoolTopUps()
+            } else if pendingIncompleteDocs.values.contains(where: { $0.groupRoom == shown.room && $0.docID == initial.docID }) {
+                await loadDocs(in: shown)
+            }
+            return created
+        } catch {
+            notice = Self.describe(error)
+            return nil
+        }
+    }
+
     /// Opens live validated doc state and resolves the signed-in user's live access level in the doc room.
     public func openDocState(_ doc: GroupDoc, in shown: Group) async throws -> (state: GroupDocRoomState, accessLevel: Int) {
         let state = try await readDoc(doc, in: shown)
@@ -1763,7 +1794,7 @@ extension GroupsModel {
 
     /// One piece of a sealed file. A connection that drops, as it does when Totality is left, costs that piece
     /// alone and not the ones before it.
-    private func sendPiece(_ piece: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
+    func sendPiece(_ piece: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
         var tries = 0
         while true {
             do {
@@ -1832,7 +1863,11 @@ extension GroupsModel {
         // The plain copy never outlives its upload. Try again makes another from the Reader.
         defer { ReaderCopies.remove(copy) }
         readerUploads[shown.room] = (item, source)
+        // Read now: the upload removes the plain copy once it's sealed.
+        let stamp = try? await source.stamps(of: [item])[item.id]
+        let hash = item.revision == nil ? await Self.contentHash(of: copy) : nil
         let room = await uploadFile(copy, in: shown)
+        if let room, let stamp { await recordOrigin(item, mark: .init(stamp: stamp, hash: hash), room: room, in: shown) }
         // A newer one that replaced this keeps its own.
         if readerAdds[shown.room]?.id == attempt {
             if case .failed = docUploadState[shown.room] {} else { readerUploads[shown.room] = nil }
