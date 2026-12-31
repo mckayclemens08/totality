@@ -299,6 +299,8 @@ extension SocialModel {
         guard let who = try? await server.me(), turn == savedTurn, who == waitingOwner else { return }
         var tried: Set<UUID> = []
         while turn == savedTurn, !isNetworkDown(), var item = waiting.first(where: { !tried.contains($0.id) }) {
+            // Keep queue order and never send a post while its cancellation is still reversible.
+            if item.id == postUndo?.post.id { return }
             tried.insert(item.id)
             sendingWaiting = item.id
             defer { sendingWaiting = nil }

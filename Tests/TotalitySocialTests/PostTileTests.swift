@@ -57,7 +57,10 @@ import Testing
     }
 
     @Test func photosAndVideosOpenFullScreenButArticlesDoNot() {
+        #expect(PostDetailView.fillsScreen(post([PostMedia(kind: .video, path: "a/b.mp4", size: 1)])))
         #expect(PostDetailView.fillsScreen(post([PostMedia(kind: .photo, path: "a/b.jpg", size: 1)])))
+        #expect(!PostDetailView.opensFullScreen(post([PostMedia(kind: .photo, path: "a/b.jpg", size: 1)])))
+        #expect(PostDetailView.opensFullScreen(post([PostMedia(kind: .video, path: "a/b.mp4", size: 1)])))
         #expect(!PostDetailView.fillsScreen(post([PostMedia(kind: .photo, path: "a/b.jpg", size: 1)], subtitle: "Cover")))
         #expect(!PostDetailView.fillsScreen(post([PostMedia(kind: .audio, path: "a/b.m4a", size: 1)])))
         #expect(!PostDetailView.fillsScreen(post()))

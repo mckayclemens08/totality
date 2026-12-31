@@ -57,6 +57,12 @@ public protocol SocialServer: Sendable {
     /// Files in someone else's folder are skipped: they were never yours to remove.
     func removeMedia(_ items: [PostMedia]) async throws
     func delete(_ id: UUID) async throws
+    /// Whether this server keeps a post's earlier words, which an edit of a public post needs.
+    func keepsPostVersions() async -> Bool
+    /// Changes your public post's words. Who can see it isn't sent, so it can't change.
+    func edit(_ id: UUID, title: String?, body: String, tags: [String]) async throws
+    /// Earlier words, newest first.
+    func versions(of id: UUID) async throws -> [PostVersion]
     func setLiked(_ liked: Bool, post: UUID) async throws
     func comments(on post: UUID) async throws -> [SocialComment]
     func comment(_ body: String, on post: UUID, replyingTo parent: UUID?) async throws
@@ -120,6 +126,9 @@ extension SocialServer {
 /// or a write the row rules allow, made with the signed-in person's own token, so the server decides what
 /// they may see. Nothing here logs.
 public extension SocialServer {
+    func keepsPostVersions() async -> Bool { false }
+    func edit(_ id: UUID, title: String?, body: String, tags: [String]) async throws { throw SocialError.failed("This post can't be edited yet.") }
+    func versions(of id: UUID) async throws -> [PostVersion] { [] }
     func deleteComment(_ id: UUID) async throws { throw SocialError.failed("Couldn't delete that comment.") }
 
     func publish(title: String?, body: String, tags: [String], media: [PostMedia], submissionID: UUID) async throws -> UUID {
@@ -558,6 +567,37 @@ public struct RestSocialServer: SocialServer {
         do { token = try await self.token() } catch { throw SocialError.signedOut }
         guard let account = Self.account(fromToken: token) else { throw SocialError.signedOut }
         return account
+    }
+
+    private struct VersionRow: Decodable {
+        let title: String?
+        let body: String
+        let created_at: String
+    }
+
+    public func keepsPostVersions() async -> Bool {
+        let query = [URLQueryItem(name: "select", value: "id"), URLQueryItem(name: "limit", value: "1")]
+        return (try? await request("social_post_versions", method: "GET", query: query)) != nil
+    }
+
+    public func edit(_ id: UUID, title: String?, body: String, tags: [String]) async throws {
+        let query = [URLQueryItem(name: "select", value: "id"), URLQueryItem(name: "id", value: "eq.\(id.uuidString.lowercased())")]
+        let data = try await request("social_posts", method: "PATCH", query: query,
+                                     body: ["title": title ?? NSNull(), "body": body, "tags": tags], prefer: "return=representation")
+        // The row policy changes nothing, without an error, for a post that's gone or isn't yours.
+        guard (try? JSONDecoder().decode([IDRow].self, from: data).first) != nil else {
+            throw SocialError.refused("That post isn't available any more.")
+        }
+    }
+
+    public func versions(of id: UUID) async throws -> [PostVersion] {
+        let query = [URLQueryItem(name: "select", value: "title,body,created_at"),
+                     URLQueryItem(name: "post_id", value: "eq.\(id.uuidString.lowercased())"),
+                     URLQueryItem(name: "order", value: "created_at.desc")]
+        let data = try await request("social_post_versions", method: "GET", query: query)
+        return try JSONDecoder().decode([VersionRow].self, from: data).map {
+            PostVersion(title: $0.title, body: $0.body, date: Self.date($0.created_at) ?? .distantPast)
+        }
     }
 
     public func delete(_ id: UUID) async throws {

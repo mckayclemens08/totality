@@ -168,6 +168,19 @@ public struct Reposter: Hashable, Sendable {
     }
 }
 
+/// The words a post had before an edit, and when they were written.
+public struct PostVersion: Hashable, Sendable {
+    public let title: String?
+    public let body: String
+    public let date: Date
+
+    public init(title: String?, body: String, date: Date) {
+        self.title = title
+        self.body = body
+        self.date = date
+    }
+}
+
 public struct SocialComment: Identifiable, Hashable, Sendable {
     public let id: UUID
     public let parent: UUID?

@@ -112,14 +112,15 @@ public final class SocialModel {
     /// How many loads of the feeds are running. An empty list is only "nothing here" once this is zero.
     private var loadingCount = 0
     public var isLoading: Bool { loadingCount > 0 }
-    #if DEBUG
     var usesHomeSample = false
     /// People to offer on Find people before a search.
     var suggestedPeople: [SocialProfile] = []
     #if DEBUG
     var debugPage: String?
+    var sampleScreen: String?
     #endif
-    #endif
+    /// Whether the server keeps earlier words. Edit stays hidden for a public post until it does.
+    var keepsPostVersions = false
     private var loading: Task<RefreshOutcome, Never>?
     private var lastFeedLoad: ContinuousClock.Instant?
     private let feedNow: @MainActor () -> ContinuousClock.Instant
@@ -298,7 +299,10 @@ public final class SocialModel {
     public var onShare: (@MainActor (ShareRequest) -> Void)?
     /// Opens your chat with someone in Messages.
     public var onListenToArticle: (@MainActor (SocialPost) -> Void)?
+    var interruptedPost: (title: String, body: String, audience: Audience, attachments: [Attachment])?
     public var onWriteArticle: (@MainActor () -> Void)?
+    @ObservationIgnored public var readerAttachments: (any ReaderAttachmentSource)?
+    public var onStoryReaction: (@MainActor (String) -> Void)?
     public var onMessage: (@MainActor (String) -> Void)?
     /// Opens the editor for your photo, name, bio and links, which Account owns.
     public var onEditProfile: (@MainActor () -> Void)?
@@ -536,7 +540,16 @@ public final class SocialModel {
 
     /// Drops everything that was the signed-in account's: its feeds, its private posts, its lists of
     /// friends and follows, its settings and what For You has shown it.
+    func clearPostActions() {
+        interruptedPost = nil
+        setAsideTimer?.cancel()
+        setAside = nil
+        postUndoTimer?.cancel()
+        postUndo = nil
+    }
+
     func forgetAccount() {
+        clearPostActions()
         eraseSaved()
         friendsFailed = false
         savedOnly = []
@@ -597,6 +610,7 @@ public final class SocialModel {
 
     @discardableResult
     func loadForYou(excludingShown: Bool = false) async -> RefreshOutcome {
+        await commitNotInterested()
         loadingCount += 1
         defer { loadingCount -= 1 }
         do {
@@ -705,6 +719,7 @@ public final class SocialModel {
     }
 
     public func refresh() async {
+        await commitNotInterested()
         showNewPosts()
         await load()
     }
@@ -743,10 +758,52 @@ public final class SocialModel {
         try? await server.markSeen(batch, notInterested: false)
     }
 
+    /// A post taken away as not interesting, held for a few seconds so it can be put back.
+    private(set) var setAside: (post: SocialPost, index: Int?, token: UUID)?
+    private var setAsideTimer: Task<Void, Never>?
+    nonisolated static let undoSeconds: Double = 5
+
     public func notInterested(_ post: SocialPost) async {
-        if lookingOnly(post.id) { return }
+        guard post.audience == .everyone, post.bluesky == nil, !lookingOnly(post.id) else { return }
+        await commitNotInterested()
+        let index = forYou.firstIndex { $0.id == post.id }
         forYou.removeAll { $0.id == post.id }
-        do { try await server.markSeen([post.id], notInterested: true) } catch { notice = (error as? SocialError)?.message }
+        let token = UUID()
+        setAside = (post, index, token)
+        setAsideTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.undoSeconds))
+            guard !Task.isCancelled, self?.setAside?.token == token else { return }
+            await self?.commitNotInterested()
+        }
+    }
+
+    /// Puts it back. The server was never told.
+    func undoNotInterested() {
+        guard let held = setAside else { return }
+        setAside = nil
+        setAsideTimer?.cancel()
+        guard let index = held.index, !forYou.contains(where: { $0.id == held.post.id }),
+              !blockedAuthors.contains(held.post.author.lowercased()), !mutedAuthors.contains(held.post.author.lowercased()) else { return }
+        forYou.insert(held.post, at: min(index, forYou.count))
+    }
+
+    /// Tells the server, once the chance to undo has passed or the feed is about to be read again.
+    func commitNotInterested() async {
+        guard let held = setAside else { return }
+        setAside = nil
+        setAsideTimer = nil
+        do { try await server.markSeen([held.post.id], notInterested: true) } catch { notice = (error as? SocialError)?.message }
+    }
+
+    /// Mute and Block from a post's own menu, where only the username is known.
+    func muteAuthor(_ username: String) async -> Bool {
+        do { return await setMuted(true, try await profile(username)) }
+        catch { notice = Self.message(error); return false }
+    }
+
+    func blockAuthor(_ username: String) async -> Bool {
+        do { return await setBlocked(true, try await profile(username)) }
+        catch { notice = Self.message(error); return false }
     }
 
     // MARK: Posting
@@ -1008,6 +1065,51 @@ public final class SocialModel {
         if mediaCache[path] == nil { mediaOrder.append(path) }
         mediaCache[path] = data
         while mediaOrder.count > Self.mediaCacheSize { mediaCache[mediaOrder.removeFirst()] = nil }
+    }
+
+    // A published post can be retracted. Deletion waits so Undo preserves its ID, files and replies.
+    struct PostUndo {
+        let post: SocialPost
+        let deleting: Bool
+        let token = UUID()
+        let until = Date().addingTimeInterval(SocialModel.undoSeconds)
+    }
+    private(set) var postUndo: PostUndo?
+    private var postUndoTimer: Task<Void, Never>?
+
+    func offerUndo(_ post: SocialPost, deleting: Bool) {
+        guard post.author == me || isWaitingPost(post.id) else { return }
+        guard !deleting || !lookingOnly(post.id), sendingWaiting != post.id else { return }
+        let prior = postUndo
+        postUndoTimer?.cancel()
+        let pending = PostUndo(post: post, deleting: deleting)
+        postUndo = pending
+        if let prior, prior.deleting, prior.post.id != post.id {
+            Task { [weak self] in
+                guard let self, self.me == prior.post.author else { return }
+                await self.delete(prior.post)
+            }
+        }
+        postUndoTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(Self.undoSeconds)) } catch { return }
+            await self?.finishPostUndo(pending.token, undo: false)
+        }
+    }
+
+    func finishPostUndo(_ token: UUID, undo: Bool) async {
+        guard let pending = postUndo, pending.token == token else { return }
+        postUndo = nil
+        postUndoTimer = nil
+        guard pending.deleting != undo else {
+            if isWaitingPost(pending.post.id) { await drainWaiting() }
+            return
+        }
+        let post = pending.post
+        guard post.author == me || isWaitingPost(post.id) else { return }
+        if sendingWaiting == post.id { notice = "This post is already sending."; return }
+        let queued = isWaitingPost(post.id)
+        await delete(post)
+        if queued && !waiting.isEmpty { await drainWaiting() }
     }
 
     public func delete(_ post: SocialPost) async {

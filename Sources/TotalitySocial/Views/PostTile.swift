@@ -10,10 +10,18 @@ struct PostTile: View {
     let post: SocialPost
     let onAuthor: () -> Void
     let onOpen: () -> Void
-    @State private var remindDraft: RemindMeDraft?
+    @State private var showingVersions = false
     @AppStorage(LikeCountsPreference.key) private var hideEverywhere = false
 
     var body: some View {
+        if !model.deletedPostIDs.contains(post.id), !model.deletingPostIDs.contains(post.id),
+           !(model.postUndo?.deleting == true && model.postUndo?.post.id == post.id),
+           model.setAside?.post.id != post.id {
+            card
+        }
+    }
+
+    @ViewBuilder private var card: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
             if let by = post.repostedBy {
@@ -39,23 +47,8 @@ struct PostTile: View {
         .clipShape(shape)
         .contentShape(shape)
         .neumorphic(.raised, in: shape)
-        .contextMenu {
-            if post.bluesky != nil {
-                BlueskyPostMenuItems(model: model, post: post)
-            } else {
-                Button("Remind me", systemImage: "bell") {
-                    let words = MentionText.plain(post.title ?? post.body).trimmingCharacters(in: .whitespacesAndNewlines)
-                    remindDraft = RemindMeDraft(
-                        target: NotificationTarget(module: .social, kind: "post", item: post.id.uuidString),
-                        title: words.isEmpty ? "Post" : String(words.prefix(80)),
-                        source: "Social · " + (post.groupName ?? post.authorName ?? "@" + post.author)
-                    )
-                }
-            }
-        }
-        .sheet(item: $remindDraft) { draft in
-            RemindMeSheet(draft: draft) { remindDraft = nil }
-        }
+        .modifier(PostHold(model: model, post: post))
+        .sheet(isPresented: $showingVersions) { PostVersionsView(model: model, post: post) { showingVersions = false } }
         .accessibilityElement(children: .contain)
     }
 
@@ -130,24 +123,19 @@ struct PostTile: View {
     @ViewBuilder private var words: some View {
         let title = post.title.flatMap { $0.isEmpty ? nil : $0 }
         let textOnly = post.video == nil && post.photos.isEmpty && post.audio == nil
-        if title != nil || !post.body.isEmpty || (textOnly && !post.tags.isEmpty) {
+        if title != nil || !post.body.isEmpty || post.edited || (textOnly && !post.tags.isEmpty) {
             VStack(alignment: .leading, spacing: Space.s2) {
                 if let title {
                     Text(title).font(Typeface.headline).foregroundStyle(Theme.current.textPrimary.color)
+                        .likesOnDoubleTap(onOpen: onOpen) { Task { await model.like(post) } }
                 }
-                if !post.body.isEmpty {
-                    Text(post.body)
-                        .font(Typeface.tileRow)
-                        .foregroundStyle(Theme.current.textPrimary.color)
-                        .lineLimit(textOnly ? 10 : 3)
-                }
+                EditedWords(post: post, lines: textOnly ? 10 : 3, onOpen: onOpen, onLike: { Task { await model.like(post) } }) { showingVersions = true }
                 if textOnly { TagLine(model: model, tags: post.tags) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Space.s4)
             .padding(.bottom, Space.s3)
             .contentShape(Rectangle())
-            .likesOnDoubleTap(onOpen: onOpen) { Task { await model.like(post) } }
         }
     }
 
@@ -208,6 +196,72 @@ struct PostTile: View {
             .onTapGesture(perform: onOpen)
             .accessibilityAddTraits(.isButton)
         }
+    }
+}
+
+/// A post's words with "edited" after them, which opens what it said before.
+struct EditedWords: View {
+    let post: SocialPost
+    let lines: Int
+    let onOpen: () -> Void
+    let onLike: () -> Void
+    let onEdited: () -> Void
+
+    var body: some View {
+        if post.edited {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
+                    if !post.body.isEmpty { words.fixedSize() }
+                    mark
+                }
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    if !post.body.isEmpty { words }
+                    mark
+                }
+            }
+        } else if !post.body.isEmpty {
+            words
+        }
+    }
+
+    private var words: some View {
+        Text(post.body)
+            .font(Typeface.tileRow)
+            .foregroundStyle(Theme.current.textPrimary.color)
+            .lineLimit(lines)
+            .likesOnDoubleTap(onOpen: onOpen, onLike: onLike)
+    }
+
+    private var mark: some View {
+        PostHistoryButton(inline: !post.body.isEmpty, ink: Theme.current.textSecondary.color, open: onEdited)
+    }
+}
+
+struct PostHistoryButton: View {
+    let inline: Bool
+    let ink: Color
+    let open: () -> Void
+
+    var body: some View {
+        Button(inline ? "· edited" : "Edited", action: open)
+            .font(Typeface.caption)
+            .foregroundStyle(ink)
+            .buttonStyle(TextPress())
+            .accessibilityLabel("Edited")
+            .accessibilityHint("Shows earlier versions")
+    }
+}
+
+/// Holding a card gives the same actions as its More menu.
+struct PostHold: ViewModifier {
+    let model: SocialModel
+    let post: SocialPost
+    var onGone: () -> Void = {}
+    var specificPhoto: PostMedia?
+    var checkedPhoto = true
+
+    func body(content: Content) -> some View {
+        PostMoreMenu(model: model, post: post, onGone: onGone, held: AnyView(content), specificPhoto: specificPhoto, checkedPhoto: checkedPhoto)
     }
 }
 
@@ -382,6 +436,8 @@ struct PostActions: View {
     var onCard = false
     let hideLikes: Bool
     var onPhoto = false
+    /// A Bluesky post's own page counts its reposts.
+    var countsReposts = false
     let onComments: () -> Void
 
     private var ink: Color { onPhoto ? PhotoOverlay.ink.color : Theme.current.textPrimary.color }
@@ -403,7 +459,7 @@ struct PostActions: View {
             if post.bluesky != nil {
                 // A repost of a Bluesky post goes to Bluesky (mockup screen 2). Only a post's own page counts them.
                 Button { Task { await model.toggleRepost(post) } } label: {
-                    if onCard { icon("arrow.2.squarepath", on: post.reposted) } else { count("arrow.2.squarepath", post.reposts) }
+                    if onCard && !countsReposts { icon("arrow.2.squarepath", on: post.reposted) } else { count("arrow.2.squarepath", post.reposts) }
                 }
                 .opacity(post.reposted || onCard ? 1 : 0.85)
                 .accessibilityLabel(post.reposted ? "Undo repost on Bluesky" : "Repost on Bluesky")

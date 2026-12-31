@@ -11,6 +11,9 @@ public struct SocialHomeView: View {
     let sharedRevision: @MainActor () -> [UUID]?
     @State private var path = NavigationPath()
     @State private var composing = false
+    #if DEBUG
+    @State private var sampleMenu: SocialPost?
+    #endif
     @State private var publishedPost: UUID?
     /// Friends is Following narrowed to the posts only friends can see (Friends and Close friends).
     @State private var friendsOnly = false
@@ -51,6 +54,7 @@ public struct SocialHomeView: View {
             }
             .background(Backdrop().ignoresSafeArea())
             .noticeBanner($model.notice)
+            .modifier(SocialUndo(model: model))
             // Swiping in from the left edge goes back to the app's home, as in every other module.
             .edgeSwipeBack(onClose)
             .clearsBottomBar()
@@ -88,6 +92,7 @@ public struct SocialHomeView: View {
                             .noticeBanner($model.notice)
                     }
                 }
+                .modifier(SocialUndo(model: model))
                 // Every pushed page has its own Back, so the system's never shows beside it.
                 .hidesNavigationBar()
                 .clearsBottomBar()
@@ -132,6 +137,7 @@ public struct SocialHomeView: View {
         }
         .sheet(isPresented: $composing, onDismiss: openPublishedPost) {
             ComposeView(model: model, onPublished: { post in
+                model.offerUndo(post, deleting: false)
                 publishedPost = post.id
                 composing = false
             }) { composing = false }
@@ -165,6 +171,15 @@ public struct SocialHomeView: View {
         .sheet(isPresented: $showingPrivacy) { SocialSettingsView(model: model, onEditCover: nil) { showingPrivacy = false } }
         #if DEBUG
         .onAppear { openDebugPage() }
+        .overlay(alignment: .top) {
+            if let sampleMenu {
+                ZStack(alignment: .top) {
+                    Color.clear.contentShape(Rectangle()).onTapGesture { self.sampleMenu = nil }
+                    PostMoreMenu(model: model, post: sampleMenu, expanded: true, onGone: { self.sampleMenu = nil })
+                        .padding(.top, Space.s4)
+                }
+            }
+        }
         #endif
         .sheet(isPresented: $showingRequests) { FollowRequestsView(model: model) { showingRequests = false } }
         .modifier(RequestedNavObservers(
@@ -276,6 +291,7 @@ public struct SocialHomeView: View {
     private func openDebugPage() {
         guard let page = model.debugPage else { return }
         model.debugPage = nil
+        model.sampleScreen = page
         switch page {
         case "soc-following": model.feed = .following
         case "soc-friends": model.feed = .following; friendsOnly = true
@@ -284,7 +300,8 @@ public struct SocialHomeView: View {
         case "tag": open(.tag("wasatch"))
         case "soc-privacy": showingPrivacy = true
         case "compose": composing = true
-        case "post", "m-post": if let post = model.forYou.first { open(.post(post.id)) }
+        case "post": if let post = model.forYou.first { open(.post(post.id)) }
+        case "m-post": sampleMenu = model.forYou.first
         case "story": if let ring = model.storyRings.first(where: { $0.author == "ana_reyes" }) { watching = StoryWatch(rings: model.storyRings, author: ring.author) }
         case "story-new": newStory = true
         default: break
@@ -494,9 +511,13 @@ struct PostGrid: View {
         }
     }
 
-    private func card(_ post: SocialPost) -> some View {
-        GridCard(model: model, post: post, layout: layout) { onOpen(post) }
+    @ViewBuilder private func card(_ post: SocialPost) -> some View {
+        if !model.deletedPostIDs.contains(post.id), model.setAside?.post.id != post.id {
+            GridCard(model: model, post: post, layout: layout) { onOpen(post) }
+            .modifier(PostHold(model: model, post: post))
+            .task(id: post.id) { await model.checkEditing(post) }
             .onAppear { onShow(post) }
+        }
     }
 }
 
@@ -506,6 +527,7 @@ struct GridCard: View {
     let post: SocialPost
     var layout = PostGrid.Layout.feed
     let action: () -> Void
+    @State private var showingVersions = false
     @AppStorage(LikeCountsPreference.key) private var hideEverywhere = false
 
     var body: some View {
@@ -515,45 +537,53 @@ struct GridCard: View {
         let radius = compact ? Radius.sm : (profileCard ? Radius.tile : Radius.md)
         let padding = compact ? Space.s1 : (profileCard && !post.media.isEmpty ? Space.s2 : Space.s3)
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        VStack(alignment: .leading, spacing: Space.s2) {
-            if !post.media.isEmpty { GridCover(model: model, post: post, portrait: compact) }
-            if let by = post.repostedBy { RepostedLine(by: by, me: model.me) }
-            if post.audience != .everyone { AudienceTag(audience: post.audience) }
-            if let title = post.title, !title.isEmpty {
-                Text(title).font(post.isArticle && !profileCard ? .system(.title3, design: .serif, weight: .bold) : Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color).lineLimit(3)
-                if post.isArticle {
-                    ArticleFeedSummary(post: post)
-                } else if !post.body.isEmpty {
-                    Text(post.body).font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(4)
-                }
-            } else if !post.body.isEmpty || post.media.isEmpty {
-                Text(post.body).font(profileCard && !post.media.isEmpty ? Typeface.caption : Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color).lineLimit(post.media.isEmpty ? 8 : 3)
-            }
-            TagLine(model: model, tags: post.tags)
-            HStack(spacing: Space.s2) {
-                VStack(alignment: .leading, spacing: 0) {
-                    if let group = post.groupName {
-                        Text(group).font(Typeface.micro.weight(.semibold)).foregroundStyle(theme.textPrimary.color)
+        VStack(alignment: .leading, spacing: Space.s1) {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                if !post.media.isEmpty { GridCover(model: model, post: post, portrait: compact) }
+                if let by = post.repostedBy { RepostedLine(by: by, me: model.me) }
+                if post.audience != .everyone { AudienceTag(audience: post.audience) }
+                if let title = post.title, !title.isEmpty {
+                    Text(title).font(post.isArticle && !profileCard ? .system(.title3, design: .serif, weight: .bold) : Typeface.headline)
+                        .foregroundStyle(theme.textPrimary.color).lineLimit(3)
+                    if post.isArticle {
+                        ArticleFeedSummary(post: post)
+                    } else if !post.body.isEmpty {
+                        Text(post.body).font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(4)
                     }
-                    Text((post.groupName == nil ? "" : "by ") + Handle.display(post.author))
+                } else if !post.body.isEmpty || post.media.isEmpty {
+                    Text(post.body).font(profileCard && !post.media.isEmpty ? Typeface.caption : Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color).lineLimit(post.media.isEmpty ? 8 : 3)
                 }
-                .lineLimit(1)
-                Spacer(minLength: Space.s1)
-                Label(LikeText.count(post, hideEverywhere: hideEverywhere), systemImage: post.liked ? "heart.fill" : "heart")
-                    .labelStyle(.titleAndIcon)
+                if post.bluesky != nil { Text("Bluesky").font(Typeface.caption).foregroundStyle(theme.textSecondary.color) }
+                TagLine(model: model, tags: post.tags)
+                HStack(spacing: Space.s2) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let group = post.groupName {
+                            Text(group).font(Typeface.micro.weight(.semibold)).foregroundStyle(theme.textPrimary.color)
+                        }
+                        Text((post.groupName == nil ? "" : "by ") + Handle.display(post.author))
+                    }
+                    .lineLimit(1)
+                    Spacer(minLength: Space.s1)
+                    Label(LikeText.count(post, hideEverywhere: hideEverywhere), systemImage: post.liked ? "heart.fill" : "heart")
+                        .labelStyle(.titleAndIcon)
+                }
+                .font(Typeface.micro)
+                .foregroundStyle(theme.textSecondary.color)
             }
-            .font(Typeface.micro)
-            .foregroundStyle(theme.textSecondary.color)
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .neumorphic(.raised, in: shape)
+            .contentShape(shape)
+            .likesOnDoubleTap(onOpen: action) { Task { await model.like(post) } }
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Opens the post. Double tap likes it.")
+            if post.edited {
+                PostHistoryButton(inline: false, ink: theme.textSecondary.color) { showingVersions = true }
+                    .padding(.horizontal, padding)
+                    .sheet(isPresented: $showingVersions) { PostVersionsView(model: model, post: post) { showingVersions = false } }
+            }
         }
-        .padding(padding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .neumorphic(.raised, in: shape)
-        .contentShape(shape)
-        .likesOnDoubleTap(onOpen: action) { Task { await model.like(post) } }
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Opens the post. Double tap likes it.")
     }
 }
 
