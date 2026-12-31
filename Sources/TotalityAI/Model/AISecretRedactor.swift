@@ -19,6 +19,9 @@ public enum AISecretRedactor {
             // Keep the label ("Password: ") and hide the rest of the line, which may be several words.
             ns.substring(with: match.range(at: 1)) + mask
         }
+        result = replace(spokenPassword, in: result) { match, ns in
+            ns.substring(with: match.range(at: 1)) + mask
+        }
         result = replace(labelledWord, in: result) { match, ns in
             ns.substring(with: match.range(at: 1)) + mask
         }
@@ -36,7 +39,11 @@ public enum AISecretRedactor {
 
     // "password: correct horse battery staple", "API key = sk-…": the rest of the line.
     private static let labelledPhrase = try! NSRegularExpression(
-        pattern: #"(?i)\b((?:password|passphrase|api key|secret key|secret|recovery key|private key)\s*(?:is\s*)?[:=\-]\s*)[^\n]+"#)
+        pattern: #"(?i)\b((?:password|passphrase|pwd|pw|api key|secret key|secret|recovery key|private key)\s*(?:is\s*)?[:=\-]\s*)[^\n]+"#)
+    // "My password is hunter2", "the passcode for the gate is 4821": the word after. Words that say something
+    // about a password ("is wrong", "is on the fridge") stay.
+    private static let spokenPassword = try! NSRegularExpression(
+        pattern: #"(?i)\b((?:password|passphrase|passcode|pwd|pin)(?:\s+(?:for|to|on|of)\s+[^\n.:]{1,30}?)?\s+(?:is|was)\s+)(?!(?:not|no|wrong|incorrect|on|in|at|the|a|an|too|required|expired|still|my|your|our|their|for|to|reset|changed|saved|stored|missing|correct|right|the same|weak|strong|being|now|also|very|fine|hidden|one|that)\b|\[)[^\s,;]+"#)
     // "PIN: 4821", "passcode - 1234": one word.
     private static let labelledWord = try! NSRegularExpression(
         pattern: #"(?i)\b((?:pin|passcode|code)\s*[:=]\s*)[^\s,;]+"#)
