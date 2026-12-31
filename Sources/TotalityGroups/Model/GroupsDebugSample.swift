@@ -12,7 +12,7 @@ extension GroupsModel {
             template: .club,
             showStatus: false,
             channels: [channel],
-            members: []
+            members: Self.debugMembers
         )
         groups = [sampleGroup]
         verified.insert(Self.pair(sampleGroup.room, channel))
@@ -47,6 +47,10 @@ extension GroupsModel {
         phase = .ready
     }
 
+    /// Trail Crew's made-up people, so no sheet says it has none.
+    static let debugMembers = [GroupMember(username: "mckay", role: .owner)]
+        + ["dana", "priya", "sam", "naomi", "eli"].enumerated().map { GroupMember(username: $1, role: $0 == 0 ? .admin : .member) }
+
     nonisolated public static func docsLaunchState(_ state: String) -> String {
         switch state {
         case "new": "empty"
@@ -68,15 +72,12 @@ extension GroupsModel {
             GroupChannel(room: "!sample-forum:totality.app", name: "forum", order: 2, kind: .forum),
             GroupChannel(room: "!sample-calendar:totality.app", name: "calendar", order: 3, kind: .calendar),
         ]
-        let members = ["dana", "priya", "sam", "naomi", "eli"].enumerated().map {
-            GroupMember(username: $1, role: $0 == 0 ? .admin : .member)
-        }
         let folder = GroupDoc(room: "!sample-doc-trip:totality.app", docKind: .reader, order: 0)
         let notes = GroupDoc(room: "!sample-doc-notes:totality.app", docKind: .reader, order: 1)
         let garden = GroupDoc(room: "!sample-doc-garden:totality.app", docKind: .database, order: 2)
         let packing = GroupDoc(room: "!sample-doc-packing:totality.app", docKind: .list, order: 3)
         groups = [Group(room: room, name: "Trail Crew", template: .club, showStatus: false, channels: channels,
-                        members: [GroupMember(username: "mckay", role: .owner)] + members)]
+                        members: Self.debugMembers)]
         groups[0].docs = [folder, notes, garden, packing]
         debugSignIn(as: "mckay")
         for channel in channels { verified.insert(Self.pair(room, channel)) }

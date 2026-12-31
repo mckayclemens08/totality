@@ -416,6 +416,18 @@ extension GroupsModel {
     }
 
     /// One save at a time, always of the latest, so an older copy never lands after a newer one.
+    /// A channel or doc this person was removed from leaves the saved copy, with what was in it.
+    func dropSaved(_ room: String, of group: String) {
+        guard let saved = savedGroups[group],
+              saved.channels.contains(where: { $0.room == room }) || saved.docs?.contains(where: { $0.room == room }) == true else { return }
+        var copy = saved.keeping { $0.room != room }
+        copy.docs = saved.docs?.filter { $0.room != room }
+        copy.retainAccess(from: saved)
+        savedGroups[group] = copy
+        savedLostAccess = true
+        saveSaved()
+    }
+
     func saveSaved() {
         guard !closed, let store = snapshotStore, savedIsRead else { return }
         savedNeedsSaving = true

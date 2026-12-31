@@ -1231,6 +1231,7 @@ public final class MessagesModel {
     }
 
     public func forgetManagedChat(_ id: String) {
+        dropKept(of: id)
         managedChats[id] = nil
         if pendingContactDraft?.chat == id { pendingContactDraft = nil }
         if requestedChat == id { requestedChat = nil }

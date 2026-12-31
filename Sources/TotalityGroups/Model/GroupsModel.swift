@@ -1037,6 +1037,8 @@ public final class GroupsModel {
             calendars = fresh
             calendarFailures = failures
             agentBoards = agentBoards.filter { fresh[$0.key] != nil }
+            await forgetLostRooms(groups)
+            guard !closed, number == loadNumber else { return result }
             updateSaved()
             await updateReminders()
             if !closed, number == loadNumber { await answerStandingAgentRequests() }
@@ -1365,6 +1367,11 @@ public final class GroupsModel {
     func clearChannelCopies(_ id: String) {
         loadNumber += 1
         refreshing = false
+        dropChannelCopies(id)
+    }
+
+    /// The same without setting aside a refresh that's on its way.
+    func dropChannelCopies(_ id: String) {
         wikis[id] = nil
         wikiFailures.remove(id)
         calendars[id] = nil

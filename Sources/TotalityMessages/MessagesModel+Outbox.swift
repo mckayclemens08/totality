@@ -58,7 +58,7 @@ extension MessagesModel {
         return made
     }
 
-    private func saveFiles(_ files: [WaitingFile]) {
+    func saveFiles(_ files: [WaitingFile]) {
         guard files != waitingFiles else { return }
         waitingFiles = files
         do { try service?.composerStore?.write(files.isEmpty ? nil : JSONEncoder().encode(files), as: "waiting-files") }
@@ -105,6 +105,23 @@ extension MessagesModel {
             guard generation == session, error as? MessagesError != .offline else { return false }
             delivery.stopWaiting(file.id, because: Self.describe(error))
             return true
+        }
+    }
+}
+
+extension MessagesModel {
+    /// What was typed or queued for a room this person is no longer in: nothing of it goes or stays.
+    func dropKept(of room: String) {
+        let threads = Set(localPosts.filter { $0.room == room }.compactMap(\.thread)
+            + waitingFiles.filter { $0.room == room }.compactMap(\.thread))
+        if localPosts.contains(where: { $0.room == room }) {
+            do { try savePosts(localPosts.filter { $0.room != room }) } catch { localPosts.removeAll { $0.room == room } }
+        }
+        if waitingFiles.contains(where: { $0.room == room }) { saveFiles(waitingFiles.filter { $0.room != room }) }
+        parkedOutbox[room] = nil
+        liveChats.removeAll { $0.model?.chatID == room }
+        for thread in [String?.none] + threads.map(Optional.some) {
+            try? service?.composerStore?.scoped(room: room, thread: thread).erase()
         }
     }
 }

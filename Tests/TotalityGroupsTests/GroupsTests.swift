@@ -33,7 +33,7 @@ final class FakeRooms: GroupRooms {
     var beforeDocClaimPost: (@MainActor (String, GroupPost) async -> Void)?
 
     func membershipChange(in room: String) async -> GroupMembershipChange? {
-        changes[me]?[room]
+        offline ? nil : changes[me]?[room]
     }
 
     var unknownMembership: Set<String> = []

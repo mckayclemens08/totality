@@ -374,8 +374,10 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
     }
 
     func forget(_ id: String) async throws {
-        try await room(id).forget()
+        // Copies and alerts go even if the server can't be told to forget it yet.
         messages.forgetManagedChat(id)
+        await MessagesNotifications.clearAlerts(room: id)
+        try await room(id).forget()
     }
 
     // The SDK member cache may lag a kick or omit a recent invite.

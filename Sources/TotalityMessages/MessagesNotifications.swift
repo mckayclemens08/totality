@@ -167,6 +167,12 @@ public final class MessagesNotifications: NotificationSource {
         if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale) }
     }
 
+    /// Takes down every alert a room left on the screen, once this person is out of it.
+    public nonisolated static func clearAlerts(room: String) async {
+        await clearDelivered(readChats: [room])
+        await clearCallAlerts(room: room)
+    }
+
     nonisolated static func isCallAlert(_ info: [AnyHashable: Any], room: String) -> Bool {
         guard let target = NotificationTarget(userInfo: info) else { return false }
         return target.module == .messages && target.kind == "call" && target.item == room
