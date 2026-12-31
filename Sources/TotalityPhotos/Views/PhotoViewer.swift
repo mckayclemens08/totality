@@ -2,13 +2,17 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// One photo, full screen. Swipe or use the arrows to move between photos, pinch or double-tap to zoom,
-/// and swipe down to close. The thumbnail shows at once, and the original replaces it once it's opened.
+/// One photo, full screen on black. Swipe or use the arrows to move between photos, pinch or double-tap to zoom,
+/// swipe up for its info and down to close. The thumbnail shows at once, and the original replaces it once it's opened.
 struct PhotoViewer: View {
     let model: PhotosModel
     let scope: PhotosModel.Scope
     let start: UUID
+    /// Closes the viewer and starts selecting with this photo picked.
+    var onSelect: ((UUID) -> Void)? = nil
     let onClose: () -> Void
+    /// The camera and place of the photo on screen, read from its sealed original on this device.
+    @State private var info: (id: UUID, value: PhotoImport.Info)?
     @State private var current: UUID?
     /// The photos when the viewer opened, so one moved out of this scope doesn't jump the pages.
     @State private var shown: [UUID] = []
@@ -27,10 +31,26 @@ struct PhotoViewer: View {
 
     var body: some View {
         let items = items
-        MediaViewer(items.map(viewed), current: currentID, onClose: onClose, onShare: shareAction(items)) { media in
+        MediaViewer(items.map(viewed), current: currentID, onClose: onClose) { media in
             if let item = items.first(where: { $0.id.uuidString == media.id }) { page(item) }
         } controls: { media in
-            if let item = items.first(where: { $0.id.uuidString == media.id }) { actions(item) }
+            if let item = items.first(where: { $0.id.uuidString == media.id }) { foot(item) }
+        }
+        .onBlack { media in
+            if let item = items.first(where: { $0.id.uuidString == media.id }) { moreItems(item) }
+        }
+        #if os(iOS)
+        .statusBarHidden()
+        #endif
+        .task(id: current) {
+            guard let item = items.first(where: { $0.id == current }), let value = await model.info(item),
+                  !Task.isCancelled else { return }
+            info = (item.id, value)
+        }
+        .alert("Photos", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
+            Button("OK", role: .cancel) { model.notice = nil }
+        } message: {
+            Text(model.notice ?? "")
         }
         .onAppear {
             shown = model.items(in: scope).map(\.id)
@@ -73,7 +93,8 @@ struct PhotoViewer: View {
                     showingInfo = true
                 })
         } else {
-            ZoomablePhoto(model: model, item: item, onClose: onClose)
+            ZoomablePhoto(model: model, item: item, onClose: onClose,
+                          onSwipeUp: scope == .recentlyDeleted ? nil : { showingInfo = true })
         }
     }
 
@@ -81,84 +102,103 @@ struct PhotoViewer: View {
         scope == .recentlyDeleted ? "Delete this photo permanently?" : "Delete this photo?"
     }
 
-    /// The caption is the title when there is one, with the date beneath it.
+    /// The album it's in names it, with the date beneath. With no album, the date is the name.
     private func viewed(_ item: PhotoItem) -> ViewedMedia {
-        let day = item.date.formatted(date: .abbreviated, time: .omitted), time = item.date.formatted(date: .omitted, time: .shortened)
-        let caption = item.details.caption.flatMap { $0.isEmpty ? nil : $0 }
-        return ViewedMedia(id: item.id.uuidString, title: caption ?? day, detail: caption == nil ? time : "\(day) · \(time)", isSealed: true)
+        let title = model.viewerTitle(item)
+        return ViewedMedia(id: item.id.uuidString, title: title.name, detail: title.detail, isSealed: true)
     }
 
     private var currentID: Binding<String?> {
         Binding(get: { current?.uuidString }, set: { current = $0.flatMap(UUID.init(uuidString:)) })
     }
 
-    private func shareAction(_ items: [PhotoItem]) -> (() -> Void)? {
-        guard scope != .recentlyDeleted, model.sender != nil, let item = items.first(where: { $0.id == current }) else { return nil }
-        return { sharingItem = item }
+    /// The caption, where and with what it was taken, then the actions.
+    private func foot(_ item: PhotoItem) -> some View {
+        let line = info?.id == item.id ? info?.value.line : nil
+        return VStack(alignment: .leading, spacing: Space.s3) {
+            VStack(alignment: .leading, spacing: Space.s1) {
+                if let caption = item.details.caption, !caption.isEmpty {
+                    Text(caption).font(Typeface.body).lineLimit(3)
+                }
+                if let line {
+                    Text(line).font(Typeface.callout).foregroundStyle(PhotoOverlay.secondaryInk.color)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack {
+                if scope == .recentlyDeleted {
+                    actionButton("Restore", systemImage: "arrow.uturn.backward") {
+                        Task { await model.restore(item); closeIfGone() }
+                    }
+                    Spacer()
+                    actionButton("Delete permanently", systemImage: "trash") { confirmingDelete = true }
+                } else {
+                    if model.sender != nil {
+                        actionButton("Share", systemImage: "square.and.arrow.up") { sharingItem = item }
+                        Spacer()
+                    }
+                    actionButton(item.details.favourite ? "Remove from Favorites" : "Favorite",
+                                 systemImage: item.details.favourite ? "heart.fill" : "heart") {
+                        Task { await model.toggleFavourite(item) }
+                    }
+                    Spacer()
+                    albumMenu(item)
+                    Spacer()
+                    actionButton("Delete", systemImage: "trash") { confirmingDelete = true }
+                }
+            }
+            .padding(.horizontal, Space.s4)
+        }
     }
 
-    private func actions(_ item: PhotoItem) -> some View {
-        let theme = Theme.current
-        // Packed together in one raised capsule, so six buttons fit a phone with room to spare.
-        return HStack(spacing: Space.s1) {
-            if scope == .recentlyDeleted {
-                actionButton("Restore", systemImage: "arrow.uturn.backward") {
-                    Task { await model.restore(item); closeIfGone() }
-                }
-                actionButton("Delete permanently", systemImage: "trash") { confirmingDelete = true }
-            } else {
-                actionButton(item.details.favourite ? "Unfavourite" : "Favourite",
-                             systemImage: item.details.favourite ? "heart.fill" : "heart",
-                             tint: item.details.favourite ? theme.accent.color : nil) {
-                    Task { await model.toggleFavourite(item) }
-                }
-                actionButton("Info", systemImage: "info.circle") { showingInfo = true }
+    @ViewBuilder private func moreItems(_ item: PhotoItem) -> some View {
+        if scope != .recentlyDeleted {
+            Section("End-to-end encrypted") {
+                Button("Save to iPhone", systemImage: "square.and.arrow.down") { confirmingSave = true }
+                    .disabled(isSaving)
                 if model.taskMaker != nil {
-                    actionButton("Add to Tasks", systemImage: "checkmark.circle") {
-                        let when = item.date.formatted(date: .abbreviated, time: .shortened)
-                        taskDraft = TaskDraft(
-                            title: "",
-                            source: TaskSource(
-                                module: .photos, itemID: item.id.uuidString,
-                                title: item.details.isVideo ? "Video" : "Photo", detail: when
-                            )
-                        )
-                    }
+                    Button("Add to Tasks", systemImage: "checklist") { addToTasks(item) }
                 }
-                albumMenu(item)
-                if isSaving {
-                    ProgressView().frame(width: Self.actionSize, height: Self.actionSize).accessibilityLabel("Saving to Photos")
-                } else {
-                    actionButton("Save to Photos", systemImage: "square.and.arrow.down") { confirmingSave = true }
+                Button("Info", systemImage: "info.circle") { showingInfo = true }
+                Button("Edit caption", systemImage: "square.and.pencil") { showingInfo = true }
+                if let onSelect {
+                    Button("Select", systemImage: "checkmark.circle") { onSelect(item.id) }
                 }
-                actionButton("Delete", systemImage: "trash") { confirmingDelete = true }
             }
         }
-        .padding(.horizontal, Space.s3)
-        .padding(.vertical, Space.s1)
-        .neumorphic(.raised, in: Capsule())
     }
 
-    private func actionButton(_ label: String, systemImage: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {
-        let theme = Theme.current
-        return Button(action: action) {
-            Image(systemName: systemImage)
-                .font(Typeface.body.weight(.semibold))
-                .foregroundStyle(tint ?? theme.textSecondary.color)
-                .fixedIcon()
-                .frame(width: Self.actionSize, height: Self.actionSize)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+    private func addToTasks(_ item: PhotoItem) {
+        let when = item.date.formatted(date: .abbreviated, time: .shortened)
+        taskDraft = TaskDraft(
+            title: "",
+            source: TaskSource(
+                module: .photos, itemID: item.id.uuidString,
+                title: item.details.isVideo ? "Video" : "Photo", detail: when
+            )
+        )
+    }
+
+    private func actionButton(_ label: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { actionIcon(systemImage) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+    }
+
+    private func actionIcon(_ systemImage: String) -> some View {
+        Image(systemName: systemImage)
+            .font(Typeface.title)
+            .foregroundStyle(PhotoOverlay.ink.color)
+            .fixedIcon()
+            .frame(width: Self.actionSize, height: Self.actionSize)
+            .contentShape(Rectangle())
     }
 
     /// Apple's smallest comfortable tap target.
     private static let actionSize: CGFloat = Space.s6 + Space.s3
 
     private func albumMenu(_ item: PhotoItem) -> some View {
-        let theme = Theme.current
-        return Menu {
+        Menu {
             if model.albums.isEmpty {
                 Text("Make an album in Albums first.")
             }
@@ -171,11 +211,7 @@ struct PhotoViewer: View {
                 }
             }
         } label: {
-            Image(systemName: "rectangle.stack.badge.plus")
-                .font(Typeface.body.weight(.semibold))
-                .foregroundStyle(theme.textSecondary.color)
-                .fixedIcon()
-                .frame(width: Self.actionSize, height: Self.actionSize)
+            actionIcon("rectangle.stack.badge.plus")
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -241,6 +277,7 @@ struct ZoomablePhoto: View {
     let model: PhotosModel
     let item: PhotoItem
     let onClose: () -> Void
+    var onSwipeUp: (() -> Void)? = nil
     @State private var full: CGImage?
     @State private var thumbnail: CGImage?
     @State private var failed = false
@@ -251,7 +288,7 @@ struct ZoomablePhoto: View {
         let theme = Theme.current
         GeometryReader { geometry in
             ZStack {
-                Zoomable(onClose: onClose) {
+                Zoomable(onClose: onClose, onSwipeUp: onSwipeUp) {
                     ZStack {
                         if let image = full ?? thumbnail ?? model.cachedThumbnail(item) {
                             Image(decorative: image, scale: 1)
@@ -310,5 +347,16 @@ struct ZoomablePhoto: View {
                 }
             }
         }
+    }
+}
+
+extension PhotosModel {
+    /// What the viewer's top says: the album it's in over the date and time, or else the date over the time.
+    func viewerTitle(_ item: PhotoItem) -> (name: String, detail: String) {
+        let day = item.date.formatted(.dateTime.month(.abbreviated).day())
+        let time = item.date.formatted(date: .omitted, time: .shortened)
+        let inAlbum = item.details.albumIDs.lazy.compactMap { self.album($0) }.first
+        if let inAlbum { return (inAlbum.name, "\(day), \(time)") }
+        return (item.date.formatted(date: .abbreviated, time: .omitted), time)
     }
 }
