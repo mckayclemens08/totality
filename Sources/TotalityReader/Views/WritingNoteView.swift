@@ -259,7 +259,8 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
                 save: { draft in
                     try await model.saveArticleDraft(item.id, draft: draft)
                     articleDraft = draft
-                }
+                },
+                onTitle: { title = $0 }
             )
         }
         .sheet(isPresented: $showsSettings, onDismiss: {
@@ -422,7 +423,12 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
                 case "cite": showsCite = true
                 case "versions": showsVersions = true
                 case "export": showsExport = true
-                case "publish": showsArticle = true
+                case "publish":
+                    var sample = ArticleDraft()
+                    sample.tags = "winter uintas"
+                    sample.cover = DebugSampleAssets.picture("dawn4")
+                    articleDraft = sample
+                    showsArticle = true
                 default: break
                 }
                 model.debugPDFRoute = nil

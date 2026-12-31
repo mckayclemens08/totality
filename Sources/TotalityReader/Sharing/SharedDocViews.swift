@@ -58,7 +58,7 @@ struct SharedDocsList<Header: View>: View {
                 ForEach(Array(shared.docs.enumerated()), id: \.element.id) { index, doc in
                     NavigationLink(value: ReaderRoute.sharedDoc(doc.room)) {
                         HStack(spacing: Space.s3) {
-                            SharedDocIcon(tone: index)
+                            SharedDocIcon(key: doc.room)
                             VStack(alignment: .leading, spacing: Space.s1) {
                                 Text(rowTitle(for: doc))
                                     .font(Typeface.headline)
@@ -115,10 +115,10 @@ private struct InviteRow: View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
             HStack(spacing: Space.s3) {
-                SharedDocIcon(tone: 0)
+                SharedDocIcon(key: invite.room)
                 VStack(alignment: .leading, spacing: Space.s1) {
                     // Its title is sealed until accepted, so only who sent it is known.
-                    Text(invite.inviter.map { "\(shared.name(of: $0)) shared a doc with you" } ?? "A doc was shared with you")
+                    Text(invite.inviter.map { "\(shared.firstName(of: $0)) shared a doc with you" } ?? "A doc was shared with you")
                         .font(Typeface.headline)
                         .foregroundStyle(theme.textPrimary.color)
                     Text("Declining is quiet: they aren't told.")
@@ -143,7 +143,8 @@ private struct InviteRow: View {
 }
 
 private struct SharedDocIcon: View {
-    let tone: Int
+    /// The doc's room, so its color is its own wherever it stands in the list.
+    let key: String
 
     var body: some View {
         Image(systemName: "doc.text")
@@ -151,7 +152,7 @@ private struct SharedDocIcon: View {
             .foregroundStyle(Theme.light.accentOn.color)
             .fixedIcon()
             .frame(width: Space.s7, height: Space.s7)
-            .background(CoverTone.all[tone % CoverTone.all.count].color, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+            .background(CoverTone.tone(for: key).color, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
             .accessibilityHidden(true)
     }
 }
@@ -190,7 +191,7 @@ extension SharedDocsModel {
     var people: SharingPeople { SharingPeople(own: own, name: name(of:), photo: photo(of:)) }
 }
 
-/// Who a doc is shared with, and the owner's controls.
+/// Who a doc is shared with, and what can be done about it: the doc's Share sheet.
 struct SharedPeopleSheet: View {
     let model: ReaderModel
     let shared: SharedDocsModel
@@ -198,29 +199,98 @@ struct SharedPeopleSheet: View {
     let onInvite: () -> Void
     let onGone: () -> Void
     let onDone: () -> Void
+    @Environment(\.groupDocPresenter) private var groupDocPresenter
     @State private var confirmLeave = false
     @State private var confirmStop = false
+    @State private var removing: String?
+    @State private var toGroup: GroupDocText?
 
     var body: some View {
+        let theme = Theme.current
         let doc = shared.doc(room)
         let isOwner = shared.isOwner(room)
-        SharedPeopleList(
-            title: doc?.displayTitle ?? "", members: doc?.members ?? [], people: shared.people, isOwner: isOwner,
-            removal: { "\($0) stops getting changes and can't read anything written after this. What \($0) already saw stays on their devices." },
-            onInvite: onInvite,
-            onMakeOwner: { person in Task { await shared.setRole(.owner, for: person, in: room) } },
-            onChange: { person, role in Task { await shared.setRole(role, for: person, in: room) } },
-            onRemove: { person in Task { await shared.remove(person, from: room) } }, onDone: onDone
-        ) {
-            if isOwner {
-                HandOverAndLeaveButton("doc", title: doc?.displayTitle ?? "this doc", members: doc?.members ?? [], people: shared.people) { person in
-                    Task { if await shared.handOverAndLeave(room, to: person) { onDone(); onGone() } }
+        let others = (doc?.members ?? []).filter { $0.username != shared.own }
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: Space.s3) {
+                    if !others.isEmpty {
+                        GlassGroup {
+                            ForEach(others) { member in
+                                if member.id != others.first?.id { RowLine() }
+                                HStack(spacing: Space.s3) {
+                                    PersonFace(photo: shared.photo(of: member.username), name: shared.name(of: member.username),
+                                               diameter: Metric.headerButton)
+                                    Text(shared.name(of: member.username)).font(Typeface.headline)
+                                    Spacer(minLength: Space.s2)
+                                    role(of: member, isOwner: isOwner)
+                                }
+                                .padding(.vertical, Space.s3)
+                                .accessibilityElement(children: .combine)
+                            }
+                        }
+                    }
+                    if isOwner {
+                        HeaderPill("Add people", systemImage: "plus", expands: true, action: onInvite)
+                    }
+                    GlassGroup {
+                        HStack {
+                            Text("Photos go along too")
+                            Spacer()
+                            Image(systemName: "checkmark").foregroundStyle(theme.success.color).accessibilityHidden(true)
+                        }
+                        .frame(minHeight: Metric.headerButton)
+                        .padding(.vertical, Space.s1)
+                        RowLine()
+                        row(isOwner ? "Stop sharing" : "Leave this doc") {
+                            if isOwner { confirmStop = true } else { confirmLeave = true }
+                        }
+                        if isOwner, groupDocPresenter != nil, doc?.isComplete == true {
+                            RowLine()
+                            row("Put it in a group", chevron: true) {
+                                Task {
+                                    // Read from the room now: no answer means no.
+                                    if let copy = await shared.freshOwnText(room) { toGroup = copy }
+                                    else { shared.notice = "Can’t check right now. Try again." ; onDone() }
+                                }
+                            }
+                        }
+                    }
                 }
-                HeaderPill("Stop sharing for everyone", expands: true, isDestructive: true) { confirmStop = true }
-            } else {
-                HeaderPill("Leave this doc", expands: true, isDestructive: true) { confirmLeave = true }
+                .font(Typeface.body)
+                .foregroundStyle(theme.textPrimary.color)
+                .padding(Space.s4)
+                .fitsSheet()
+            }
+            .background(Backdrop())
+            .sheetHeader("Share", onClose: onDone) {
+                if isOwner, let doc, doc.members.contains(where: { $0.role.canEdit && !$0.isInvited && $0.username != shared.own }) {
+                    HeaderMenu("More", systemImage: "ellipsis") {
+                        Menu("Hand over and leave") {
+                            ForEach(doc.members.filter { $0.role.canEdit && !$0.isInvited && $0.username != shared.own }) { heir in
+                                Button(shared.name(of: heir.username)) {
+                                    Task { if await shared.handOverAndLeave(room, to: heir.username) { onDone(); onGone() } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .sheet(item: $toGroup) { copy in groupDocPresenter?(copy.title, copy.text) }
+            .confirmationDialog(
+                "Remove \(removing.map(shared.name(of:)) ?? "")?",
+                isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible
+            ) {
+                Button("Remove", role: .destructive) {
+                    if let removing { Task { await shared.remove(removing, from: room) } }
+                    removing = nil
+                }
+            } message: {
+                let name = removing.map(shared.name(of:)) ?? "They"
+                Text("\(name) stops getting changes and can't read anything written after this. What \(name) already saw stays on their devices.")
             }
         }
+        .underGrabber()
+        .presentationDragIndicator(.visible)
         .confirmationDialog("Leave \(doc?.displayTitle ?? "this doc")?", isPresented: $confirmLeave, titleVisibility: .visible) {
             Button("Leave", role: .destructive) { Task { if await shared.leave(room) { onDone(); onGone() } } }
             Button("Save to my Reader and leave") {
@@ -254,4 +324,44 @@ struct SharedPeopleSheet: View {
                 : "This removes the unopenable shared room from everyone's Shared list.")
         }
     }
+
+    @ViewBuilder private func role(of member: SharedRoomMember, isOwner: Bool) -> some View {
+        let words = member.isInvited ? "Invited" : member.role.name
+        let label = Text(words).font(Typeface.callout).foregroundStyle(Theme.current.textSecondary.color)
+        if isOwner {
+            Menu {
+                Picker("Role", selection: Binding(get: { member.role }, set: { role in
+                    Task { await shared.setRole(role, for: member.username, in: room) }
+                })) {
+                    Text(SharedRole.editor.name).tag(SharedRole.editor)
+                    Text(SharedRole.viewer.name).tag(SharedRole.viewer)
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+                if !member.isInvited, member.role.canEdit {
+                    Button("Make owner") { Task { await shared.setRole(.owner, for: member.username, in: room) } }
+                }
+                Button(member.isInvited ? "Take back invitation" : "Remove", role: .destructive) { removing = member.username }
+            } label: {
+                label.frame(minHeight: Metric.headerButton).contentShape(Rectangle())
+            }
+        } else {
+            label
+        }
+    }
+
+    private func row(_ name: String, chevron: Bool = false, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(name)
+                Spacer()
+                if chevron { Chevron() }
+            }
+            .frame(minHeight: Metric.headerButton)
+            .padding(.vertical, Space.s1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
 }

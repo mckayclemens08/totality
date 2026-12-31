@@ -44,6 +44,8 @@ struct ReaderItemView: View {
     @State private var readingSection: String?
     @State private var groupFile: ReaderAttachment?
     @Environment(\.groupFilePresenter) private var groupFilePresenter
+    @Environment(\.groupDocPresenter) private var groupDocPresenter
+    @State private var groupText: GroupDocText?
     @State private var chatShare: ShareRequest?
     @State private var preparingShare = false
     @State private var sharingWithPeople = false
@@ -99,8 +101,8 @@ struct ReaderItemView: View {
                 onPerson: model.shared?.isAvailable == true ? { closeShare { sharingWithPeople = true } } : nil,
                 onChat: chatSharePresenter != nil && model.attachment(for: item.id) != nil
                     ? { closeShare { preparingShare = true } } : nil,
-                onGroup: groupFilePresenter != nil && model.attachment(for: item.id) != nil
-                    ? { closeShare { groupFile = model.attachment(for: item.id) } } : nil
+                onGroup: groupDocPresenter != nil && item.kind == .note
+                    ? { closeShare { Task { groupText = await model.groupText(of: item) } } } : nil
             )
         }
         .sheet(isPresented: $moving) {
@@ -109,6 +111,7 @@ struct ReaderItemView: View {
             }
         }
         .sheet(item: $groupFile) { file in groupFilePresenter?(file) }
+        .sheet(item: $groupText) { copy in groupDocPresenter?(copy.title, copy.text) }
         .sheet(isPresented: $sharingWithPeople) {
             if let shared = model.shared {
                 ShareDocSheet(model: model, shared: shared, target: .item(item)) { room in

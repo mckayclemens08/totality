@@ -310,6 +310,8 @@ public final class SocialModel {
     public var onShare: (@MainActor (ShareRequest) -> Void)?
     /// Opens your chat with someone in Messages.
     public var onListenToArticle: (@MainActor (SocialPost) -> Void)?
+    /// Opens the doc an article was published from.
+    @ObservationIgnored public var onUpdateArticle: (@MainActor (SocialPost) -> Void)?
     var interruptedPost: (title: String, body: String, audience: Audience, attachments: [Attachment])?
     public var onWriteArticle: (@MainActor () -> Void)?
     @ObservationIgnored public var readerAttachments: (any ReaderAttachmentSource)?

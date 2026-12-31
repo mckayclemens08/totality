@@ -188,9 +188,13 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
             }
             body = loaded.body
         }
+        return try initialPayloads(title: effectiveTitle, text: body)
+    }
+
+    public func initialPayloads(title: String, text: String) throws -> (docID: UUID, payloads: [String]) {
         let docID = UUID()
-        let cleanTitle = String(effectiveTitle.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SharedDocPost.titleLimit))
-        let splitBlocks = DocBlocks.split(body).enumerated().map { index, blockText in
+        let cleanTitle = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SharedDocPost.titleLimit))
+        let splitBlocks = DocBlocks.split(text).enumerated().map { index, blockText in
             SharedBlock(order: Double(index + 1), text: blockText)
         }
         let first = SharedDocPost(kind: .doc, docID: docID, title: cleanTitle, titleRev: 1)
@@ -500,8 +504,8 @@ private struct ReaderGroupDocView: View {
         guard let articles, !isCopying else { return }
         isCopying = true
         defer { isCopying = false }
-        guard await mayStill(50) else {
-            errorMessage = "You can no longer publish from this doc."
+        if let refusal = await publishRefusal(50) {
+            errorMessage = refusal
             return
         }
         guard let body = await publicBody() else {
@@ -512,10 +516,22 @@ private struct ReaderGroupDocView: View {
         article = DocArticle(title: postedTitle, body: body, group: await articles.articleGroupOfDoc?(room))
     }
 
-    /// Whether this person still has `level` in the doc, read from the room now.
-    private func mayStill(_ level: Int) async -> Bool {
-        guard let freshLevel else { return true }
-        return await freshLevel() ?? 0 >= level
+    /// This doc's web page, where the server can make one.
+    private var webPage: PublishPageSheet? {
+        guard let publishing, let docID = docState.docID else { return nil }
+        return PublishPageSheet(
+            docID: docID, title: Publishing.cleanTitle(postedTitle), groupName: Publishing.cleanGroup(publishing.groupName(room)),
+            canPublish: canPublish, service: publishing.service,
+            makeBody: { await publicBody() }, refusal: { await publishRefusal(75) }
+        )
+    }
+
+    /// Whether this person still has `level` in the doc, read from the room now. No answer is never a yes.
+    private func mayStill(_ level: Int) async -> Bool { await RightsCheck.ask(freshLevel, atLeast: level) == .yes }
+
+    /// Why nothing may go public right now, or nil when it may.
+    private func publishRefusal(_ level: Int) async -> String? {
+        await RightsCheck.ask(freshLevel, atLeast: level).refusal
     }
 
     /// The doc as it goes public: saved text in order, synced blocks as their current text, no attachments.
@@ -744,16 +760,10 @@ private struct ReaderGroupDocView: View {
         }
         .task(id: editor.syncedRooms) { await refreshEditorBlocks(editor.syncedRooms) }
         .sheet(isPresented: $showingPublish) {
-            if let publishing, let docID = docState.docID {
-                PublishPageSheet(
-                    docID: docID, title: Publishing.cleanTitle(postedTitle), groupName: Publishing.cleanGroup(publishing.groupName(room)),
-                    canPublish: canPublish, service: publishing.service,
-                    makeBody: { await publicBody() }, stillAllowed: { await mayStill(75) }
-                )
-            }
+            if let page = webPage { page }
         }
         .sheet(item: $article) { article in
-            if let articles { DocArticleView(article: article, model: articles) }
+            if let articles { DocArticleView(article: article, model: articles, webPage: webPage) }
         }
         .task {
             await openEditorIfNeeded()
@@ -1297,5 +1307,23 @@ struct GroupDocAttachmentCard: View {
         guard let url = exportedURL else { return }
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
         exportedURL = nil
+    }
+}
+
+/// A fresh answer about someone's rights in a doc.
+enum RightsCheck: Equatable {
+    case yes, no, cantSay
+
+    static func ask(_ level: (@MainActor () async -> Int?)?, atLeast needed: Int) async -> RightsCheck {
+        guard let level, let now = await level() else { return .cantSay }
+        return now >= needed ? .yes : .no
+    }
+
+    var refusal: String? {
+        switch self {
+        case .yes: nil
+        case .no: "You can no longer publish from this doc."
+        case .cantSay: "Can’t check right now. Try again."
+        }
     }
 }

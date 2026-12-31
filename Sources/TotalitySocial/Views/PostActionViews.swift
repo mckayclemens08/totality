@@ -74,8 +74,8 @@ struct PostMoreMenu: View {
         .sheet(isPresented: $reportingPost) {
             ReportSheet(model: model, username: post.author, post: post, comment: nil) { reportingPost = false }
         }
-        .confirmationDialog("Delete this post?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            Button("Delete for everyone", role: .destructive) {
+        .confirmationDialog(post.isArticle ? "Unpublish this article?" : "Delete this post?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button(post.isArticle ? "Unpublish" : "Delete for everyone", role: .destructive) {
                 model.offerUndo(post, deleting: true)
                 onGone()
             }
@@ -99,6 +99,20 @@ struct PostMoreMenu: View {
 
     @ViewBuilder private var items: some View {
 
+        if post.isArticle, post.bluesky == nil {
+            if let listen = model.onListenToArticle {
+                Button("Listen", systemImage: "play.fill") { listen(post) }
+            }
+            if post.author == model.me {
+                if let update = model.onUpdateArticle {
+                    Button("Update", systemImage: "arrow.triangle.2.circlepath") { update(post) }
+                }
+                Button("Unpublish", systemImage: "xmark", role: .destructive) { confirmingDelete = true }
+            } else if post.groupName != nil {
+                Text("By \(Handle.display(post.author))")
+            }
+            Divider()
+        }
         if post.bluesky != nil {
             BlueskyPostMenuItems(model: model, post: post)
         } else {
@@ -137,7 +151,8 @@ struct PostMoreMenu: View {
             if model.canEdit(post) {
                 Button("Edit", systemImage: "square.and.pencil") { editing = true }
             }
-            if post.author == model.me {
+            // Your own article says Unpublish, above.
+            if post.author == model.me, !post.isArticle {
                 Button("Delete post", systemImage: "trash", role: .destructive) { confirmingDelete = true }
             } else {
                 if post.audience == .everyone {

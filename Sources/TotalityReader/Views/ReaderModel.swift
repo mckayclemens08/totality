@@ -658,6 +658,22 @@ public final class ReaderModel {
     public var articleUsername: (() async -> String?)?
 
     /// A copy of a group's doc as an article draft of your own. The doc doesn't change.
+    /// A doc of one's own as words, to make a group doc from.
+    func groupText(of item: ReaderItem) async -> GroupDocText? {
+        guard let text = try? await vault.text(of: item.id) else {
+            notice = "This doc couldn’t be read. Try again."
+            return nil
+        }
+        return GroupDocText(title: item.displayTitle, text: text)
+    }
+
+    /// The doc behind a published article, ready to edit. False when it isn't on this phone.
+    public func editArticle(publication: UUID) -> ContentRef? {
+        guard let item = items.first(where: { $0.article?.publicationID == publication }) else { return nil }
+        requestedArticleEditor = item.id
+        return ReaderModule.mailAttachment(for: item)?.ref
+    }
+
     func newArticle(title: String, body: String, draft: ArticleDraft?) async throws -> UUID {
         let item = try await vault.createNote(title: title, body: body, article: draft ?? ArticleDraft())
         await load()

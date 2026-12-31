@@ -2455,7 +2455,7 @@ struct RootView: View {
             #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
             .modifier(VoiceCallPresentation(calls: voiceCalls, people: messages.people, showingCalls: open == .calls, isTop: isTop))
             #endif
-            .modifier(ModuleSharingEnvironment(chatPresenter: chatSharePresenter(from: presenter), photoSaver: photoCopySaver, groupPresenter: groupFilePresenter))
+            .modifier(ModuleSharingEnvironment(chatPresenter: chatSharePresenter(from: presenter), photoSaver: photoCopySaver, groupPresenter: groupFilePresenter, groupDocs: groupDocPresenter))
             // On whatever is on top, so a date tapped in a full-screen chat still asks.
             .confirmationDialog(mentionedDate?.shown ?? "", isPresented: gate(dateMentionShown), titleVisibility: .visible) {
                 dateMentionActions
@@ -4664,6 +4664,11 @@ struct RootView: View {
             show(ref)
         }
         model.contactMaker = registry?.contactMaker
+        model.onUpdateArticle = { [weak model] post in
+            guard let model, social === model, let reader else { return }
+            if let ref = reader.editArticle(publication: post.id) { show(ref) }
+            else { model.notice = "The draft of this article isn’t on this iPhone." }
+        }
         model.backgroundStore = account?.backgroundStore
         model.onListenToArticle = { [weak model] post in
             guard let model, social === model, contentSession != nil, let reader,
@@ -5946,6 +5951,18 @@ struct RootView: View {
               groups.groups.contains(where: { groups.canCreateDocs(in: $0) }) else { return nil }
         return { item in
             AnyView(AddToGroupSheet(model: groups, item: item, source: source) { group in
+                guard contentSession == session else { return }
+                open = nil
+                homeGroup = group.room
+            })
+        }
+    }
+
+    private var groupDocPresenter: GroupDocPresenter? {
+        guard let session = contentSession, let groups,
+              groups.groups.contains(where: { groups.canCreateDocs(in: $0) }) else { return nil }
+        return { title, text in
+            AnyView(AddDocToGroupSheet(model: groups, title: title, text: text) { group in
                 guard contentSession == session else { return }
                 open = nil
                 homeGroup = group.room

@@ -56,6 +56,9 @@ struct PostDetailView: View {
                             PageBarTitle(post?.isArticle == true ? "Article" : "Post")
                         } trailing: {
                             if let post {
+                                if let url = post.publicArticleURL {
+                                    HeaderMenu("Share", systemImage: "square.and.arrow.up") { ShareMenuItems(link: url) }
+                                }
                                 PostMoreMenu(model: model, post: post, onGone: { dismiss() })
                             }
                         }
@@ -252,12 +255,10 @@ struct PostDetailView: View {
                     authorLink(post, forArticle: true)
                         .fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 0)
-                    articleListen(post)
                     articleFollow(post)
                 }
                 VStack(alignment: .leading, spacing: Space.s3) {
                     authorLink(post, forArticle: true)
-                    articleListen(post)
                     articleFollow(post)
                 }
             }
@@ -275,13 +276,6 @@ struct PostDetailView: View {
     private func articleFollow(_ post: SocialPost) -> some View {
         if post.isArticle, post.audience == .everyone, post.author != model.me {
             ArticleFollowMenu(model: model, handle: post.author)
-        }
-    }
-
-    @ViewBuilder
-    private func articleListen(_ post: SocialPost) -> some View {
-        if let listen = model.onListenToArticle {
-            HeaderPill("Listen", systemImage: "headphones") { listen(post) }
         }
     }
 
@@ -315,7 +309,8 @@ struct PostDetailView: View {
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text(post.groupName ?? post.displayName).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
                     if forArticle, post.groupName != nil {
-                        Text("by \(Handle.display(post.author)) · \(post.date, format: .dateTime.month(.abbreviated).day()) · \(post.readingMinutes) min")
+                        // Who wrote it is in More, and the byline still opens their profile.
+                        Text("\(post.date, format: .dateTime.month(.wide).day()) · \(post.readingMinutes) min")
                             .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     } else if forArticle {
                         Text("\(post.date, format: .dateTime.month(.abbreviated).day()) · \(post.readingMinutes) min read")
@@ -335,9 +330,6 @@ struct PostDetailView: View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
             PostFooter(model: model, post: post, showsAuthor: false, showsGroup: false, showsAudience: false, onAuthor: { open(.profile(post.author)) }, onComments: {})
-            if let url = post.publicArticleURL {
-                HeaderMenu("Share", systemImage: "square.and.arrow.up") { ShareMenuItems(link: url) }
-            }
             if post.bluesky != nil {
                 // Literally true (non-negotiable 5): it's a public post on Bluesky, not on Totality.
                 Label("From Bluesky: public on Bluesky, not posted on Totality", systemImage: "cloud")

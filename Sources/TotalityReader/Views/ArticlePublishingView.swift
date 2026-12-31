@@ -7,8 +7,21 @@ struct ArticlePublishingView: View {
     let markdown: String
     let model: ReaderModel
     let save: (ArticleDraft?) async throws -> Void
+    /// The same doc as a web page, where it can be one.
+    var webPage: PublishPageSheet?
+    /// Where the title is changed, when the doc takes it back.
+    var onTitle: ((String) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var headline: String
+    @State private var onWeb = false
+    @State private var saved: ArticleDraft
+    @State private var groups: [ArticleGroupChoice]?
+    @State private var groupsFailed = false
+    @State private var copied = false
+    @State private var editingTags = false
+    @State private var typedTags = ""
     @State private var draft: ArticleDraft
     @State private var audience: ArticleAudience
     @State private var preview = false
@@ -20,20 +33,23 @@ struct ArticlePublishingView: View {
     @State private var notice: String?
     @State private var trouble: Trouble?
     @State private var isPublishing = false
-    @State private var choosingPublisher = false
     @State private var username: String?
-    @State private var addingTag = false
-    @State private var newTag = ""
 
     init(
         title: String, markdown: String, draft: ArticleDraft, model: ReaderModel,
-        save: @escaping (ArticleDraft?) async throws -> Void
+        save: @escaping (ArticleDraft?) async throws -> Void, webPage: PublishPageSheet? = nil,
+        startsOnWeb: Bool = false, onTitle: ((String) -> Void)? = nil
     ) {
         self.title = title
         self.markdown = markdown
         self.model = model
         self.save = save
+        self.webPage = webPage
+        self.onTitle = onTitle
+        _headline = State(initialValue: title)
+        _onWeb = State(initialValue: startsOnWeb)
         _draft = State(initialValue: draft)
+        _saved = State(initialValue: draft)
         _audience = State(initialValue: draft.group == nil ? draft.audience ?? .everyone : .everyone)
     }
 
@@ -49,60 +65,53 @@ struct ArticlePublishingView: View {
     }
 
     private var submission: ArticleSubmission {
-        ArticleSubmission(title: title, markdown: markdown, draft: draft, audience: audience)
+        ArticleSubmission(title: headline, markdown: markdown, draft: draft, audience: audience)
     }
 
     var body: some View {
         let theme = Theme.current
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.s5) {
+                VStack(alignment: .leading, spacing: Space.s3) {
                     if let trouble { banner(trouble) }
-                    cover
-                    Text(title.isEmpty ? "Untitled" : title)
-                        .font(Typeface.screenTitle)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .accessibilityAddTraits(.isHeader)
-                    TextField(text: $draft.subtitle, prompt: placeholder("Subtitle")) { Text("Subtitle") }
-                        .font(Typeface.body)
-                        .raisedField()
-                    tagChips
-                    publisher
-                    audiencePicker
-                    if let problem = submission.problem { message(problem) }
-                    if let notice { message(notice) }
-                    actions
+                    if !onWeb { cover }
+                    if webPage != nil { kinds }
+                    if onWeb, let webPage {
+                        embedded(webPage)
+                    } else {
+                        rows
+                        if let problem = submission.problem { message(problem) }
+                        if let notice { message(notice) }
+                        actions
+                    }
                 }
-                .padding(.horizontal, Space.s4)
-                .padding(.top, Space.s4)
-                .padding(.bottom, Space.s6)
+                .padding(Space.s4)
+                .fitsSheet()
             }
-            .scrollDismissesKeyboard(.interactively)
             .background(Backdrop())
-            .sheetHeader("Article", isCloseDisabled: busy || pendingUnpublish != nil, onClose: { dismiss() }) {
-                HeaderButton("Preview", systemImage: "eye") { preview = true }
+            .sheetHeader("Publish", isCloseDisabled: busy || pendingUnpublish != nil, onClose: { dismiss() }) {
+                if !onWeb {
+                    HeaderMenu("More", systemImage: "ellipsis") {
+                        Button("Save draft", systemImage: "tray.and.arrow.down") { run { try await keep(); dismiss() } }
+                        if draft.cover != nil {
+                            Button("Remove cover", systemImage: "trash", role: .destructive) { draft.cover = nil }
+                        }
+                    }
+                }
             }
             .foregroundStyle(theme.textPrimary.color)
             .tint(theme.accent.color)
             .disabled(busy)
-            .navigationDestination(isPresented: $choosingPublisher) {
-                ArticlePublisherPicker(chosen: draft.group, username: username, model: model) { group in
-                    draft.group = group
-                    trouble = nil
-                    if group != nil { audience = .everyone }
-                    choosingPublisher = false
-                }
-            }
-            .alert("Add a tag", isPresented: $addingTag) {
-                TextField("Tag", text: $newTag)
+            .alert("Tags", isPresented: $editingTags) {
+                TextField("Tags", text: $typedTags)
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     #endif
                     .autocorrectionDisabled()
-                Button("Add") { addTag() }
-                Button("Cancel", role: .cancel) { newTag = "" }
+                Button("Save") { draft.tags = typedTags }
+                Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Letters, numbers and underscores, up to 30.")
+                Text("Letters, numbers and underscores, up to 30 each.")
             }
             .photoChooser(isPresented: $choosingCover, limit: 1) { media in
                 guard case .photo(let bytes, _)? = media.first else { return }
@@ -117,7 +126,13 @@ struct ArticlePublishingView: View {
                 NavigationStack {
                     ScrollView {
                         VStack(alignment: .leading, spacing: Space.s5) {
-                            ArticleHeading(title: title.isEmpty ? "Untitled" : title, subtitle: draft.subtitle)
+                            if draft.publicationID == nil || pendingUnpublish == nil {
+                                TextField("Title", text: $headline, axis: .vertical)
+                                    .font(Typeface.display)
+                                    .onChange(of: headline) { onTitle?(headline) }
+                                TextField(text: $draft.subtitle, prompt: placeholder("Subtitle")) { Text("Subtitle") }
+                                    .font(Typeface.title)
+                            }
                             if let cover = draft.cover, let image = ProfileBackgroundPhoto.decode(cover) {
                                 Color.clear
                                     .frame(height: Metric.cover)
@@ -165,10 +180,31 @@ struct ArticlePublishingView: View {
             }
         }
         .interactiveDismissDisabled(busy || pendingUnpublish != nil)
+        .underGrabber()
+        .presentationDragIndicator(.visible)
         .task {
             username = await model.articleUsername?()
             await checkStanding()
         }
+        .task { await loadGroups() }
+        // A draft saves itself.
+        .task(id: draft) {
+            guard draft != saved, !busy else { return }
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, !busy else { return }
+            do { try await keep() } catch { notice = error.localizedDescription }
+        }
+        .onDisappear {
+            guard draft != saved else { return }
+            let (last, save) = (draft, save)
+            Task { try? await save(last) }
+        }
+    }
+
+    private func keep() async throws {
+        let now = draft
+        try await save(now)
+        saved = now
     }
 
     // MARK: Publishing
@@ -191,7 +227,7 @@ struct ArticlePublishingView: View {
             }
             draft.audience = outgoing.audience
             do {
-                try await save(draft)
+                try await keep()
                 dismiss()
             } catch { notice = error.localizedDescription }
         }
@@ -254,29 +290,6 @@ struct ArticlePublishingView: View {
         }
     }
 
-    // MARK: Publish as
-
-    @ViewBuilder private var publisher: some View {
-        let isLive = draft.publicationID != nil
-        if model.articleGroups != nil || draft.group != nil {
-            VStack(alignment: .leading, spacing: Space.s2) {
-                SectionLabel(isLive ? "Published as" : "Publish as")
-                if isLive {
-                    ArticlePublisherRow(group: draft.group, username: username) { EmptyView() }
-                        .itemCard()
-                        .accessibilityElement(children: .combine)
-                } else {
-                    Button { choosingPublisher = true } label: {
-                        ArticlePublisherRow(group: draft.group, username: username) { Chevron() }.itemCard()
-                    }
-                    .buttonStyle(SoftPress())
-                    .accessibilityElement(children: .combine)
-                    .accessibilityHint("Chooses who it’s from")
-                }
-            }
-        }
-    }
-
     /// The cover leads, as a wide glass tile; tapping it chooses or changes the photo.
     @ViewBuilder private var cover: some View {
         let theme = Theme.current
@@ -306,115 +319,123 @@ struct ArticlePublishingView: View {
                 Button("Remove cover", systemImage: "trash", role: .destructive) { draft.cover = nil }
             }
         }
-        if draft.cover != nil {
-            Button(role: .destructive) { draft.cover = nil } label: {
-                Text("Remove cover")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .touchTarget()
-            }
-                .buttonStyle(SoftPress())
-        }
     }
 
     private var tags: [String] {
         draft.tags.split { $0.isWhitespace || $0 == "," }.map { $0.hasPrefix("#") ? String($0.dropFirst()) : String($0) }
     }
 
-    private var tagChips: some View {
-        let theme = Theme.current
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Space.s2) {
-                ForEach(tags, id: \.self) { tag in
-                    Button { removeTag(tag) } label: {
-                        HStack(spacing: Space.s1) {
-                            Text("#\(tag)")
-                            Image(systemName: "xmark").imageScale(.small)
-                        }
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .padding(.horizontal, Space.s3)
-                        .padding(.vertical, Space.s2)
-                        .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
-                        .touchTarget(gap: Space.s2)
-                    }
-                    .buttonStyle(SoftPress())
-                    .accessibilityLabel("Remove tag \(tag)")
-                }
-                Button { addingTag = true } label: {
-                    Label("Tag", systemImage: "plus")
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .padding(.horizontal, Space.s3)
-                        .padding(.vertical, Space.s2)
-                        .overlay(Capsule().strokeBorder(theme.textTertiary.color, style: StrokeStyle(lineWidth: Space.hairline, dash: [3, 3])))
-                        .touchTarget(gap: Space.s2)
-                }
-                .buttonStyle(SoftPress())
-                .accessibilityLabel("Add a tag")
-            }
+    private var kinds: some View {
+        HStack(spacing: Space.s2) {
+            HeaderPill("Article", isProminent: !onWeb) { onWeb = false }
+                .accessibilityAddTraits(onWeb ? [] : .isSelected)
+            HeaderPill("Web page", isProminent: onWeb) { onWeb = true }
+                .accessibilityAddTraits(onWeb ? .isSelected : [])
         }
     }
 
-    private func addTag() {
-        let tag = newTag.trimmingCharacters(in: .whitespaces).lowercased().replacingOccurrences(of: "#", with: "")
-        newTag = ""
-        guard !tag.isEmpty, !tags.contains(tag) else { return }
-        draft.tags = (tags + [tag]).joined(separator: " ")
+    private func embedded(_ page: PublishPageSheet) -> PublishPageSheet {
+        var page = page
+        page.isEmbedded = true
+        return page
     }
 
-    private func removeTag(_ tag: String) {
-        draft.tags = tags.filter { $0 != tag }.joined(separator: " ")
-    }
-
-    /// The same choices as posts and stories, each saying whether it's encrypted.
-    private var audiencePicker: some View {
-        let theme = Theme.current
-        let locked = draft.publicationID != nil
-        // Friends and close friends belong to a person.
-        let options = draft.group == nil ? ArticleAudience.allCases : [.everyone]
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            SectionLabel("Who can read it")
-            GlassGroup {
-                ForEach(options) { option in
-                    Button { audience = option } label: {
-                        HStack(alignment: .top, spacing: Space.s3) {
-                            TickMark(isDone: audience == option)
-                            VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                                Text(option.name)
-                                    .font(Typeface.tileRow.weight(.medium))
-                                    .foregroundStyle(theme.textPrimary.color)
-                                Text(option.disclosure)
-                                    .font(Typeface.caption)
-                                    .foregroundStyle(theme.textSecondary.color)
-                                    .fixedSize(horizontal: false, vertical: true)
+    /// One card: who it's from, its tags and who can read it. Each opens its own choice.
+    @ViewBuilder private var rows: some View {
+        let live = draft.publicationID != nil
+        GlassGroup {
+                Menu {
+                    Button("You", systemImage: "person") { choose(nil) }
+                    ForEach(groups ?? []) { choice in
+                        if let group = choice.group {
+                            Button(group.name, systemImage: "person.2") { choose(group) }
+                        } else {
+                            Button {} label: {
+                                Text(choice.name)
+                                Text(choice.detail)
                             }
-                            Spacer(minLength: 0)
+                            .disabled(true)
                         }
-                        .padding(.vertical, Space.s3)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(audience == option ? .isSelected : [])
+                    if groupsFailed {
+                        Button("Couldn’t load groups. Try again", systemImage: "arrow.clockwise") { Task { await loadGroups() } }
+                    }
+                } label: {
+                    valueRow("As", draft.group?.name ?? "You")
                 }
+                .disabled(live)
+                .accessibilityHint("Chooses who it’s from")
+                RowLine()
+            Button {
+                typedTags = tags.joined(separator: ", ")
+                editingTags = true
+            } label: {
+                valueRow("Tags", tags.isEmpty ? "None" : tags.joined(separator: ", "))
             }
-            .disabled(locked)
-            if locked, draft.group == nil {
-                Text("Unpublish to change who can read it.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
+            .buttonStyle(.plain)
+            RowLine()
+            Menu {
+                // Friends and close friends belong to a person.
+                ForEach(draft.group == nil ? ArticleAudience.allCases : [.everyone]) { option in
+                    Button { audience = option } label: {
+                        Text(option == .everyone ? "Everyone" : option.name)
+                        Text(option.disclosure)
+                    }
+                }
+            } label: {
+                valueRow("Who can read it", audience == .everyone ? "Everyone" : audience.name)
             }
+            .disabled(live)
         }
+        // Said in words where the choice is made: what is encrypted and what isn't.
+        message(draft.group.map { Self.consequence(as: $0.name) } ?? audience.disclosure)
+        if live, draft.group == nil { message("Unpublish to change who can read it.") }
+    }
+
+    private func valueRow(_ name: String, _ value: String) -> some View {
+        HStack(spacing: Space.s3) {
+            Text(name).font(Typeface.headline).foregroundStyle(Theme.current.textPrimary.color)
+            Spacer(minLength: Space.s2)
+            Text(value).font(Typeface.callout).foregroundStyle(Theme.current.textSecondary.color)
+                .multilineTextAlignment(.trailing)
+        }
+        .frame(minHeight: Metric.headerButton)
+        .padding(.vertical, Space.s1)
+        .contentShape(Rectangle())
+    }
+
+    private func choose(_ group: ArticleGroup?) {
+        draft.group = group
+        trouble = nil
+        if group != nil { audience = .everyone }
+    }
+
+    private func loadGroups() async {
+        groupsFailed = false
+        do { groups = try await model.articleGroups?() ?? [] }
+        catch is CancellationError {}
+        catch { groupsFailed = true }
+    }
+
+    /// The public article's address, once it's out for everyone.
+    private var link: URL? {
+        guard let id = draft.publicationID, draft.audience == .everyone, let username else { return nil }
+        return ArticleLink.url(handle: username, title: headline, id: id)
     }
 
     private var actions: some View {
-        VStack(spacing: Space.s3) {
-            HStack(spacing: Space.s3) {
-                HeaderPill("Save draft", expands: true) { run { try await save(draft); dismiss() } }
-                HeaderPill(isPublishing ? "Publishing…" : draft.publicationID == nil ? "Publish" : "Publish changes", isProminent: true, expands: true) { confirmation = true }
-                    .disabled(submission.problem != nil || model.publishArticle == nil || pendingUnpublish != nil)
+        let live = draft.publicationID != nil
+        return VStack(spacing: Space.s3) {
+            if let link {
+                HStack(spacing: Space.s3) {
+                    HeaderPill("Open", systemImage: "safari", expands: true) { openURL(link) }
+                    HeaderPill(copied ? "Copied" : "Copy link", systemImage: "doc.on.doc", expands: true) { copied = Clipboard.copy(link) }
+                }
             }
-            if draft.publicationID != nil {
+            HeaderPill("Preview", expands: true) { preview = true }
+            HeaderPill(isPublishing ? "Publishing…" : live ? "Update" : "Publish", isProminent: true, expands: true) { confirmation = true }
+                .disabled(submission.problem != nil || model.publishArticle == nil || pendingUnpublish != nil)
+            if live {
                 if pendingUnpublish != nil {
                     HeaderPill("Undo unpublish", expands: true) {
                         pendingUnpublish?.cancel()
@@ -422,10 +443,7 @@ struct ArticlePublishingView: View {
                         notice = nil
                     }
                 } else {
-                    Button(role: .destructive) { removing = true } label: {
-                        Text("Unpublish…").font(Typeface.callout).foregroundStyle(Theme.current.danger.color).touchTarget()
-                    }
-                        .buttonStyle(SoftPress())
+                    HeaderPill("Unpublish", expands: true, isDestructive: true) { removing = true }
                 }
             }
         }

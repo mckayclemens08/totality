@@ -1682,6 +1682,31 @@ extension GroupsModel {
         }
     }
 
+    /// A new Reader doc with these words, sealed into its own room.
+    public func createDoc(title: String, text: String, in shown: Group) async -> String? {
+        guard canCreateDocs(in: shown), let host = docHosts[.reader], hasAvailablePoolRoom(in: shown) else {
+            notice = hasAvailablePoolRoom(in: shown) ? "Only admins and the owner can create docs." : Self.poolEmptyMessage
+            return nil
+        }
+        do {
+            let initial = try host.initialPayloads(title: title, text: text)
+            let created = await createDocImpl(
+                kind: .reader, docID: initial.docID, restricted: false, grants: nil,
+                initialPayloads: { _ in initial.payloads }, in: shown
+            )
+            if created != nil {
+                await loadDocs(in: shown)
+                scheduleOwnedDocPoolTopUps()
+            } else if pendingIncompleteDocs.values.contains(where: { $0.groupRoom == shown.room && $0.docID == initial.docID }) {
+                await loadDocs(in: shown)
+            }
+            return created
+        } catch {
+            notice = Self.describe(error)
+            return nil
+        }
+    }
+
     /// Opens live validated doc state and resolves the signed-in user's live access level in the doc room.
     public func openDocState(_ doc: GroupDoc, in shown: Group) async throws -> (state: GroupDocRoomState, accessLevel: Int) {
         let state = try await readDoc(doc, in: shown)

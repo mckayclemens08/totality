@@ -95,23 +95,24 @@ public final class SharedDocsModel {
     /// The line under a doc in the Shared list: who else it's with, then whose it is. "With Carter Nielson ·
     /// You're the owner", or "With Carter Nielson · Owner: Carter · You can edit".
     public func detail(of doc: SharedDocState) -> String {
-        let others = doc.members.filter { $0.username != own }.map { name(of: $0.username) }
+        let others = doc.members.filter { $0.username != own }.map { firstName(of: $0.username) }
         if !doc.isComplete, others.isEmpty {
             return "Just you · Can't open on this device"
         }
-        var parts = [others.isEmpty ? "Just you" : "With " + Self.list(others)]
-        let mine = own.flatMap { doc.member($0)?.role }
-        if mine == .owner {
-            parts.append("You're the owner")
-        } else {
-            if others.count > 1, let owner = doc.owner { parts.append("Owner: \(firstName(of: owner.username))") }
-            switch mine {
-            case .editor: parts.append("You can edit")
-            case .viewer: parts.append("You can view")
-            default: break
-            }
-        }
-        return parts.joined(separator: " · ")
+        guard !others.isEmpty else { return "Just you" }
+        if others.count > 3 { return "You, \(others.prefix(3).joined(separator: ", ")) and \(others.count - 3) more" }
+        let all = ["You"] + others
+        return "\(all.dropLast().joined(separator: ", ")) and \(all[all.count - 1])"
+    }
+
+    /// This person's own doc as words to copy elsewhere, read from the room now. Nil when the room can't say, or it
+    /// isn't theirs. Photos stay behind: their keys belong to this room.
+    func freshOwnText(_ room: String) async -> GroupDocText? {
+        guard let rooms, let own, let history = try? await rooms.history(of: room) else { return nil }
+        let state = SharedDocState.build(room: room, history: history, seed: seeded[room])
+        guard state.isComplete, !state.isClosed, state.member(own)?.role == .owner else { return nil }
+        let words = state.text.components(separatedBy: "\n").filter { PhotoReferences.ids(in: $0).isEmpty }
+        return GroupDocText(title: state.displayTitle, text: words.joined(separator: "\n"))
     }
 
     /// "Carter", from a profile's name, or the handle when there's no profile.
@@ -121,10 +122,6 @@ public final class SharedDocsModel {
         return String(first)
     }
 
-    private static func list(_ names: [String]) -> String {
-        let shown = names.prefix(3).joined(separator: ", ")
-        return names.count > 3 ? "\(shown) and \(names.count - 3) more" : shown
-    }
     public func isOwner(_ room: String) -> Bool { role(in: room) == .owner }
 
     // MARK: Loading
@@ -588,6 +585,8 @@ extension SharedDocsModel {
             plan.apply(.post(id: "$sample\(number)", sender: sender, date: Date(timeIntervalSinceNow: Double(number - 3) * 3600), body: body))
         }
         model.own = "mckay"
+        model.profiles = ["dana": PublicProfile(username: "dana", displayName: "Dana Whitfield", bio: nil, photo: nil),
+                          "priya": PublicProfile(username: "priya", displayName: "Priya Nair", bio: nil, photo: nil)]
         model.docs = [doc("!sample-route", "Route notes", "North ridge.", with: "priya"), plan]
         model.invites = [SharedRoomInvite(room: "!sample-cabin", inviter: "priya", date: Date())]
         model.phase = .ready

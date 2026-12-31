@@ -303,6 +303,9 @@ public protocol GroupDocHosting: Sendable {
     /// Produces initial encrypted payload strings when creating a blank doc/list or importing a `ContentRef`.
     func initialPayloads(title: String, from ref: ContentRef?) async throws -> (docID: UUID, payloads: [String])
 
+    /// The first posts of a doc that starts with these words.
+    func initialPayloads(title: String, text: String) throws -> (docID: UUID, payloads: [String])
+
     /// Produces initial encrypted payload strings referencing an encrypted attachment inside the doc.
     func initialPayloads(for attachment: GroupDocAttachment) async throws -> (docID: UUID, payloads: [String])
 
@@ -382,6 +385,10 @@ public extension GroupDocHosting {
     func files(room: String, replay: GroupDocReplay) -> [GroupDocFile]? { nil }
 
     func hasMoreThanFiles(room: String, replay: GroupDocReplay) -> Bool { false }
+
+    func initialPayloads(title: String, text: String) throws -> (docID: UUID, payloads: [String]) {
+        throw SharedRoomError.failed("Docs aren’t ready right now.")
+    }
 
     func initialPayloads(folder name: String, files: [GroupDocAttachment], places: [Double]) throws -> (docID: UUID, payloads: [String]) {
         throw SharedRoomError.failed("Folders aren’t ready right now.")
@@ -830,5 +837,16 @@ public struct GroupDocReplay: Equatable, Sendable {
             }
         }
         return true
+    }
+}
+
+/// A doc's words on their way into a group.
+public struct GroupDocText: Identifiable, Equatable, Sendable {
+    public let id = UUID()
+    public let title: String
+    public let text: String
+    public init(title: String, text: String) {
+        self.title = title
+        self.text = text
     }
 }
