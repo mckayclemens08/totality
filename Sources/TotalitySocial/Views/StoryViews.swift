@@ -177,6 +177,18 @@ extension View {
     }
 }
 
+/// Fills what it's given and no more. A filled picture or video is wider or taller than the screen, and
+/// left to size itself it would widen the page, pushing everything on top of it off both sides.
+struct StoryStage<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        Color.clear
+            .overlay { ZStack { content } }
+            .clipShape(Rectangle())
+    }
+}
+
 /// Stories full screen. Photos and text stay five seconds, a video for its length. Tap the right side for
 /// the next, the left to go back, hold to pause, swipe down to close. One person's end leads into the next.
 struct StoryViewer: View {
@@ -337,7 +349,7 @@ struct StoryViewer: View {
 
     /// What the story is, edge to edge: words on their colour, a photo, or a video.
     private func stage(_ story: SocialStory) -> some View {
-        ZStack {
+        StoryStage {
             switch story.kind {
             case .text:
                 let background = story.background ?? .accent
@@ -360,8 +372,6 @@ struct StoryViewer: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipShape(Rectangle())
         .overlay {
             // Tap the left third to go back, anywhere else for the next; hold to pause.
             GeometryReader { geo in

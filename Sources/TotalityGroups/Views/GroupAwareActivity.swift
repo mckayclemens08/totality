@@ -29,7 +29,7 @@ struct JoinActivity: Sendable, Equatable {
         let kind = "groups.joinDecision"
         return ActivityLog.Entry(id: kind + ":" + id, module: .groups, kind: kind, title: title, body: group.name,
                                  target: NotificationTarget(module: .groups, kind: kind, item: group.room),
-                                 date: date, read: true, isPrivate: true)
+                                 date: date, read: true, isPrivate: true, person: username)
     }
 }
 
@@ -71,7 +71,7 @@ public struct GroupAwareActivity: View {
     }
 
     public var body: some View {
-        ActivityView(transient: entries,
+        ActivityView(transient: entries, backTitle: "Back",
                      onOpen: { entry in
                          if entry.kind == "groups.joinDecision" { onClose() }
                          else { onOpen(entry) }

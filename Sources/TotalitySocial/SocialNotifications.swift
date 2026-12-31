@@ -163,7 +163,7 @@ public final class SocialNotifications: NotificationSource {
         }
         return AppNotification(
             id: "social.\(item.kind.rawValue).\(item.id.uuidString.lowercased())", kind: kind, title: title, body: body, isPrivate: encrypted,
-            thread: item.post?.uuidString.lowercased() ?? "people", target: target, actions: actions, date: item.date
+            thread: item.post?.uuidString.lowercased() ?? "people", target: target, actions: actions, date: item.date, person: item.username
         )
     }
 
@@ -175,7 +175,7 @@ public final class SocialNotifications: NotificationSource {
             title: "\(Handle.display(post.author)) shared a \(closeOnly ? "Close-friends" : "Friends") post", body: String(text.prefix(140)),
             isPrivate: true, thread: post.id.uuidString.lowercased(),
             target: NotificationTarget(module: .social, kind: "post", item: post.id.uuidString),
-            fromCloseFriend: closeFriend, date: post.date
+            fromCloseFriend: closeFriend, date: post.date, person: post.groupName == nil ? post.author : nil
         )
     }
 

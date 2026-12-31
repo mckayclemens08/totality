@@ -313,11 +313,13 @@ public struct ChoiceRow<Item: Hashable>: View {
 /// One of a row of filters. The chosen one is filled with the accent; the rest are raised.
 public struct FilterPill: View {
     let title: String
+    let systemImage: String?
     let badge: Int
     let isSelected: Bool
     let action: () -> Void
 
-    public init(_ title: String, badge: Int = 0, isSelected: Bool, action: @escaping () -> Void) {
+    public init(_ title: String, systemImage: String? = nil, badge: Int = 0, isSelected: Bool, action: @escaping () -> Void) {
+        self.systemImage = systemImage
         self.title = title
         self.badge = badge
         self.isSelected = isSelected
@@ -328,6 +330,9 @@ public struct FilterPill: View {
         let theme = Theme.current
         Button(action: action) {
             HStack(spacing: Space.s2) {
+                if let systemImage {
+                    Image(systemName: systemImage).font(Typeface.callout).fixedIcon().accessibilityHidden(true)
+                }
                 Text(title)
                     .font(Typeface.callout)
                     // A pill keeps its whole word; the row scrolls instead of squashing it.
@@ -364,9 +369,12 @@ public struct FilterPills<Item: Hashable>: View {
     @Binding var selection: Item
     /// Inside a card they go onto a second line instead: scrolling sideways carries them past the card's edges.
     let wraps: Bool
+    let icon: (Item) -> String?
     let title: (Item) -> String
 
-    public init(_ items: [Item], selection: Binding<Item>, wraps: Bool = false, title: @escaping (Item) -> String) {
+    public init(_ items: [Item], selection: Binding<Item>, wraps: Bool = false, icon: @escaping (Item) -> String? = { _ in nil },
+                title: @escaping (Item) -> String) {
+        self.icon = icon
         self.items = items
         _selection = selection
         self.wraps = wraps
@@ -385,7 +393,7 @@ public struct FilterPills<Item: Hashable>: View {
 
     private var pills: some View {
         ForEach(items, id: \.self) { item in
-            FilterPill(title(item), isSelected: item == selection) {
+            FilterPill(title(item), systemImage: icon(item), isSelected: item == selection) {
                 withMotion(Motion.snappy) { selection = item }
             }
         }

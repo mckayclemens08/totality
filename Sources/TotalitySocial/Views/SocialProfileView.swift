@@ -177,7 +177,7 @@ struct SocialProfileView: View {
 
     private var profileTabs: some View {
         FilterPills(Tab.allCases.filter { ($0 != .saved || isMe) && ($0 != .media || tab == .media) },
-                    selection: $tab) { $0.rawValue }
+                    selection: $tab, icon: { $0 == .saved ? "bookmark" : nil }) { $0.rawValue }
             .padding(.horizontal, Space.s4)
             .onChange(of: tab) { if tab == .saved { Task { await model.loadSaved() } } }
             .accessibilityLabel("Profile sections")
@@ -493,9 +493,15 @@ struct SocialProfileView: View {
         let theme = Theme.current
         return StoryFace(photo: model.photos[username], name: profile.name, ring: model.ring(for: username),
                   diameter: Space.s8 + Space.s5)
-            .onTapGesture { if model.ring(for: username) != nil { model.requestedStories = username } }
+            .onTapGesture {
+                if model.ring(for: username) != nil { model.requestedStories = username }
+                else if isMe { model.requestsStoryComposer = true }
+            }
+            .accessibilityAddTraits(isMe || model.ring(for: username) != nil ? .isButton : [])
+            .accessibilityHint(isMe && model.ring(for: username) == nil ? "Adds to your story" : "")
             .overlay(alignment: .bottomTrailing) {
-                if isMe {
+                // With no story yet, your face itself starts one.
+                if isMe, model.ring(for: username) != nil {
                     AddStoryButton { model.requestsStoryComposer = true }
                 }
             }
