@@ -1,4 +1,5 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
 /// The tick box as a button, with room around it for a finger.
@@ -6,11 +7,12 @@ struct TickBox: View {
     let isDone: Bool
     let title: String
     var diameter: CGFloat = Space.s5
+    var tint: ColorToken? = nil
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            TickMark(isDone: isDone, diameter: diameter)
+            TickMark(isDone: isDone, diameter: diameter, tint: tint)
                 .frame(width: Space.s6, height: Space.s6)
                 .touchTarget()
         }

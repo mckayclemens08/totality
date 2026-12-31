@@ -16,7 +16,7 @@ private actor Stage2RulesRemote: SyncRemote {
     func delete(_ id: UUID, expected: String) async throws { rows[id] = nil }
 }
 
-private final class Stage2RulesStore: BlobStore, @unchecked Sendable {
+final class Stage2RulesStore: BlobStore, @unchecked Sendable {
     private let lock = NSLock()
     private var blobs: [String: Data] = [:]
     func read(_ name: String) throws -> Data? { lock.withLock { blobs[name] } }

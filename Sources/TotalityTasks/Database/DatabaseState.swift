@@ -396,6 +396,24 @@ public struct DatabaseState: Equatable, Sendable {
     /// The next row's place at the end.
     public var nextOrder: Double { (rows.map(\.order).max() ?? 0) + 1 }
 
+    static let publishWarning = "Anyone with the link can read the published page, which shows your username. Public content is not encrypted. Every row goes public as it is now. People columns stay private."
+
+    /// The text of the public page: each row's name, then its other values. Who is assigned is left out.
+    public func publicText() -> String {
+        guard let schema else { return "" }
+        let name = schema.titleProperty
+        let others = schema.properties.filter { $0.id != name?.id && $0.kind != .person }
+        return rows.map { row in
+            var lines = [name.flatMap { row.value($0) } ?? "Untitled"]
+            for property in others {
+                guard let value = row.value(property) else { continue }
+                lines.append("\(property.name): \(property.kind == .checkbox ? "Yes" : value)")
+            }
+            return lines.joined(separator: "\n")
+        }
+        .joined(separator: "\n\n")
+    }
+
     /// Comma-separated values, for Export: one column per property, one line per row.
     public func csv() -> String {
         guard let schema else { return "" }

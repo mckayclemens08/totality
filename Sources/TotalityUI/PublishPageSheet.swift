@@ -1,21 +1,23 @@
 import SwiftUI
 import TotalityCore
-import TotalityUI
 
 /// Publishing a group doc to the web (docs/publishing-spec.md; databases mockup screens 22–24). The page is a public,
 /// unencrypted copy made on this phone; the doc itself stays end to end encrypted.
-struct PublishPageSheet: View {
+public struct PublishPageSheet<Preview: View>: View {
     let docID: UUID
     let title: String
     let groupName: String
     let canPublish: Bool
     let service: any PublishingService
+    /// What becomes public and what stays private.
+    let warning: String
+    let previewText: (String) -> Preview
     /// The doc's text as it would go public, synced blocks included; nil while unsaved typing is still sending.
     let makeBody: () async -> String?
     /// Read just before anything goes public, so a role taken away since the sheet opened can't publish.
-    var refusal: @MainActor () async -> String? = { nil }
+    let refusal: @MainActor () async -> String?
     /// Inside the Publish sheet, under its Article | Web page pills, this is only the page's part.
-    var isEmbedded = false
+    public var isEmbedded: Bool
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -27,7 +29,22 @@ struct PublishPageSheet: View {
     @State private var confirmingUnpublish = false
     @State private var copied = false
 
-    var body: some View {
+    public init(docID: UUID, title: String, groupName: String, canPublish: Bool, service: any PublishingService,
+                warning: String, refusal: @escaping @MainActor () async -> String? = { nil }, isEmbedded: Bool = false,
+                @ViewBuilder preview: @escaping (String) -> Preview, makeBody: @escaping () async -> String?) {
+        self.docID = docID
+        self.title = title
+        self.groupName = groupName
+        self.canPublish = canPublish
+        self.service = service
+        self.warning = warning
+        self.refusal = refusal
+        self.isEmbedded = isEmbedded
+        previewText = preview
+        self.makeBody = makeBody
+    }
+
+    public var body: some View {
         if isEmbedded {
             content
         } else {
@@ -73,14 +90,14 @@ struct PublishPageSheet: View {
             Text(title).font(Typeface.title)
             Text(groupName).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             if let preview {
-                SharedBlockText(text: preview.isEmpty ? " " : preview)
+                previewText(preview.isEmpty ? " " : preview)
             } else {
                 ProgressView()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .itemCard()
-        consequence("Anyone with the link can read the published page, which shows your username. Public content is not encrypted. Synced blocks go public with their text as it is now. Attachments and comments stay private.")
+        consequence(warning)
         HeaderPill(isBusy ? "Publishing…" : "Publish", isProminent: true, expands: true) { Task { await publish() } }
             .disabled(preview?.isEmpty ?? true)
     }
@@ -179,9 +196,9 @@ struct PublishPageSheet: View {
         }
     }
 
-    static let unsaved = "Your latest typing hasn’t saved yet. Check your connection and try again."
+    private static var unsaved: String { "Your latest typing hasn’t saved yet. Check your connection and try again." }
 
-    static func message(_ error: any Error) -> String {
+    private static func message(_ error: any Error) -> String {
         switch error as? PublishingError {
         case .offline: "You’re offline. Try again when you’re connected."
         case .notSignedIn: "Sign in again, then try again."

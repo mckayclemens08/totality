@@ -48,6 +48,11 @@ extension CalendarModel {
         events[0].reminderMinutes = 30
         let mail = UUID(uuidString: "00000000-0000-0000-0000-000000000301")!
         events[0].cameFrom = .mail(ContentRef(module: .mail, kind: .mailMarks, id: mail, keyRef: .crk(objectID: mail), preview: .init(title: "See you at 10")))
+        let file = UUID(uuidString: "00000000-0000-0000-0000-000000000302")!
+        events[0].attachments = [ContentRef(module: .reader, kind: .file, id: file, keyRef: .crk(objectID: file), preview: .init(title: "insurance.pdf"))]
+        sampleFile = file
+        sampleTravel = 24 * 60 + 20
+        sampleWeather = HourForecast(temperature: 41, conditions: "Clear", systemImage: "cloud.sun")
         debugEntry = connectionSampleEntry
         applyDebugSources()
         if page == "event-new" {

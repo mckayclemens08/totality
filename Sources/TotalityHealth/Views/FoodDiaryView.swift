@@ -5,7 +5,7 @@ import TotalityUI
 /// The food diary (mockup screen 4a): a day's four meals with their items and totals. Arrows move by day.
 struct FoodDiaryView: View {
     @Bindable var model: HealthModel
-    @State private var adding: Meal?
+    var onAdd: (Meal) -> Void = { _ in }
     @State private var editing: FoodEntry?
     @State private var pendingRemoval: (entry: FoodEntry, date: Date)?
 
@@ -18,27 +18,27 @@ struct FoodDiaryView: View {
             HStack(spacing: Space.s2) {
                 HeaderButton("Day before", systemImage: "chevron.left") { move(by: -1) }
                 Spacer()
-                Text(dayTitle)
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
+                VStack(spacing: Space.s1 / 2) {
+                    Text(dayTitle)
+                        .font(Typeface.headline)
+                        .foregroundStyle(theme.textPrimary.color)
+                    if total.kilocalories > 0 {
+                        Text(summary(total))
+                            .font(Typeface.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(theme.textSecondary.color)
+                            .multilineTextAlignment(.center)
+                    }
+                }
                 Spacer()
                 HeaderButton("Day after", systemImage: "chevron.right") { move(by: 1) }
                     .opacity(isToday ? 0.35 : 1)
                     .disabled(isToday)
             }
-            SideBySide {
-                HealthFigure(value: units.energyValue(total.kilocalories).formatted(), label: "eaten")
-                HealthFigure(value: units.energyValue(max(model.goals.kilocalories - total.kilocalories, 0)).formatted(), label: "left")
-                HealthFigure(value: "\(Int(total.protein.rounded())) g", label: "protein")
-            }
             .itemCard()
             ForEach(Meal.allCases) { meal in
-                mealCard(meal, entries: day.entries(in: meal))
+                mealSection(meal, entries: day.entries(in: meal))
             }
-            HealthNote("Food data from USDA FoodData Central and Open Food Facts. Searches go through Totality's server, so the databases never see this iPhone.")
-        }
-        .sheet(item: $adding) { meal in
-            AddFoodSheet(model: model, meal: meal, date: model.foodDate) { adding = nil }
         }
         .sheet(item: $editing) { entry in
             NavigationStack {
@@ -48,6 +48,12 @@ struct FoodDiaryView: View {
         .confirmsPermanentDelete($pendingRemoval, title: { "Delete the food entry for “\($0.entry.food.name)”?" }) { removal in
             Task { await model.removeFood(removal.entry, on: removal.date) }
         }
+    }
+
+    private func summary(_ total: Nutrients) -> String {
+        let units = model.units
+        let left = max(model.goals.kilocalories - total.kilocalories, 0)
+        return "\(units.energyText(total.kilocalories)) · \(units.energyValue(left).formatted()) left · \(Int(total.protein.rounded())) g protein"
     }
 
     private var isToday: Bool { Calendar.current.isDateInToday(model.foodDate) }
@@ -65,38 +71,47 @@ struct FoodDiaryView: View {
         withMotion(Motion.snappy) { model.foodDate = next }
     }
 
-    private func mealCard(_ meal: Meal, entries: [FoodEntry]) -> some View {
-        let theme = Theme.current
-        let units = model.units
+    private func mealSection(_ meal: Meal, entries: [FoodEntry]) -> some View {
         let energy = entries.reduce(0) { $0 + $1.nutrients.kilocalories }
-        return VStack(alignment: .leading, spacing: Space.s3) {
+        return VStack(alignment: .leading, spacing: Space.s2) {
             SideBySide(alignment: .center, spacing: Space.s2) {
-                Text(meal.name)
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text(units.energyText(energy))
-                    .font(Typeface.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-            ForEach(entries) { entry in
-                Button { editing = entry } label: { row(entry) }
-                    .buttonStyle(SoftPress())
-                    .contextMenu {
-                        Button("Delete permanently", systemImage: "trash", role: .destructive) {
-                            pendingRemoval = (entry, model.foodDate)
+                SectionLabel(entries.isEmpty ? meal.name : "\(meal.name) · \(model.units.energyText(energy))")
+                HStack(spacing: Space.s4) {
+                    if !model.yesterdayEntries(meal, before: model.foodDate).isEmpty {
+                        action("Same as yesterday") {
+                            let date = model.foodDate
+                            Task { await model.copyYesterday(meal, on: date) }
                         }
                     }
+                    action("Add") { onAdd(meal) }
+                        .accessibilityLabel("Add to \(meal.name)")
+                }
             }
-            Button { adding = meal } label: {
-                Label("Add food", systemImage: "plus")
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textPrimary.color)
+            if !entries.isEmpty {
+                GlassGroup {
+                    ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                        if index > 0 { Divider().overlay(Theme.current.highlight.color) }
+                        Button { editing = entry } label: { row(entry).padding(.vertical, Space.s3) }
+                            .buttonStyle(SoftPress())
+                            .contextMenu {
+                                Button("Delete permanently", systemImage: "trash", role: .destructive) {
+                                    pendingRemoval = (entry, model.foodDate)
+                                }
+                            }
+                    }
+                }
             }
-            .buttonStyle(TextPress())
         }
-        .itemCard()
+    }
+
+    private func action(_ title: String, _ perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Text(title)
+                .font(Typeface.callout.weight(.semibold))
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .touchTarget()
+        }
+        .buttonStyle(TextPress())
     }
 
     private func row(_ entry: FoodEntry) -> some View {
@@ -122,16 +137,5 @@ struct FoodDiaryView: View {
                 .foregroundStyle(theme.textPrimary.color)
         }
         .contentShape(Rectangle())
-    }
-}
-
-extension Meal {
-    var systemImage: String {
-        switch self {
-        case .breakfast: "sunrise"
-        case .lunch: "sun.max"
-        case .dinner: "moon"
-        case .snacks: "takeoutbag.and.cup.and.straw"
-        }
     }
 }

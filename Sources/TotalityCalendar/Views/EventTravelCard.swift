@@ -52,13 +52,16 @@ struct EventTravelCard: View {
     }
 
     var body: some View {
+        let weather = self.weather ?? model.sampleWeather
+        let seconds = self.seconds ?? model.sampleTravel
         let showsTravel = LeaveBy.showsTravel(leaving: leaving, asked: askedTravel, seconds: seconds, access: access)
-        let showsWeather = LeaveBy.showsWeather(forecastable: forecastable, asked: askedWeather, found: weather != nil)
+        let showsWeather = model.sampleWeather != nil
+            || LeaveBy.showsWeather(forecastable: forecastable, asked: askedWeather, found: weather != nil)
         if showsTravel || showsWeather {
             GlassGroup {
-                if showsTravel { travelRow.transition(.opacity) }
+                if showsTravel { travelRow(seconds).transition(.opacity) }
                 if showsWeather {
-                    SettingsRow(weather?.words ?? " ", systemImage: weather?.systemImage ?? "cloud.sun", hasChevron: false)
+                    SettingsRow(weather?.words ?? " ", systemImage: weather?.systemImage ?? "cloud.sun", iconColor: Theme.current.gold.color, hasChevron: false)
                         .opacity(weather == nil ? 0 : 1)
                         .accessibilityHidden(weather == nil)
                         .transition(.opacity)
@@ -67,22 +70,22 @@ struct EventTravelCard: View {
             .opacity(seconds != nil || access == .ask || access == .refused || weather != nil ? 1 : 0)
             .transition(.opacity)
             .task(id: place) {
-                guard forecastable else { return }
+                guard forecastable, model.sampleWeather == nil else { return }
                 let found = await model.hourForecast(place: place, at: occurrence.start)
                 guard !Task.isCancelled else { return }
-                withMotion(Motion.smooth) { (weather, askedWeather) = (found, true) }
+                withMotion(Motion.smooth) { (self.weather, askedWeather) = (found, true) }
             }
             .task(id: place) {
-                guard leaving else { return }
+                guard leaving, model.sampleTravel == nil else { return }
                 access = travel.access
                 let found = await travel.seconds(to: place)
                 guard !Task.isCancelled else { return }
-                withMotion(Motion.smooth) { (seconds, askedTravel) = (found, true) }
+                withMotion(Motion.smooth) { (self.seconds, askedTravel) = (found, true) }
             }
         }
     }
 
-    private var travelRow: some View {
+    private func travelRow(_ seconds: TimeInterval?) -> some View {
         let known = seconds != nil
         let title = seconds.map {
             "Leave by \(model.written(LeaveBy.time(for: occurrence.start, travel: $0), Date.FormatStyle(date: .omitted, time: .shortened)))"
@@ -92,7 +95,7 @@ struct EventTravelCard: View {
             Task {
                 if access == .ask {
                     access = await travel.requestAccess()
-                    seconds = await travel.seconds(to: place)
+                    self.seconds = await travel.seconds(to: place)
                 } else if access == .refused {
                     openSettings()
                 } else if let url = MapTravelTime.directions(to: place) {
@@ -100,7 +103,7 @@ struct EventTravelCard: View {
                 }
             }
         } label: {
-            SettingsRow(title, detail: detail, systemImage: "car", hasChevron: false)
+            SettingsRow(title, detail: detail, systemImage: "car", iconColor: Theme.current.blue.color, hasChevron: false)
         }
         .buttonStyle(.plain)
         // With access and no answer the row stays blank: no error on the page.

@@ -111,6 +111,9 @@ public final class GroupsModel {
     /// The Docs list is made up for a screenshot, so nothing reads over it.
     @ObservationIgnored var debugDocs = false
     @ObservationIgnored var debugDocsPage: String?
+    /// The made-up database behind "Garden plan", given by the app since Groups can't build one.
+    @ObservationIgnored public var debugDatabaseHistory: SharedRoomHistory?
+    @ObservationIgnored var debugDatabasePage: String?
     @ObservationIgnored public var debugListHistory: SharedRoomHistory?
     @ObservationIgnored var debugDocHistory: SharedRoomHistory?
     @ObservationIgnored var debugDocState = ""
@@ -326,6 +329,8 @@ public final class GroupsModel {
     var inviteTimestamps: [String: [String: Date]] = [:]
     var answeringAgentJobs = Set<UUID>()
     let agentStore: AgentLocalStore
+    /// Whatever module knows the weather, for an event's page. The app sets it.
+    @ObservationIgnored public var placeForecaster: (@MainActor () -> (any PlaceForecastProvider)?)?
     /// This person's busy times from their calendars, for a free/busy reply they allowed. The app sets it, so Groups
     /// never imports Calendar. Nil when no calendar can be read.
     @ObservationIgnored public var busyTimes: (@MainActor (Date, Date) async -> [DateInterval]?)?

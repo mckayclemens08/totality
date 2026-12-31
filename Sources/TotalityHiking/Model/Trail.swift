@@ -165,6 +165,12 @@ public struct NearbyTrails: Codable, Equatable, Sendable {
     public var around: GeoPoint
     public var fetchedAt: Date
     public var trails: [Trail]
+    /// Other places looked at, newest first, so going back to one asks the server nothing.
+    public var earlier: [NearbyTrails]?
+
+    /// How close counts as the same area, and how many areas are kept.
+    public static let areaRadius = 2000.0
+    public static let areaLimit = 8
 
     public init(around: GeoPoint, fetchedAt: Date, trails: [Trail]) {
         self.around = around
@@ -174,6 +180,6 @@ public struct NearbyTrails: Codable, Equatable, Sendable {
 
     /// Fresh for a day, and only near where it was found.
     public func isFresh(at now: Date, near here: GeoPoint) -> Bool {
-        now.timeIntervalSince(fetchedAt) < 24 * 3600 && around.distance(to: here.rough) < 2000
+        now.timeIntervalSince(fetchedAt) < 24 * 3600 && around.distance(to: here.rough) < Self.areaRadius
     }
 }

@@ -196,6 +196,18 @@ let friday = moment(2026, 11, 20, 14, 35)
 }
 
 @Suite struct ClockMergeTests {
+    @Test("The home city comes first, the others by their time until an order is made, and a merge keeps it")
+    func cityOrder() throws {
+        let home = try #require(TimeZone(identifier: "America/Denver"))
+        let cities = [("Tokyo", "Asia/Tokyo"), ("London", "Europe/London"), ("Denver", "America/Denver")]
+            .enumerated().map { WorldCity(name: $1.0, timeZoneID: $1.1, order: Double($0), updatedAt: friday) }
+        var items = ClockItems(cities: cities)
+        #expect(items.listedCities(home: home, at: friday).map(\.name) == ["Denver", "London", "Tokyo"])
+        items.citiesOrderedAt = friday
+        #expect(items.listedCities(home: home, at: friday).map(\.name) == ["Denver", "Tokyo", "London"])
+        #expect(ClockItems.merged(ClockItems(), items).citiesOrderedAt == friday)
+    }
+
     @Test("Two devices' cities and presets come together, later of each, removals kept")
     func merge() {
         let early = friday
@@ -486,12 +498,15 @@ let friday = moment(2026, 11, 20, 14, 35)
         await model.addCity(CityList.Choice(name: "Tokyo", region: "Asia", timeZoneID: "Asia/Tokyo"))
         await model.addCity(CityList.Choice(name: "Tokyo", region: "Asia", timeZoneID: "Asia/Tokyo"))
         await model.addCity(CityList.Choice(name: "London", region: "Europe", timeZoneID: "Europe/London"))
+        // By their time until the person makes an order, which then stays.
+        #expect(model.listedCities.map(\.name) == ["London", "Tokyo"])
         await model.moveCities(from: [1], to: 0)
-        #expect(model.items.shownCities.map(\.name) == ["London", "Tokyo"])
+        #expect(model.listedCities.map(\.name) == ["Tokyo", "London"])
         await model.startStopwatch()
         #expect(try await book.loadItems()?.stopwatch.isRunning == true)
-        await model.removeCity(model.items.shownCities[0].id)
-        #expect(try await book.loadItems()?.shownCities.map(\.name) == ["Tokyo"])
+        #expect(try await book.loadItems()?.listedCities(home: .gmt, at: friday).map(\.name) == ["Tokyo", "London"])
+        await model.removeCity(model.listedCities[0].id)
+        #expect(try await book.loadItems()?.shownCities.map(\.name) == ["London"])
     }
 
     @Test func homeSearchFindsPausedAndRunningTimersOnly() {

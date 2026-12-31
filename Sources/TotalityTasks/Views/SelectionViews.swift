@@ -53,7 +53,7 @@ struct SelectionHeader: View {
     }
 }
 
-/// Along the bottom while several are picked: Move, Date, Tag, Complete and Delete.
+/// Along the bottom while several are picked: When, Move, Tag, Done and Delete, in words where they fit.
 struct SelectionBar: View {
     let model: TasksModel
     let selection: TaskSelection
@@ -61,25 +61,39 @@ struct SelectionBar: View {
 
     var body: some View {
         let none = selection.ids.isEmpty
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Space.s2) {
-                HeaderButton("When", systemImage: "calendar") { sheet = .date }
-                HeaderButton("Move", systemImage: "folder") { sheet = .move }
-                HeaderButton("Tag", systemImage: "number") { sheet = .tag }
-                HeaderButton("Done", systemImage: "checkmark") {
-                    let ids = selection.ids
-                    selection.end()
-                    Task { await model.complete(ids) }
-                }
-                HeaderButton("Delete", systemImage: "trash") {
-                    let ids = selection.ids
-                    selection.end()
-                    Task { await model.delete(tasks: ids) }
-                }
-            }.padding(Space.s3)
+        ViewThatFits(in: .horizontal) {
+            pills(iconsOnly: false)
+            pills(iconsOnly: true)
         }
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s3)
         .disabled(none)
         .opacity(none ? Motion.pressOpacity : 1)
+    }
+
+    private func pills(iconsOnly: Bool) -> some View {
+        HStack(spacing: Space.s2) {
+            pill("When", "calendar", iconsOnly) { sheet = .date }
+            pill("Move", "folder", iconsOnly) { sheet = .move }
+            pill("Tag", "number", iconsOnly) { sheet = .tag }
+            pill("Done", "checkmark", iconsOnly) {
+                let ids = selection.ids
+                selection.end()
+                Task { await model.complete(ids) }
+            }
+            pill("Delete", "trash", iconsOnly, isDestructive: true) {
+                let ids = selection.ids
+                selection.end()
+                Task { await model.delete(tasks: ids) }
+            }
+        }
+    }
+
+    private func pill(_ title: String, _ systemImage: String, _ iconOnly: Bool, isDestructive: Bool = false,
+                      action: @escaping () -> Void) -> some View {
+        HeaderPill(title, systemImage: iconOnly ? systemImage : nil, iconOnly: iconOnly, isDestructive: isDestructive,
+                   primaryText: true, action: action)
+            .frame(maxWidth: .infinity)
     }
 }
 

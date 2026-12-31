@@ -13,6 +13,10 @@ struct CityPicker: View {
             VStack(spacing: 0) {
                 SearchBox("City or region", text: $query)
                     .padding([.horizontal, .top], Space.s4)
+                Text("Your cities are encrypted on this iPhone before they sync.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .padding([.horizontal, .top], Space.s4)
                 List(found) { choice in
                     Button {
                         onDone(choice)

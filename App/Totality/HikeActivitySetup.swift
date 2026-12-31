@@ -44,10 +44,11 @@ enum HikeActivitySetup {
             runningSince: track.isPaused ? nil : now.addingTimeInterval(-track.movingSeconds),
             pausedSeconds: track.movingSeconds,
             isPaused: track.isPaused,
-            gpsLost: gpsLost(track, locationOff: hiking.locationAccess == .denied, now: now)
+            gpsLost: gpsLost(track, locationOff: hiking.locationAccess == .denied, now: now),
+            saveProblem: hiking.saveWarning
         )
         // GPS fixes come every second or so; the card changes only when what it shows does.
-        if let last, last.distance == state.distance, last.isPaused == state.isPaused, last.gpsLost == state.gpsLost { return }
+        if let last, last.distance == state.distance, last.isPaused == state.isPaused, last.gpsLost == state.gpsLost, last.saveProblem == state.saveProblem { return }
         last = state
         let content = ActivityContent(state: state, staleDate: nil)
         if let activity {

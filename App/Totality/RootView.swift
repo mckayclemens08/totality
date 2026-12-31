@@ -115,6 +115,8 @@ struct RootView: View {
     @State private var lookedUp: UUID?
     /// A module's cover is up or still on its way down, so nothing can be presented over Home yet.
     @State private var coverIsUp = false
+    /// The module whose page asked for the app bar to be put away, for a bar of its own.
+    @State private var barHiddenBy: ModuleID?
     /// Social, made the first time it's opened (issue 149). It needs the sign-in, not the content key.
     private var social: SocialModel? {
         get { sharedAccess.social }
@@ -852,6 +854,7 @@ struct RootView: View {
             }
         }
         .onChange(of: open) {
+            barHiddenBy = nil
             #if os(iOS)
             if open != nil { coverIsUp = true }
             #endif
@@ -1572,6 +1575,7 @@ struct RootView: View {
     private func withModuleNavBar<Content: View>(_ content: Content, module: ModuleID) -> some View {
         content
             .environment(\.bottomBarInset, coveredByBar(module))
+            .onPreferenceChange(HidesModuleBar.self) { hides in Task { @MainActor in barHiddenBy = hides ? module : nil } }
             .safeAreaInset(edge: .bottom, spacing: 0) { moduleNavigation(module) }
     }
 
@@ -1585,6 +1589,7 @@ struct RootView: View {
     private func showsModuleBar(_ module: ModuleID) -> Bool {
         // Open reading pages and photo selections each supply their own bottom controls.
         if module == .reader, reader?.showsLibraryBar == false { return false }
+        if barHiddenBy == module { return false }
         return !(module == .photos && photos.isSelecting) && showsMiniPlayer && MainNavTab.showsBar(
             in: module, inChatList: messages.showsListNavigation, inMailList: mail.current.showsInboxControls,
             inSocialList: social?.showsListNavigation ?? true
@@ -3909,6 +3914,8 @@ struct RootView: View {
                     }
                     groups?.docHosts[.list] = TasksGroupDocHost()
                     if groups?.debugListHistory == nil { groups?.debugListHistory = try? TasksSample.packingHistory() }
+                    groups?.docHosts[.database] = DatabaseGroupDocHost()
+                    if groups?.debugDatabaseHistory == nil { groups?.debugDatabaseHistory = try? DatabaseSample.gardenHistory() }
                     groups?.applyDebugDocs(state: (requestedDebugLaunch?.state ?? launch.state).rawValue, page: page)
                 }
             }
@@ -3919,7 +3926,7 @@ struct RootView: View {
         switch launch.state {
         case .normal, .offline:
             // `.offline` flows through `effectiveIsOffline` -> `@Environment(\.isOffline)`
-            break
+            if launch.state == .offline && launch.module == .weather { weather?.applyDebugState("offline") }
         case .sample:
             DebugSampleAssets.isSample = true
             DebugSampleAssets.page = launch.scrollPosition
@@ -3951,9 +3958,9 @@ struct RootView: View {
                 callsListOverride = CallsListState.fixture(requestedDebugLaunch?.state.rawValue)
                 if callsListOverride == nil { contacts?.applyDebugCalls() }
             }
-            weather?.applyDebugSample()
-            hiking?.applyDebugSample()
-            health?.applyDebugSample()
+            weather?.applyDebugSample(at: launch.module == .weather ? launch.scrollPosition : nil)
+            hiking?.applyDebugSample(at: launch.module == .hiking ? launch.scrollPosition : nil)
+            health?.applyDebugSample(at: launch.module == .health ? launch.scrollPosition : nil)
             music?.applyDebugSample()
             news?.applyDebugSample()
             clock?.applyDebugSample(at: launch.module == .clock ? launch.scrollPosition : nil)
@@ -3968,6 +3975,7 @@ struct RootView: View {
             case .mail: mail.current.applyDebugMailboxState(.ready)
             case .messages: messages.skipsAutomaticLoad = true; messages.applyEmptyReadyState()
             case .clock: clock?.applyDebugState("empty")
+            case .weather: weather?.applyDebugState("empty")
             default: break
             }
         case .failed:
@@ -3993,6 +4001,7 @@ struct RootView: View {
                 messages.applySavedChats(messagesSnapshot?.chats ?? [], archived: ChatPlacement.archived(accountDefaults))
                 messages.markRefreshFailed()
             case .clock: clock?.applyDebugState("failed")
+            case .weather: weather?.applyDebugState("failed")
             default: break
             }
         case .loading:
@@ -4003,6 +4012,7 @@ struct RootView: View {
             case .mail: mail.current.applyDebugMailboxState(.loading(nil))
             case .messages: messages.skipsAutomaticLoad = true
             case .clock: clock?.applyDebugState("loading")
+            case .weather: weather?.applyDebugState("loading")
             default: break
             }
         }
@@ -4299,6 +4309,7 @@ struct RootView: View {
                 open = nil
                 homeGroup = room
             }
+            groupModel?.placeForecaster = { [registry = content.registry] in registry.placeForecaster }
             // Busy times for a free/busy reply the person allowed: timed calendar events only, never their details.
             groupModel?.busyTimes = { [registry = content.registry] start, end in
                 let sources = registry.busySources

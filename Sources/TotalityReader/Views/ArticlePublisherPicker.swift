@@ -21,7 +21,7 @@ struct DocArticle: Identifiable, Equatable {
 struct DocArticleView: View {
     let article: DocArticle
     let model: ReaderModel
-    var webPage: PublishPageSheet?
+    var webPage: PublishPageSheet<SharedBlockText>?
     var startsOnWeb = false
     @State private var copy = DocArticleCopy()
 

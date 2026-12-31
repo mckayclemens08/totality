@@ -46,11 +46,21 @@ public final class HealthModel {
     public internal(set) var contents = HealthContents()
     /// Whether the person has been through iOS's Apple Health sheet here. iOS never says which types were
     /// allowed, so this is the most Health can know.
-    public private(set) var connected: Bool
+    public internal(set) var connected: Bool
     /// The types the person chose last time, so the sheet opens as they left it.
-    public private(set) var chosen: Set<HealthReadKind>
-    /// Whether finished workouts and logged food are saved to Apple Health (issue 304, answer 3).
-    public internal(set) var savesToHealth: Bool
+    public internal(set) var chosen: Set<HealthReadKind>
+    /// What is saved to Apple Health (issue 304, answer 3): each on its own, all on until turned off.
+    public internal(set) var saving: Set<HealthSaveKind>
+    public var savesToHealth: Bool { !saving.isEmpty }
+    /// When the evening food and steps reminder goes off, in minutes after midnight.
+    public internal(set) var reminderMinutes: Int
+    /// A food of the person's own that is about to be deleted, while Undo still works.
+    public internal(set) var forgetting: (food: FoodItem, until: Date)?
+    var forgetTask: Task<Void, Never>?
+    #if DEBUG
+    /// The screen `-show health -at …` opens.
+    var debugRoute: String?
+    #endif
     /// A short line about something that went wrong, shown once.
     public var notice: String?
     public var tab = Tab.today
@@ -66,7 +76,7 @@ public final class HealthModel {
         }
         switch kind {
         case "calories", "protein": tab = .food
-        case "workout": tab = .training
+        case "workout", "rest": tab = .training
         case "steps": tab = .today
         default: break
         }
@@ -104,6 +114,14 @@ public final class HealthModel {
     /// When the rest timer runs out; nil when it isn't running.
     public internal(set) var restEnds: Date?
     public internal(set) var restLength: TimeInterval = 90
+    /// Sets (or with nil, takes back) the one alert for the end of the rest. True when it will ring.
+    /// The app points this at iOS; until then nothing rings.
+    public var restAlert: @MainActor (Date?) async -> Bool = { _ in false }
+    /// Whether iOS holds an alert for the rest now running, so the card can promise it.
+    public internal(set) var restRings = false
+    var restTask: Task<Void, Never>?
+    var saveTask: Task<Void, Never>?
+    static let restKey = "health.restEnds"
 
     public var units: HealthUnits {
         didSet { if units != oldValue { units.store(in: defaults) } }
@@ -125,6 +143,7 @@ public final class HealthModel {
     static let connectedKey = "health.connected"
     static let chosenKey = "health.read"
     static let writesKey = "health.writes"
+    static let reminderTimeKey = "health.reminderMinutes"
 
     let reminderOwner: String?
 
@@ -144,9 +163,12 @@ public final class HealthModel {
         foodDate = now()
         units = HealthUnits.stored(in: defaults)
         connected = defaults.bool(forKey: Self.connectedKey)
-        savesToHealth = defaults.object(forKey: Self.writesKey) as? Bool ?? true
-        let saved = (defaults.stringArray(forKey: Self.chosenKey) ?? []).compactMap(HealthReadKind.init(rawValue:))
-        chosen = saved.isEmpty ? Set(HealthReadKind.allCases) : Set(saved)
+        let rest = Date(timeIntervalSince1970: defaults.double(forKey: Self.restKey))
+        if rest > now() { restEnds = rest }
+        saving = HealthSaveKind.stored(in: defaults)
+        reminderMinutes = defaults.object(forKey: Self.reminderTimeKey) as? Int ?? 20 * 60
+        let saved = defaults.stringArray(forKey: Self.chosenKey)?.compactMap(HealthReadKind.init(rawValue:))
+        chosen = saved.map(Set.init) ?? Set(HealthReadKind.allCases)
     }
 
     /// Whether this device has Apple Health at all.
@@ -204,6 +226,9 @@ public final class HealthModel {
             try? await vault.delete(unfinished.id)
             contents.workouts.removeAll { $0.id == unfinished.id }
         }
+        // A rest left from a workout finished or discarded elsewhere never rings.
+        // One still running is planned again, so the card only promises what iOS holds.
+        if let ends = restEnds { setRest(activeWorkout == nil ? nil : ends) }
     }
 
     /// Reads today again from Apple Health, and other modules' hikes. Quiet: a failure leaves the last
@@ -215,16 +240,20 @@ public final class HealthModel {
         let today = now()
         let yearAgo = Calendar.current.date(byAdding: .year, value: -1, to: today) ?? today
         await saveHikesToHealth()
+        await retryFoodWrites()
+        await deleteRemovedFoods()
         guard connected, let source, source.isAvailable else { return }
         reading = .loading
         do {
-            day = try await source.day(today)
+            day = try await source.day(today).keeping(chosen)
             reading = .loaded
         } catch {
             reading = .failed
         }
         if chosen.contains(.bodyWeight) {
             weighIns = (try? await source.weights(since: yearAgo)) ?? weighIns
+        } else {
+            weighIns = []
         }
     }
 
@@ -241,16 +270,21 @@ public final class HealthModel {
     }
 
     /// Shows iOS's sheet for the chosen types, then reads today.
-    public func connect(_ kinds: Set<HealthReadKind>, saves: Bool? = nil) async {
+    public func connect(_ kinds: Set<HealthReadKind>, saving chosenSaving: Set<HealthSaveKind>) async {
+        // Stored first, so the refresh after connecting saves only what was chosen.
+        storeSaving(chosenSaving)
+        await connect(kinds, saves: nil, writing: !chosenSaving.isEmpty)
+    }
+
+    public func connect(_ kinds: Set<HealthReadKind>, saves: Bool? = nil, writing: Bool? = nil) async {
         guard let source, source.isAvailable else {
             notice = "Apple Health isn't on this device."
             return
         }
         do {
-            try await source.requestAccess(kinds, saving: saves == true)
+            try await source.requestAccess(kinds, saving: writing ?? (saves == true))
             if let saves {
-                savesToHealth = saves
-                defaults.set(saves, forKey: Self.writesKey)
+                storeSaving(saves ? Set(HealthSaveKind.allCases) : [])
             }
             chosen = kinds
             defaults.set(kinds.map(\.rawValue).sorted(), forKey: Self.chosenKey)
@@ -260,6 +294,42 @@ public final class HealthModel {
         } catch {
             notice = "Apple Health didn't open. Try again."
         }
+    }
+
+    /// Turns reading one kind on or off. What's off is no longer shown; iOS is asked when one goes on.
+    public func setReading(_ kind: HealthReadKind, _ on: Bool) async {
+        var next = chosen
+        if on { next.insert(kind) } else { next.remove(kind) }
+        if on {
+            await connect(next)
+        } else {
+            chosen = next
+            defaults.set(next.map(\.rawValue).sorted(), forKey: Self.chosenKey)
+            day = day?.keeping(next)
+            if kind == .bodyWeight { weighIns = [] }
+        }
+    }
+
+    func storeSaving(_ next: Set<HealthSaveKind>) {
+        saving = next
+        for kind in HealthSaveKind.allCases { defaults.set(next.contains(kind), forKey: kind.defaultsKey) }
+        defaults.set(!next.isEmpty, forKey: Self.writesKey)
+    }
+
+    public func setReminderTime(minutes: Int) async {
+        reminderMinutes = minutes
+        defaults.set(minutes, forKey: Self.reminderTimeKey)
+        await planGoalReminders()
+    }
+
+    /// What the goal calculator starts from: only what the person typed before. An Apple Health weight is
+    /// never filled in, because the calculator's details are synced.
+    public var calculatorStart: BodyDetails? { settings.body }
+
+    /// Apple Health's latest weight, offered on a button. It's only used once the person taps it.
+    var appleHealthWeight: Double? {
+        guard connected, chosen.contains(.bodyWeight) else { return nil }
+        return weighIns.last?.kilograms ?? day?.kilograms
     }
 
     // MARK: Goals
@@ -320,7 +390,7 @@ public final class HealthModel {
         settings = HealthSettings()
         day = nil
         weighIns = []
-        restEnds = nil
+        skipRest()
         notice = nil
     }
 

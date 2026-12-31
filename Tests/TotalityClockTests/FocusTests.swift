@@ -143,3 +143,26 @@ import Testing
             == FocusStats(todayMinutes: 625, streakDays: 1, weeklyPercent: 100))
     }
 }
+
+@Suite struct FocusLockScreenTests {
+    @Test("The card's buttons pause, resume and stop the saved round, the break too once a session has ended")
+    @MainActor func buttons() throws {
+        let defaults = try #require(UserDefaults(suiteName: "focus-buttons-\(UUID().uuidString)"))
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(FocusControls.press(stops: false, at: start, in: defaults) == nil)
+        var log = FocusLog()
+        FocusSession.apply(.start, to: &log.session, at: start)
+        #expect(ClockModel.saveFocus(log, in: defaults))
+        let paused = FocusControls.press(stops: false, at: start.addingTimeInterval(60), in: defaults)
+        #expect(paused?.status == .paused)
+        let resumed = FocusControls.press(stops: false, at: start.addingTimeInterval(120), in: defaults)
+        #expect(resumed?.endsAt == start.addingTimeInterval(120 + 24 * 60))
+        let onBreak = FocusControls.press(stops: false, at: start.addingTimeInterval(26 * 60 + 60), in: defaults)
+        #expect(onBreak?.phase == .rest)
+        #expect(onBreak?.status == .paused)
+        #expect(ClockModel.savedFocus(in: defaults)?.completedAt.count == 1)
+        let stopped = FocusControls.press(stops: true, at: start.addingTimeInterval(30 * 60), in: defaults)
+        #expect(stopped?.status == .ready)
+        #expect(stopped?.phase == .focus)
+    }
+}

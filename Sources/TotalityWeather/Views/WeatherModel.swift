@@ -30,6 +30,8 @@ public final class WeatherModel {
     static let useLocationKey = "weather.useLocation"
     static let askedKey = "weather.askedForLocation"
     static let alertsKey = "weather.alerts"
+    static let rainKey = "weather.rainAlerts"
+    static let rainToldKey = "weather.rainTold"
 
     public private(set) var alertRevision = 0
     public internal(set) var phase = Phase.loading {
@@ -53,6 +55,12 @@ public final class WeatherModel {
     public var requestedPlace: UUID?
     public var requestedAlert: String?
     var notice: String?
+    /// Which state a debug route asked to see. Never set in a release build.
+    @ObservationIgnored var debugState: String?
+    #if DEBUG
+    /// A mockup id to open once, from `-show weather -at`.
+    var debugPage: String?
+    #endif
     private var openedExplicitly = false
     public var units: WeatherUnits {
         didSet { units.store(in: defaults) }
@@ -67,6 +75,10 @@ public final class WeatherModel {
         )
     }
 
+    /// Whether rain starting within the hour makes a notification too.
+    public var rainAlertsOn: Bool {
+        didSet { defaults.set(rainAlertsOn, forKey: Self.rainKey) }
+    }
     public var alertsOn: Bool {
         didSet { defaults.set(alertsOn, forKey: Self.alertsKey) }
     }
@@ -78,7 +90,7 @@ public final class WeatherModel {
     @ObservationIgnored private let searcher: any PlaceSearcher
     @ObservationIgnored private let location: (any WeatherLocating)?
     @ObservationIgnored private let notices: (any WeatherAlertNotifying)?
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored var now: @Sendable () -> Date
     @ObservationIgnored private var placesRecord = WeatherPlaces()
     @ObservationIgnored private var forceNext = false
@@ -99,6 +111,7 @@ public final class WeatherModel {
         self.now = now
         units = WeatherUnits.stored(in: defaults)
         alertsOn = defaults.object(forKey: Self.alertsKey) as? Bool ?? false
+        rainAlertsOn = defaults.bool(forKey: Self.rainKey)
         locationAccess = location?.access ?? .denied
         refresher.add("weather", limit: .seconds(40)) { [weak self] in
             await self?.fetch() ?? .done
@@ -190,6 +203,7 @@ public final class WeatherModel {
 
     /// The line to show when the last refresh didn't work, in Weather's own words.
     public var problemLine: String? {
+        if debugState == "offline" { return "You're offline. This forecast is from 9:00 AM." }
         guard let problem = refresher.problem else { return nil }
         if problem == Refresher.offlineLine {
             guard let updatedAt else { return "You're offline. Weather will show once you're back online." }
@@ -351,10 +365,46 @@ public final class WeatherModel {
         // The last forecast for here is kept while iOS can't say where that is.
         await cache?.keepOnly(Set(targets.map(\.key)).union(usesLocation ? [ForecastCache.here] : []))
         await announce(fresh, at: date)
+        await announceRain(at: date)
 
         guard !failures.isEmpty else { return missing ? .failed(Self.noLocationLine) : .done }
         if failures.contains(where: { ($0 as? WeatherError) == .offline }) { return .offline }
         return .failed("\(service.source.name) didn't answer. Try again in a minute.")
+    }
+
+    /// Takes up a units choice made elsewhere (Account → Units).
+    public func reloadUnits() {
+        let stored = WeatherUnits.stored(in: defaults)
+        if stored != units { units = stored }
+    }
+
+    /// The four shared choices, for Weather's Units sheet.
+    var appUnits: AppUnits {
+        get { AppUnits.stored(in: defaults) }
+        set {
+            newValue.store(in: defaults)
+            reloadUnits()
+        }
+    }
+
+    func setRainAlerts(_ on: Bool) async {
+        guard on else { rainAlertsOn = false; return }
+        rainAlertsOn = await notices?.requestPermission() ?? false
+    }
+
+    /// At most one rain notice for a place every three hours, and none in quiet hours.
+    private func announceRain(at date: Date) async {
+        guard rainAlertsOn, let notices, !alertChoices(date).quietNow else { return }
+        var told = defaults.dictionary(forKey: Self.rainToldKey) as? [String: Double] ?? [:]
+        for place in shown {
+            guard let forecast = forecast(for: place), date.timeIntervalSince(forecast.fetchedAt) < Self.freshFor,
+                  forecast.rainStartsSoon(at: date),
+                  date.timeIntervalSince1970 - (told[place.key] ?? 0) > 3 * 3600 else { continue }
+            let line = NextHour.summary(of: forecast, at: date, units: units).headline
+            await notices.notify(title: "Rain soon in \(place.name)", body: line, target: AnnouncedAlerts.target(place: place.key, alertID: AnnouncedAlerts.rainID), quiet: false)
+            told[place.key] = date.timeIntervalSince1970
+        }
+        defaults.set(told, forKey: Self.rainToldKey)
     }
 
     private func announce(_ alerts: [(place: String, key: String, alert: WeatherAlert)], at date: Date) async {

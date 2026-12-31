@@ -1,101 +1,88 @@
 import SwiftUI
 import TotalityUI
 
-/// Which Apple Health types Health may read (mockup screen 3), each chosen on its own with why. iOS then asks
-/// in its own sheet, and the person can change it any time in Settings.
+/// Apple Health (mockup "ahealth"): what is saved there, and which types Health may read, each on its own.
+/// Until Apple Health is connected, Continue shows iOS's sheet; after that each switch applies at once.
 struct HealthAccessSheet: View {
     let model: HealthModel
     let onDone: () -> Void
     @State private var chosen: Set<HealthReadKind> = []
+    @State private var saving: Set<HealthSaveKind> = []
     @State private var connecting = false
-    @State private var saves = true
 
     var body: some View {
         let theme = Theme.current
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    Text("Choose each one. iOS then asks in its own sheet; change it any time in Settings › Health.")
-                        .font(Typeface.callout.weight(.regular))
-                        .foregroundStyle(theme.textSecondary.color)
-                        .fixedSize(horizontal: false, vertical: true)
                     GlassGroup {
-                        ForEach(Array(HealthReadKind.allCases.enumerated()), id: \.element) { index, kind in
-                            Toggle(isOn: Binding(
-                                get: { chosen.contains(kind) },
-                                set: { on in if on { chosen.insert(kind) } else { chosen.remove(kind) } }
-                            )) {
-                                HStack(spacing: Space.s3) {
-                                    Image(systemName: kind.systemImage)
-                                        .font(Typeface.callout)
-                                        .foregroundStyle(theme.textPrimary.color)
-                                        .fixedIcon()
-                                        .frame(width: Space.s5)
-                                        .accessibilityHidden(true)
-                                    VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                                        Text(kind.name)
-                                            .font(Typeface.callout)
-                                            .foregroundStyle(theme.textPrimary.color)
-                                        Text(kind.detail)
-                                            .font(Typeface.caption)
-                                            .foregroundStyle(theme.textSecondary.color)
+                        ForEach(Array(HealthSaveKind.allCases.enumerated()), id: \.element) { index, kind in
+                            if index > 0 { Divider().overlay(theme.highlight.color) }
+                            toggle(kind.title, isOn: Binding(
+                                get: { model.connected ? model.saving.contains(kind) : saving.contains(kind) },
+                                set: { on in
+                                    if model.connected {
+                                        Task { await model.setSaving(kind, on) }
+                                    } else if on {
+                                        saving.insert(kind)
+                                    } else {
+                                        saving.remove(kind)
                                     }
                                 }
-                            }
-                            .tint(theme.accent.color)
-                            .padding(.vertical, Space.s3)
-                            if index < HealthReadKind.allCases.count - 1 {
-                                Divider().overlay(theme.highlight.color)
-                            }
+                            ))
                         }
                     }
+                    SectionLabel("Read")
                     GlassGroup {
-                        Toggle(isOn: $saves) {
-                            HStack(spacing: Space.s3) {
-                                Image(systemName: "square.and.arrow.down")
-                                    .font(Typeface.callout)
-                                    .foregroundStyle(theme.textPrimary.color)
-                                    .fixedIcon()
-                                    .frame(width: Space.s5)
-                                    .accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                                    Text("Save workouts and food")
-                                        .font(Typeface.callout)
-                                        .foregroundStyle(theme.textPrimary.color)
-                                    Text("Finished workouts, hikes and what you log go to Apple Health")
-                                        .font(Typeface.caption)
-                                        .foregroundStyle(theme.textSecondary.color)
+                        ForEach(Array(HealthReadKind.allCases.enumerated()), id: \.element) { index, kind in
+                            if index > 0 { Divider().overlay(theme.highlight.color) }
+                            toggle(kind.name, isOn: Binding(
+                                get: { model.connected ? model.chosen.contains(kind) : chosen.contains(kind) },
+                                set: { on in
+                                    if model.connected {
+                                        Task { await model.setReading(kind, on) }
+                                    } else if on {
+                                        chosen.insert(kind)
+                                    } else {
+                                        chosen.remove(kind)
+                                    }
                                 }
-                            }
+                            ))
                         }
-                        .tint(theme.accent.color)
-                        .padding(.vertical, Space.s3)
                     }
-                    Text("Read on this iPhone only. Totality never uploads your Apple Health data, and your Health numbers are never public.")
+                    Text("What we read from Apple Health never leaves this iPhone.")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
                         .fixedSize(horizontal: false, vertical: true)
-                    VStack(spacing: Space.s2) {
+                    if !model.connected {
                         HeaderPill(connecting ? "Opening Apple Health…" : "Continue", isProminent: true, expands: true) {
                             Task {
                                 connecting = true
-                                await model.connect(chosen, saves: saves)
+                                await model.connect(chosen, saving: saving)
                                 connecting = false
                                 onDone()
                             }
                         }
-                        .disabled(connecting || chosen.isEmpty)
-                        HeaderPill("Not now", expands: true, action: onDone)
+                        .disabled(connecting || (chosen.isEmpty && saving.isEmpty))
                     }
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .sheetHeader("Read from Apple Health", close: "Close", isCloseDisabled: connecting, onClose: onDone)
+            .sheetHeader("Apple Health", isCloseDisabled: connecting, onClose: onDone)
         }
         .onAppear {
             chosen = model.chosen
-            saves = model.savesToHealth
+            saving = model.saving
         }
+    }
+
+    private func toggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        Toggle(title, isOn: isOn)
+            .font(Typeface.callout)
+            .tint(Theme.current.accent.color)
+            .padding(.vertical, Space.s3)
     }
 }

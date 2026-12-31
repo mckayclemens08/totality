@@ -570,13 +570,15 @@ private struct ReaderGroupDocView: View {
     }
 
     /// This doc's web page, where the server can make one.
-    private var webPage: PublishPageSheet? {
+    private var webPage: PublishPageSheet<SharedBlockText>? {
         guard let publishing, let docID = docState.docID else { return nil }
         return PublishPageSheet(
             docID: docID, title: Publishing.cleanTitle(postedTitle), groupName: Publishing.cleanGroup(publishing.groupName(room)),
             canPublish: canPublish, service: publishing.service,
-            makeBody: { await publicBody() }, refusal: { await publishRefusal(75) }
-        )
+            warning: "Anyone with the link can read the published page, which shows your username. Public content is not encrypted. Synced blocks go public with their text as it is now. Attachments and comments stay private.",
+            refusal: { await publishRefusal(75) },
+            preview: { SharedBlockText(text: $0) }
+        ) { await publicBody() }
     }
 
     /// Whether this person still has `level` in the doc, read from the room now. No answer is never a yes.
@@ -1363,23 +1365,5 @@ struct GroupDocAttachmentCard: View {
         guard let url = exportedURL else { return }
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
         exportedURL = nil
-    }
-}
-
-/// A fresh answer about someone's rights in a doc.
-enum RightsCheck: Equatable {
-    case yes, no, cantSay
-
-    static func ask(_ level: (@MainActor () async -> Int?)?, atLeast needed: Int) async -> RightsCheck {
-        guard let level, let now = await level() else { return .cantSay }
-        return now >= needed ? .yes : .no
-    }
-
-    var refusal: String? {
-        switch self {
-        case .yes: nil
-        case .no: "You can no longer publish from this doc."
-        case .cantSay: "Can’t check right now. Try again."
-        }
     }
 }

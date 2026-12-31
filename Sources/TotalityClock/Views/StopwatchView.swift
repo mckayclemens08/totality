@@ -25,7 +25,14 @@ struct StopwatchView: View {
                             .minimumScaleFactor(0.4)
                             .foregroundStyle(theme.textPrimary.color)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, Space.s5)
+                            .padding(.top, Space.s5)
+                            .padding(.bottom, watch.isReset ? Space.s5 : 0)
+                        if !watch.isReset {
+                            Text("Lap \(ClockMath.duration(watch.currentLap(at: now), hundredths: true))")
+                                .font(Typeface.callout)
+                                .monospacedDigit()
+                                .foregroundStyle(theme.textSecondary.color)
+                        }
                     }
                     HStack(spacing: Space.s3) {
                         if watch.isRunning {

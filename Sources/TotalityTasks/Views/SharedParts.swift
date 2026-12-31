@@ -64,12 +64,12 @@ struct SharedTaskRow: View {
         let canTick = shared.canEdit(list.room)
         HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
             if canTick {
-                TickBox(isDone: item.isCompleted, title: item.displayTitle) {
+                TickBox(isDone: item.isCompleted, title: item.displayTitle, tint: TaskTint.of(item)) {
                     Task { await shared.toggle(item.id, in: list.room) }
                 }
                 .onFirstLine()
             } else {
-                TickMark(isDone: item.isCompleted).frame(width: Space.s6, height: Space.s6)
+                TickMark(isDone: item.isCompleted, tint: TaskTint.of(item)).frame(width: Space.s6, height: Space.s6)
                     .onFirstLine()
             }
             Button(action: onOpen) {

@@ -14,12 +14,20 @@ extension DatabaseDocView {
         let page = Array(rows.prefix(tableRows))
         VStack(alignment: .leading, spacing: Space.s3) {
             DatabaseTable(
-                rows: page, titleProperty: titleProperty, columns: properties.filter { $0.id != titleProperty?.id },
+                rows: page, titleProperty: titleProperty, columns: properties.filter { $0.id != titleProperty?.id && !hiddenColumns.contains($0.id.uuidString) },
                 sort: current.sort, title: title, onSort: sortBy, onOpen: { editing = $0 },
                 members: state.members,
                 onCell: canEdit ? { row, property, value in await save(cell: property, of: row, to: value) } : nil,
                 menu: { AnyView(columnMenu($0)) }
             )
+            let hidden = properties.filter { $0.id != titleProperty?.id && hiddenColumns.contains($0.id.uuidString) }
+            if !hidden.isEmpty {
+                HeaderMenu("Hidden columns", systemImage: "eye") {
+                    ForEach(hidden) { property in
+                        Button("Show \(property.name)") { setHidden(hiddenColumns.subtracting([property.id.uuidString])) }
+                    }
+                }
+            }
             if rows.count > page.count {
                 HeaderPill("Show \(min(Self.tablePage, rows.count - page.count)) more", expands: true) { tableRows += Self.tablePage }
             }
@@ -61,17 +69,9 @@ extension DatabaseDocView {
     }
 
     private func boardColumn(_ column: DatabaseQuery.Group, property: DBProperty, columns: [DatabaseQuery.Group]) -> some View {
-        let theme = Theme.current
         let name = columnName(column.key, property: property)
         return VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(spacing: Space.s2) {
-                Text(name)
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(1)
-                Spacer(minLength: Space.s2)
-                DatabaseChip(text: "\(column.rows.count)")
-            }
+            DatabaseChip(text: "\(name) \(column.rows.count)", tint: column.key.flatMap { property.tint($0) })
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(column.rows.count == 1 ? "\(name), 1 row" : "\(name), \(column.rows.count) rows")
             .accessibilityAddTraits(.isHeader)
@@ -84,9 +84,8 @@ extension DatabaseDocView {
                 }
             }
         }
-        .padding(Space.s3)
-        .frame(width: Space.s8 * 4)
-        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+        .frame(width: Space.s8 * 4, alignment: .leading)
+        .contentShape(Rectangle())
         .dropDestination(for: String.self) { ids, _ in
             guard canEdit, !isBusy, let id = ids.first.flatMap(UUID.init), let row = state.rows.first(where: { $0.id == id }) else { return false }
             move(row, to: column.key, property: property)
@@ -104,7 +103,7 @@ extension DatabaseDocView {
         let card = Button { editing = row } label: {
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(title(row))
-                    .font(Typeface.callout.weight(.medium))
+                    .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
                     .multilineTextAlignment(.leading)
                     .lineLimit(3)
@@ -160,11 +159,13 @@ extension DatabaseQuery {
 /// A value from a set of choices, or a count.
 struct DatabaseChip: View {
     let text: String
+    /// A choice's own color.
+    var tint: Color?
 
     var body: some View {
         Text(text)
             .font(Typeface.caption.weight(.medium))
-            .foregroundStyle(Theme.current.textSecondary.color)
+            .foregroundStyle(tint ?? Theme.current.textSecondary.color)
             .lineLimit(1)
             .padding(.horizontal, Space.s2)
             .padding(.vertical, Space.s1)
@@ -287,7 +288,7 @@ private struct DatabaseTable: View {
                 .accessibilityLabel(on ? "\(property.name), checked" : "\(property.name), not checked")
         } else if let value = row.value(property) {
             if property.kind == .select {
-                DatabaseChip(text: value)
+                DatabaseChip(text: value, tint: property.tint(value))
             } else {
                 Text(Self.shown(value, property))
                     .font(Typeface.callout)
@@ -310,5 +311,17 @@ private struct DatabaseTable: View {
         ([title(row)] + columns.compactMap { property in
             row.value(property).map { "\(property.name), \(property.kind == .checkbox ? ($0 == "true" ? "checked" : "not checked") : Self.shown($0, property))" }
         }).joined(separator: ". ")
+    }
+}
+
+extension DBProperty {
+    /// A choice keeps one of five colors by its place in the list. Nil for a value that isn't a choice.
+    func tintIndex(_ value: String) -> Int? {
+        kind == .select ? options.firstIndex(of: value).map { $0 % 5 } : nil
+    }
+
+    func tint(_ value: String) -> Color? {
+        let theme = Theme.current
+        return tintIndex(value).map { [theme.clay, theme.pine, theme.gold, theme.teal, theme.blue][$0].color }
     }
 }

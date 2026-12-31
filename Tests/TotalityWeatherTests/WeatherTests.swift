@@ -573,6 +573,33 @@ import TotalityCore
         #expect(notices.targets == [AnnouncedAlerts.target(place: place.id.uuidString, alertID: "urn:1")])
     }
 
+    @Test func rainInTheNextHourRingsOnceAndOnlyWhenAskedFor() async throws {
+        var forecast = sampleForecast()
+        forecast.fetchedAt = friday
+        forecast.now.condition = .cloudy
+        forecast.minutes = (0..<8).map { Forecast.Minutes(start: friday.addingTimeInterval(Double($0) * 900), precipitation: $0 >= 2 ? 1 : 0) }
+        let notices = FakeNotices()
+        let model = try model(source: FakeSource(forecast: forecast), notices: notices)
+        model.alertChoices = { _ in WeatherAlertChoices(warnings: true, advisories: false, quietNow: false) }
+        await model.load()
+        await model.add(provo)
+        #expect(notices.titles.isEmpty)
+        await model.setRainAlerts(true)
+        await model.pull()
+        await model.pull()
+        #expect(notices.titles == ["Rain soon in Provo"])
+    }
+
+    @Test func oneUnitsChoiceIsSharedWithOtherModules() throws {
+        let weather = try model()
+        var units = weather.appUnits
+        units.temperature = .celsius
+        units.weight = .kg
+        weather.appUnits = units
+        #expect(weather.units.temperature == .celsius)
+        #expect(weather.appUnits.weight == .kg)
+    }
+
     @Test("Advisories ring only when switched on, and quietly during quiet hours; warnings always ring")
     func advisoriesFollowTheirSwitchAndQuietHours() async throws {
         var forecast = sampleForecast()

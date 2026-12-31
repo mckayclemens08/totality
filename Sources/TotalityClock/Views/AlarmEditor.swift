@@ -51,6 +51,10 @@ struct AlarmEditor: View {
                                 .foregroundStyle(theme.danger.color)
                         }
                         settings
+                        Text((model.ringsAsAlarm ? "Alarms ring through silent mode and Focus. " : "")
+                             + "The name is encrypted and shows on your Lock Screen when it rings. Alarms sync across your devices, off on new ones until you turn them on.")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
                         if let source = alarm.source {
                             AlarmSourceRow(model: model, source: source, onOpened: onDone)
                         }
@@ -74,7 +78,10 @@ struct AlarmEditor: View {
         .onAppear { if asksAtOnce { asking = true } }
         .sheet(isPresented: $asking, onDismiss: { if leaving { onDone() } }) { question }
         .sheet(isPresented: $editingTime) {
-            picker
+            VStack(spacing: Space.s3) {
+                picker
+                ringsIn
+            }
                 .padding(Space.s4)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .sheetHeader("Alarm time", onClose: { editingTime = false })
@@ -128,6 +135,7 @@ struct AlarmEditor: View {
                 if !parts.suffix.isEmpty {
                     Text(parts.suffix.uppercased()).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
                 }
+                ringsIn
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, Space.s3)
@@ -135,6 +143,23 @@ struct AlarmEditor: View {
         }
         .buttonStyle(SoftPress())
         .accessibilityHint("Change the alarm time")
+    }
+
+    private var switchedOn: ClockAlarm {
+        var shown = updatedAlarm
+        shown.isOn = true
+        return shown
+    }
+
+    /// How long until the time on screen rings, kept up with the minute.
+    private var ringsIn: some View {
+        TimelineView(.everyMinute) { _ in
+            if let next = ClockMath.nextFire(of: switchedOn, after: model.now, in: model.calendar) {
+                Text("Rings \(ClockMath.until(next, from: model.now))")
+                    .font(Typeface.caption)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+            }
+        }
     }
 
     private var settings: some View {
@@ -332,6 +357,9 @@ struct BedtimeSheet: View {
                     }
                     GlassGroup {
                         VStack(spacing: 0) {
+                            ClockValueRow(label: "Sleep", value: ClockMath.length(updated.sleepMinutes * 60))
+                                .accessibilityElement(children: .combine)
+                            Divider()
                             Toggle("On", isOn: $sleep.isOn)
                                 .frame(minHeight: Metric.headerButton)
                                 .padding(.vertical, Space.s1)
@@ -364,11 +392,11 @@ struct BedtimeSheet: View {
                         .font(Typeface.tileRow)
                         .foregroundStyle(theme.textPrimary.color)
                     }
-                    if !model.ringsAsAlarm {
-                        Text("On \(SystemAlarms.systemName) the wake-up and the bedtime reminder both come as notifications, which the silent switch mutes.")
+                    Text(model.ringsAsAlarm
+                         ? "The wake-up rings as an alarm. The bedtime reminder is a notification, so the silent switch mutes it."
+                         : "On \(SystemAlarms.systemName) the wake-up and the bedtime reminder both come as notifications, which the silent switch mutes.")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
-                    }
                 }
                 .padding(Space.s4)
             }

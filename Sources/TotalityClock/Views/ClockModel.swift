@@ -155,6 +155,7 @@ public final class ClockModel {
     /// Sets a focus session's two notifications.
     @ObservationIgnored var placeFocusAlerts: @Sendable (FocusSession, @Sendable () -> Date) async throws -> Void
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let owner: String?
     /// The account left, so nothing more is set or saved from here.
     @ObservationIgnored private var hasLeft = false
     /// The sample screens: nothing is read, written or set with iOS.
@@ -196,8 +197,8 @@ public final class ClockModel {
         placeFocusAlerts = { session, now in
             try await NotificationAlarms(owner: owner).replaceFocusNotifications(for: session, now: now)
         }
-        focus = defaults.data(forKey: Self.focusKey)
-            .flatMap { try? PropertyListDecoder().decode(FocusLog.self, from: $0) } ?? FocusLog()
+        focus = Self.savedFocus(in: defaults) ?? FocusLog()
+        self.owner = owner
     }
 
     #if DEBUG
@@ -268,6 +269,9 @@ public final class ClockModel {
         alerts?.cancel()
         await alerts?.value
         await scheduler.cancelEverything()
+        #if canImport(ActivityKit) && os(iOS) && !targetEnvironment(macCatalyst)
+        await FocusActivity.end()
+        #endif
         phase = .loading
         items = ClockItems()
         device = ClockDevice()
@@ -363,17 +367,45 @@ public final class ClockModel {
     // MARK: Focus
 
     func refreshFocus() {
+        readFocus()
         var updated = focus
         FocusLog.advance(&updated, at: now)
         keepFocus(updated)
+        showFocusActivity()
+    }
+
+    /// The lock screen's buttons change the saved round while the model holds an older one.
+    private func readFocus() {
+        guard !isSample, !hasLeft, let stored = Self.savedFocus(in: defaults), stored != focus else { return }
+        focus = stored
+    }
+
+    static func savedFocus(in defaults: UserDefaults) -> FocusLog? {
+        defaults.data(forKey: focusKey).flatMap { try? PropertyListDecoder().decode(FocusLog.self, from: $0) }
+    }
+
+    static func saveFocus(_ log: FocusLog, in defaults: UserDefaults) -> Bool {
+        guard let data = try? PropertyListEncoder().encode(log) else { return false }
+        defaults.set(data, forKey: focusKey)
+        return true
+    }
+
+    private func showFocusActivity() {
+        #if canImport(ActivityKit) && os(iOS) && !targetEnvironment(macCatalyst)
+        guard !isSample, !hasLeft else { return }
+        let (session, stamp, account) = (focus.session, now, owner)
+        Task { await FocusActivity.follow(session, at: stamp, owner: account) }
+        #endif
     }
 
     func changeFocus(_ action: FocusSession.Action) {
+        readFocus()
         var updated = focus
         let changed = FocusLog.apply(action, to: &updated, at: now)
         keepFocus(updated)
         guard changed, focus == updated else { return }
         setFocusAlerts(for: updated.session)
+        showFocusActivity()
     }
 
     private func setFocusAlerts(for session: FocusSession) {
@@ -403,11 +435,10 @@ public final class ClockModel {
             return
         }
         guard !hasLeft, updated != focus else { return }
-        guard let data = try? PropertyListEncoder().encode(updated) else {
+        guard Self.saveFocus(updated, in: defaults) else {
             notice = "Your focus progress couldn't be saved on this device."
             return
         }
-        defaults.set(data, forKey: Self.focusKey)
         focus = updated
     }
 
@@ -441,7 +472,7 @@ public final class ClockModel {
     }
 
     public func moveCities(from source: IndexSet, to destination: Int) async {
-        var cities = items.shownCities
+        var cities = listedCities
         cities.move(fromOffsets: source, toOffset: destination)
         // Saving merges with the stored copy, later wins. A move in the same instant as the last edit
         // would tie and could lose, so the move's stamp is always after every city it reorders.
@@ -452,8 +483,11 @@ public final class ClockModel {
             items.cities[at].order = Double(index + 1)
             items.cities[at].updatedAt = stamp
         }
+        items.citiesOrderedAt = stamp
         await keepItems()
     }
+
+    var listedCities: [WorldCity] { items.listedCities(home: calendar.timeZone, at: now) }
 
     // MARK: Alarms
 

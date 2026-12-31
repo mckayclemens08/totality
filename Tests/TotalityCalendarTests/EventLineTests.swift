@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TotalityCore
 @testable import TotalityCalendar
 
 struct EventLineTests {
@@ -67,5 +68,22 @@ struct EventLineTests {
         #expect(read("Call 8am").applied(to: base, base: base, now: now, calendar: calendar).start == date(2027, 1, 1, 8))
         // Today's own name, with the time gone, is next week's.
         #expect(read("Gym Thu 8am").day == date(2027, 1, 7))
+    }
+}
+
+struct EventLineCompanionTests {
+    @Test func readsTheNameAfterWith() {
+        #expect(EventLine.companion(in: "Lunch with Sam") == "Sam")
+        #expect(EventLine.companion(in: "Coffee with Sam Okafor") == "Sam Okafor")
+        #expect(EventLine.companion(in: "Walk with the dog") == nil)
+        #expect(EventLine.companion(in: "Dentist") == nil)
+    }
+
+    @Test func aContactAnswersToTheirNameOrNickname() {
+        let sam = KnownPerson(id: UUID(), name: "Sam Okafor", nickname: "Sammy", emails: ["sam@example.com"], username: nil, photo: nil)
+        #expect(EventLine.answers(sam, to: "sam"))
+        #expect(EventLine.answers(sam, to: "Sam Okafor"))
+        #expect(EventLine.answers(sam, to: "Sammy"))
+        #expect(!EventLine.answers(sam, to: "Sa"))
     }
 }

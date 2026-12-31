@@ -8,7 +8,7 @@ struct ArticlePublishingView: View {
     let model: ReaderModel
     let save: (ArticleDraft?) async throws -> Void
     /// The same doc as a web page, where it can be one.
-    var webPage: PublishPageSheet?
+    var webPage: PublishPageSheet<SharedBlockText>?
     /// Where the title is changed, when the doc takes it back.
     var onTitle: ((String) -> Void)?
 
@@ -37,7 +37,7 @@ struct ArticlePublishingView: View {
 
     init(
         title: String, markdown: String, draft: ArticleDraft, model: ReaderModel,
-        save: @escaping (ArticleDraft?) async throws -> Void, webPage: PublishPageSheet? = nil,
+        save: @escaping (ArticleDraft?) async throws -> Void, webPage: PublishPageSheet<SharedBlockText>? = nil,
         startsOnWeb: Bool = false, onTitle: ((String) -> Void)? = nil
     ) {
         self.title = title
@@ -334,7 +334,7 @@ struct ArticlePublishingView: View {
         }
     }
 
-    private func embedded(_ page: PublishPageSheet) -> PublishPageSheet {
+    private func embedded(_ page: PublishPageSheet<SharedBlockText>) -> PublishPageSheet<SharedBlockText> {
         var page = page
         page.isEmbedded = true
         return page

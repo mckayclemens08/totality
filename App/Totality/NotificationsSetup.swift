@@ -89,7 +89,10 @@ enum NotificationsSetup {
         router.register(clock)
         router.register(weather)
         router.register(ai)
-        if let health { router.register(health) }
+        if let health {
+            router.register(health)
+            health.restAlert = { await HealthRestAlert.set($0) }
+        }
         // Remind me on a Reader document opens that document.
         hub.register(LocalNotificationRoute(module: .reader) { target in
             guard target.kind == "item", let id = UUID(uuidString: target.item) else { return }

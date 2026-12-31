@@ -34,7 +34,7 @@ struct TaskRow: View {
                         .frame(width: Space.s6, height: Space.s6)
                         .onFirstLine()
                 } else {
-                    TickBox(isDone: isDone, title: task.displayTitle) {
+                    TickBox(isDone: isDone, title: task.displayTitle, tint: TaskTint.of(task)) {
                         Task { await model.toggle(task.id) }
                     }
                     .onFirstLine()
@@ -223,8 +223,29 @@ struct SelectionMark: View {
             .frame(width: Metric.choiceMark, height: Metric.choiceMark)
             .background { if isOn { Circle().fill(theme.accent.color) } }
             .neumorphic(.subtle, in: Circle())
+            // A row that isn't picked still shows where to tap.
+            .overlay { if !isOn { Circle().strokeBorder(theme.textTertiary.color, lineWidth: 1.5) } }
             .motion(Motion.snappy, value: isOn)
             .accessibilityHidden(true)
     }
 }
 
+
+/// The color of a task's circle: its priority when it has one, else its list's, so a list keeps one color.
+enum TaskTint {
+    /// Teal is left out: it is the color of done.
+    static func of(priority: TaskItem.Priority, listID: UUID?, theme: Theme = .current) -> ColorToken {
+        switch priority {
+        case .high: return theme.clay
+        case .medium: return theme.gold
+        case .low: return theme.blue
+        case .none:
+            guard let listID else { return theme.blue }
+            let colors = [theme.plum, theme.blue, theme.pine, theme.gold, theme.clay]
+            let sum = listID.uuidString.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFF }
+            return colors[sum % colors.count]
+        }
+    }
+
+    static func of(_ task: TaskItem) -> ColorToken { of(priority: task.priority, listID: task.listID) }
+}

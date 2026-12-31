@@ -34,18 +34,23 @@ extension HealthModel {
         }
     }
 
-    /// Turns saving to Apple Health on or off. On asks iOS first.
-    func setSavesToHealth(_ on: Bool) async {
-        if on, let source {
-            do {
-                try await source.requestWriteAccess()
-            } catch {
-                notice = "Apple Health didn't open. Try again."
-                return
+    /// Turns one kind of saving to Apple Health on or off. On asks iOS first.
+    func setSaving(_ kind: HealthSaveKind, _ on: Bool) async {
+        var next = saving
+        if on {
+            if let source {
+                do {
+                    try await source.requestWriteAccess()
+                } catch {
+                    notice = "Apple Health didn't open. Try again."
+                    return
+                }
             }
+            next.insert(kind)
+        } else {
+            next.remove(kind)
         }
-        savesToHealth = on
-        defaults.set(on, forKey: Self.writesKey)
-        if on { await saveHikesToHealth() }
+        storeSaving(next)
+        if on, kind == .hikes { await saveHikesToHealth() }
     }
 }

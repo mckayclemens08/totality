@@ -192,7 +192,7 @@ struct TaskEditor: View {
             HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
                 TickBox(
                     isDone: task.isCompleted, title: draft.displayTitle,
-                    diameter: Space.s6, action: toggleCompletion
+                    diameter: Space.s6, tint: TaskTint.of(task), action: toggleCompletion
                 )
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + Space.s3 }
                 .disabled(changingCompletion)

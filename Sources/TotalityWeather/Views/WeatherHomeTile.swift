@@ -39,7 +39,7 @@ struct WeatherSkyCard: View {
 
     var body: some View {
         ZStack {
-            SceneArt(copy.skyName)
+            WeatherSky(SkyScene(skyName: copy.skyName), snowCap: !typeSize.isAccessibilitySize)
             LinearGradient(
                 stops: [
                     .init(color: Color.black.opacity(0.28), location: 0),
@@ -61,7 +61,7 @@ struct WeatherSkyCard: View {
                         .monospacedDigit()
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.7)
+                        .fixedSize()
                     Text(copy.placeName)
                         .font(.custom("Geist", size: 14, relativeTo: .subheadline))
                         .foregroundStyle(Color.white.opacity(0.95))
@@ -74,7 +74,7 @@ struct WeatherSkyCard: View {
                                 Text(hour.label)
                                     .font(.custom("Geist", size: 12, relativeTo: .caption).weight(.medium))
                                     .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
+                                    .fixedSize()
                                 Image(systemName: hour.symbol)
                                     .font(Typeface.callout.weight(.medium))
                                     .frame(height: 20)
@@ -104,6 +104,7 @@ struct WeatherSkyCard: View {
                             .monospacedDigit()
                             .foregroundStyle(.white)
                             .lineLimit(1)
+                            .fixedSize()
                         Spacer(minLength: 0)
                         Text(copy.placeName)
                             .font(.custom("Geist", size: 14, relativeTo: .subheadline))
@@ -117,6 +118,8 @@ struct WeatherSkyCard: View {
                             VStack(spacing: 5) {
                                 Text(hour.label)
                                     .font(.custom("Geist", size: 12, relativeTo: .caption).weight(.medium))
+                                    .lineLimit(1)
+                                    .fixedSize()
                                 Image(systemName: hour.symbol)
                                     .font(Typeface.callout.weight(.medium))
                                     .frame(height: 18)
@@ -273,7 +276,8 @@ public struct WeatherHomeTile: View {
         case .snow, .heavySnow: "sky-snow"
         case .drizzle, .rain, .heavyRain, .freezingRain, .sleet: "sky-rain"
         case .fog: "sky-fog"
-        case .cloudy, .partlyCloudy: isDaylight ? "sky-cloud" : "sky-night"
+        case .cloudy: isDaylight ? "sky-cloud" : "sky-night-cloud"
+        case .partlyCloudy: isDaylight ? "sky-partly" : "sky-night-partly"
         case .clear, .mostlyClear: isDaylight ? "sky-sun" : "sky-night"
         }
     }

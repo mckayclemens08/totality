@@ -905,6 +905,12 @@ struct GroupDocsView: View {
                     .sheetHeader(Self.kindName(opened.doc.docKind), close: "Done", onClose: { openedDoc = nil })
                 } else if fills || opened.doc.docKind == .reader {
                     page(opened).environment(\.groupDocMenu, AnyView(openedMenu(opened)))
+                } else if opened.doc.docKind == .database {
+                    // A database has its own More, with these in it.
+                    page(opened).environment(\.groupDocMenu, AnyView(openedMenu(opened)))
+                        .sheetHeader(Self.kindName(opened.doc.docKind), close: "Done", onClose: { openedDoc = nil }) {
+                            HeaderButton("Comments", systemImage: "bubble.left") { showingDocComments = true }
+                        }
                 } else {
                     page(opened).sheetHeader(Self.kindName(opened.doc.docKind), close: "Done", onClose: { openedDoc = nil }) {
                         HeaderButton("Comments", systemImage: "bubble.left") { showingDocComments = true }
@@ -934,6 +940,9 @@ struct GroupDocsView: View {
                 }.halfSheet()
             }
             .environment(\.docSampleState, sampleState)
+            #if DEBUG
+            .environment(\.docSamplePage, opened.doc.docKind == .database ? model.debugDatabasePage : nil)
+            #endif
             .environment(\.docUsername, model.ownUsername)
             .environment(\.docCommentLevel, opened.accessLevel)
             .environment(\.changeDocComment, { payload in try await comment(payload, in: opened) })
@@ -1017,7 +1026,9 @@ struct GroupDocsView: View {
 
     #if DEBUG
     private func openSample(_ row: GroupDocRowItem) {
-        let sample = row.doc.docKind == .list ? model.debugListHistory : (row.title == "Route notes" ? model.debugDocHistory : nil)
+        let sample = row.doc.docKind == .list ? model.debugListHistory
+            : row.title == "Route notes" ? model.debugDocHistory
+            : row.title == "Garden plan" ? model.debugDatabaseHistory : nil
         guard let history = sample else { return }
         openedDoc = OpenedGroupDoc(doc: row.doc, replay: .replay(history, owner: "mckay"), accessLevel: 100)
     }
@@ -1030,10 +1041,19 @@ struct GroupDocsView: View {
         openedDoc = OpenedGroupDoc(doc: opened.doc, replay: .replay(history, owner: "mckay"), accessLevel: 100)
     }
 
+    private static let databasePages: Set<String> = [
+        "db", "db-board", "db-gal", "db-cal", "db-time", "m-col", "m-status", "db-type", "m-views", "db-save",
+        "db-filter", "m-db", "db-row", "forms", "form", "rules", "db-export",
+    ]
+
     /// Opens the page a screenshot asked for, once the made-up list is up.
     private func showDebugPage() {
         guard let page = model.debugDocsPage else { return }
         model.debugDocsPage = nil
+        if Self.databasePages.contains(page), let row = listedRows.first(where: { $0.title == "Garden plan" }) {
+            model.debugDatabasePage = page
+            openSample(row)
+        }
         switch page {
         case "gfile", "comments", "m-comment":
             if let row = listedRows.first(where: { $0.title == "Route notes" }) { openSample(row) }

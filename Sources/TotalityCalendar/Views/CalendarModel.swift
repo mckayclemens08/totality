@@ -301,6 +301,10 @@ public final class CalendarModel {
     var debugEntry: CalendarEntry?
     /// Which mockup page a photograph asked for.
     @ObservationIgnored var debugRoute: String?
+    /// What the sample event shows where a sample can't ask: travel, weather and its attached file.
+    @ObservationIgnored var sampleTravel: TimeInterval?
+    @ObservationIgnored var sampleWeather: HourForecast?
+    @ObservationIgnored var sampleFile: UUID?
     /// A new event closed without being saved, in memory only, so the next New event has it.
     @ObservationIgnored var keptNewEvent: KeptNewEvent?
 
@@ -1749,6 +1753,7 @@ public final class CalendarModel {
     }
 
     public func attachmentState(_ ref: ContentRef) async -> AttachmentState {
+        if ref.id == sampleFile { return .available(ref) }
         guard ref.module != .calendar, let provider = registry?.handler(for: ref) as? any ContentProvider,
               ref.keyRef == .crk(objectID: ref.id) else { return .unsupported }
         do {

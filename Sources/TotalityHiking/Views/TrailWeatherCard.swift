@@ -13,15 +13,11 @@ struct TrailWeatherCard: View {
         VStack(alignment: .leading, spacing: Space.s2) {
             switch weather {
             case .ready(let value):
-                Text("\(value.day.place.uppercased()) · \(value.isCached ? "CACHED WEATHER" : "WEATHER")")
-                    .font(Typeface.tileLabel)
-                    .foregroundStyle(Theme.current.textSecondary.color)
-                HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-                    Text("\(value.temperature)°").font(Typeface.number)
-                    Text("\(value.currentConditions) · High \(value.day.high)° / Low \(value.day.low)°")
-                        .font(Typeface.tileRow)
-                }
-                caption("From Weather · updated \(value.updatedAt.ago(unitsStyle: .abbreviated))")
+                Text("\(value.temperature)° and \(value.currentConditions.lowercased())")
+                    .font(Typeface.tileRow)
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                caption("High \(value.day.high)° · Low \(value.day.low)° at \(value.day.place)")
+                caption("\(value.isCached ? "Cached from" : "From") Weather · updated \(value.updatedAt.ago(unitsStyle: .abbreviated))")
             case .stale(let value):
                 let age = RelativeDateTimeFormatter().localizedString(for: value.updatedAt, relativeTo: now())
                 caption("\(value.day.place) forecast was updated \(age). Check weather to refresh.")
@@ -42,9 +38,8 @@ struct TrailWeatherCard: View {
                     .font(Typeface.caption)
             }
         }
-        .padding(Space.s4)
+        .padding(.vertical, Space.s2)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
         .task(id: trail.forecastLocation) { await loadCache() }
         .onDisappear { check?.cancel() }
         .onChange(of: trail.forecastLocation) { check?.cancel() }

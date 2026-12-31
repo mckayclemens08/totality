@@ -77,6 +77,11 @@ struct TimerSheet: View {
                         .font(Typeface.tileRow)
                         .foregroundStyle(theme.textPrimary.color)
                     }
+                    if model.ringsAsAlarm {
+                        Text("Timers ring through silent mode and Focus.")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
                     ClockButton(title: "Start", isProminent: true, action: start)
                         .disabled(total == 0)
                 }
