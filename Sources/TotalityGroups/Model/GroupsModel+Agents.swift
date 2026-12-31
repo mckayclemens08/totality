@@ -341,7 +341,7 @@ extension GroupsModel {
         guard !closed, !agentGrants.isEmpty else { return }
         for grant in agentGrants {
             guard let group = group(grant.group) else { continue }
-            for job in agentRequests(in: group) where !answeringAgentJobs.contains(job.id) {
+            for job in agentRequests(in: group) where !answeringAgentJobs.contains(job.id) && reserveStandingAnswer(job, in: group) {
                 answeringAgentJobs.insert(job.id)
                 defer { answeringAgentJobs.remove(job.id) }
                 // A failure leaves the request waiting; the next load tries again.
@@ -349,6 +349,21 @@ extension GroupsModel {
                 guard !closed else { return }
             }
         }
+    }
+
+    /// Whether a standing grant may answer this one by itself; any other waits for a tap. The place is taken
+    /// before the calendar is read, so two loads at once can't pass the limit, and trying the same request
+    /// again after a failure takes no second place.
+    private func reserveStandingAnswer(_ job: AgentJob, in group: Group, now: Date = Date()) -> Bool {
+        guard job.window.end <= now.addingTimeInterval(StandingAnswer.furthest) else { return false }
+        standingAnswers.removeAll { now.timeIntervalSince($0.date) >= 86_400 }
+        // The sender picks the id, so the window is part of what makes a request the same one.
+        let request = "\(group.room)|\(job.id)|\(job.start.timeIntervalSince1970)|\(job.end.timeIntervalSince1970)"
+        if standingAnswers.contains(where: { $0.request == request && $0.from == job.author }) { return true }
+        guard standingAnswers.filter({ $0.from == job.author }).count < StandingAnswer.perDay else { return false }
+        standingAnswers.append(StandingAnswer(request: request, from: job.author, date: now))
+        agentStore.saveStandingAnswers(standingAnswers)
+        return true
     }
 
     private func shareBusy(for job: AgentJob, in group: Group, standing: AgentGrant? = nil) async throws {

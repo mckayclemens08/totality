@@ -59,6 +59,25 @@ private final class LoadedLlamaModel: @unchecked Sendable {
     }
 }
 
+/// A llama context between questions, holding `standing` and nothing else.
+private final class LlamaContext: @unchecked Sendable {
+    let raw: OpaquePointer
+    let model: LoadedLlamaModel
+    var standing: [llama_token] = []
+
+    init(raw: OpaquePointer, model: LoadedLlamaModel) {
+        self.raw = raw
+        self.model = model
+    }
+
+    /// Removes everything from `count` on.
+    func cut(to count: Int) -> Bool {
+        llama_memory_seq_rm(llama_get_memory(raw), 0, llama_pos(count), -1)
+    }
+
+    deinit { llama_free(raw) }
+}
+
 /// The LoRA adapter bundled for planning with the pinned Qwen 2.5 1.5B. It's checked against its pinned hash
 /// before use, and skipped (plain model) if it's missing or changed.
 enum PlanAdapter {
@@ -80,21 +99,40 @@ enum PlanAdapter {
 /// concurrency never stalls and Stop cancels token generation right away.
 public actor LlamaRunner {
     private static let timing = OSSignposter(subsystem: "app.totality", category: "Playback")
+    #if DEBUG
+    /// Times and sizes for a real phone, never a word of anyone's.
+    private static let log = Logger(subsystem: "app.totality", category: "AskTiming")
+    #endif
     private static let backendInitOnce: Void = {
         llama_backend_init()
     }()
 
-    private var model: LoadedLlamaModel?
-    private var loadedFile: VerifiedGGUF?
-    private var loadGeneration = UUID()
-    private let queue = DispatchQueue(label: "app.totality.ai.llama", qos: .userInitiated)
+    private let loader = LoadOnce<VerifiedGGUF, LoadedLlamaModel>()
+    /// Counts unloads, so getting ready that began before one loads nothing after it.
+    private(set) var unloads = 0
+    private nonisolated let contexts = KeptContexts<LlamaContext>()
+    private nonisolated let queue = DispatchQueue(label: "app.totality.ai.llama", qos: .userInitiated)
 
     public init() {}
 
-    public func unload() {
-        model = nil
-        loadedFile = nil
-        loadGeneration = UUID()
+    /// Drops the kept contexts: sign-out, unload and any change of access, also in the middle of an answer.
+    public nonisolated func forget() {
+        contexts.invalidate()
+        queue.async { [contexts] in contexts.removeAll() }
+    }
+
+    public func unload() async {
+        unloads += 1
+        forget()
+        await loader.drop()
+    }
+
+    /// Loads the weights ahead of the first question, when the phone has room for them.
+    func prepare(_ file: VerifiedGGUF, since: Int) async {
+        let bytes = (try? file.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        guard since == unloads, AskPhone.current().mayLoadEarly(modelBytes: bytes) else { return }
+        _ = Self.backendInitOnce
+        _ = try? await ensureModel(for: file)
     }
 
     func generate(
@@ -113,12 +151,14 @@ public actor LlamaRunner {
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                queue.async {
+                queue.async { [contexts] in
                     do {
                         let output = try withExtendedLifetime(loadedModel) {
                             try Self.runInference(
-                                model: loadedModel.raw,
+                                loaded: loadedModel,
+                                contexts: contexts,
                                 adapter: usePlanAdapter ? loadedModel.planAdapter : nil,
+                                usePlanAdapter: usePlanAdapter,
                                 systemPrompt: systemPrompt,
                                 userPrompt: userPrompt,
                                 maxTokens: maxTokens,
@@ -140,12 +180,16 @@ public actor LlamaRunner {
 
     private func ensureModel(for file: VerifiedGGUF) async throws -> LoadedLlamaModel {
         guard GGUFFileIdentity(at: file.url) == file.identity else { throw LlamaError.modelChanged }
-        if let model, loadedFile == file {
-            return model
+        return try await loader.value(for: file) { [queue, contexts] in
+            // Contexts kept for other weights would hold them in memory.
+            contexts.invalidate()
+            queue.async { contexts.removeAll() }
+            return try await Self.load(file, on: queue)
         }
-        unload()
-        let generation = loadGeneration
-        let loaded = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<LoadedLlamaModel, Error>) in
+    }
+
+    private static func load(_ file: VerifiedGGUF, on queue: DispatchQueue) async throws -> LoadedLlamaModel {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<LoadedLlamaModel, Error>) in
             queue.async {
                 var params = llama_model_default_params()
                 #if targetEnvironment(simulator)
@@ -167,15 +211,13 @@ public actor LlamaRunner {
                 }
             }
         }
-        guard generation == loadGeneration else { throw CancellationError() }
-        model = loaded
-        loadedFile = file
-        return loaded
     }
 
     private static func runInference(
-        model: OpaquePointer,
+        loaded: LoadedLlamaModel,
+        contexts: KeptContexts<LlamaContext>,
         adapter: OpaquePointer?,
+        usePlanAdapter: Bool,
         systemPrompt: String,
         userPrompt: String,
         maxTokens: Int,
@@ -187,6 +229,7 @@ public actor LlamaRunner {
         let interval = timing.beginInterval("Ask inference")
         defer { timing.endInterval("Ask inference", interval) }
 
+        let model = loaded.raw
         var ctxParams = llama_context_default_params()
         let batchCapacity = 512
         ctxParams.n_ctx = 4096
@@ -196,16 +239,6 @@ public actor LlamaRunner {
         ctxParams.n_threads = threads
         ctxParams.n_threads_batch = threads
 
-        guard let ctx = llama_init_from_model(model, ctxParams) else {
-            throw LlamaError.contextFailed
-        }
-        defer { llama_free(ctx) }
-        if let adapter {
-            var adapters: [OpaquePointer?] = [adapter]
-            var scales: [Float] = [1]
-            guard llama_set_adapters_lora(ctx, &adapters, 1, &scales) == 0 else { throw LlamaError.contextFailed }
-        }
-
         guard let vocab = llama_model_get_vocab(model) else {
             throw LlamaError.loadFailed
         }
@@ -214,29 +247,71 @@ public actor LlamaRunner {
 
         let formatted = formatPrompt(model: model, systemPrompt: systemPrompt, userPrompt: userPrompt)
         var promptTokens = try tokenize(formatted, vocab: vocab, addSpecial: true, parseSpecial: true)
+        let envelope = (try? tokenize(
+            formatPrompt(model: model, systemPrompt: systemPrompt, userPrompt: ""),
+            vocab: vocab, addSpecial: true, parseSpecial: true
+        )) ?? []
         let maxPromptTokens = Int(ctxParams.n_ctx) - maxTokens - 32
         if promptTokens.count > maxPromptTokens, maxPromptTokens > 64 {
-            let envelope = (try? tokenize(
-                formatPrompt(model: model, systemPrompt: systemPrompt, userPrompt: ""),
-                vocab: vocab, addSpecial: true, parseSpecial: true
-            )) ?? []
             promptTokens = Self.fitPromptTokens(full: promptTokens, envelope: envelope, maxCount: maxPromptTokens)
         }
 
-        var cursor = 0
-        while cursor < promptTokens.count {
-            if cancellation.isCancelled { throw CancellationError() }
-            let end = min(cursor + batchCapacity, promptTokens.count)
-            var slice = Array(promptTokens[cursor..<end])
-            let status = slice.withUnsafeMutableBufferPointer { buf -> Int32 in
-                let batch = llama_batch_get_one(buf.baseAddress, Int32(buf.count))
-                return llama_decode(ctx, batch)
+        let epoch = contexts.epoch
+        let limit = AskPhone.current().contextsToKeep
+        let plan = usePlanAdapter
+        var taken = contexts.take(plan: plan)
+        if limit == 0 || taken?.model !== loaded { taken = nil }
+        contexts.trim(to: limit - 1)
+        let context: LlamaContext
+        if let taken {
+            context = taken
+            llama_set_n_threads(context.raw, threads, threads)
+        } else {
+            guard let ctx = llama_init_from_model(model, ctxParams) else { throw LlamaError.contextFailed }
+            context = LlamaContext(raw: ctx, model: loaded)
+            if let adapter {
+                var adapters: [OpaquePointer?] = [adapter]
+                var scales: [Float] = [1]
+                guard llama_set_adapters_lora(ctx, &adapters, 1, &scales) == 0 else { throw LlamaError.contextFailed }
             }
-            guard status == 0 else {
-                throw LlamaError.decodeFailed(status)
-            }
-            cursor = end
         }
+        let ctx = context.raw
+        let standing = limit > 0 ? AskPromptFeed.standing(prompt: promptTokens, envelope: envelope) : []
+        var holdsStanding = !standing.isEmpty && context.standing.starts(with: standing)
+        // Whatever happens, this question's words are cut out before the context is kept.
+        defer {
+            if holdsStanding, context.cut(to: standing.count) {
+                context.standing = standing
+                contexts.put(context, plan: plan, since: epoch, limit: limit)
+            }
+        }
+
+        let decode = { (tokens: [llama_token]) throws in
+            var cursor = 0
+            while cursor < tokens.count {
+                if cancellation.isCancelled { throw CancellationError() }
+                let end = min(cursor + batchCapacity, tokens.count)
+                var slice = Array(tokens[cursor..<end])
+                let status = slice.withUnsafeMutableBufferPointer { buf -> Int32 in
+                    let batch = llama_batch_get_one(buf.baseAddress, Int32(buf.count))
+                    return llama_decode(ctx, batch)
+                }
+                guard status == 0 else {
+                    throw LlamaError.decodeFailed(status)
+                }
+                cursor = end
+            }
+        }
+        #if DEBUG
+        let started = ContinuousClock.now
+        var toldFirstWord = false
+        #endif
+        let reused = try AskPromptFeed.feed(prompt: promptTokens, standing: standing, kept: context.standing,
+                                            cut: context.cut(to:)) { tokens in
+            try decode(tokens)
+            holdsStanding = !standing.isEmpty
+        }
+        guard reused != nil else { throw LlamaError.contextFailed }
 
         var outputBytes: [UInt8] = []
         let stopMarkers = ["<|im_end|>", "<|eot_id|>", "</s>"]
@@ -248,6 +323,15 @@ public actor LlamaRunner {
                 if grammar != nil { return String(decoding: outputBytes, as: UTF8.self) }
                 break
             }
+
+            #if DEBUG
+            if !toldFirstWord {
+                toldFirstWord = true
+                let milliseconds = (ContinuousClock.now - started) / .milliseconds(1)
+                let free = AskPhone.current().freeBytes ?? -1
+                Self.log.debug("first word \(milliseconds, format: .fixed(precision: 0)) ms, prompt \(promptTokens.count), reused \(reused ?? 0), free \(free)")
+            }
+            #endif
 
             let piece = tokenPieceBytes(token, vocab: vocab)
             outputBytes.append(contentsOf: piece)

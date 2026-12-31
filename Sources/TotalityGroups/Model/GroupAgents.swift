@@ -389,6 +389,17 @@ public struct AgentGrant: Codable, Identifiable, Equatable, Sendable {
     public var id: String { group }
 }
 
+/// A request a standing grant answered by itself, kept to count each member's requests in a day.
+struct StandingAnswer: Codable, Equatable {
+    var request: String
+    var from: String
+    var date: Date
+
+    /// Past this, a standing grant waits for a tap, so nobody can walk through a whole year.
+    static let furthest: TimeInterval = 60 * 86_400
+    static let perDay = 3
+}
+
 /// An invite as its author sent it, for this phone until the private message is read back.
 struct SentInvite: Codable, Equatable {
     var start: Date
@@ -485,6 +496,12 @@ struct AgentLocalStore {
         defaults?.set(try? JSONEncoder().encode(sharing), forKey: availabilityKey)
     }
 
+    private var owedKey: String { "\(availabilityKey).owed" }
+
+    func availabilityOwed() -> Set<String> { Set(defaults?.stringArray(forKey: owedKey) ?? []) }
+
+    func saveAvailabilityOwed(_ rooms: Set<String>) { defaults?.set(Array(rooms), forKey: owedKey) }
+
     func grants() -> [AgentGrant] {
         guard let data = defaults?.data(forKey: grantsKey) else { return [] }
         return (try? JSONDecoder().decode([AgentGrant].self, from: data)) ?? []
@@ -492,6 +509,17 @@ struct AgentLocalStore {
 
     func saveGrants(_ grants: [AgentGrant]) {
         defaults?.set(try? JSONEncoder().encode(grants), forKey: grantsKey)
+    }
+
+    private var standingKey: String { "groups.agents.standing.\(account)" }
+
+    func standingAnswers() -> [StandingAnswer] {
+        guard let data = defaults?.data(forKey: standingKey) else { return [] }
+        return (try? JSONDecoder().decode([StandingAnswer].self, from: data)) ?? []
+    }
+
+    func saveStandingAnswers(_ answers: [StandingAnswer]) {
+        defaults?.set(try? JSONEncoder().encode(answers), forKey: standingKey)
     }
 
     func activity() -> [AgentActivity] {

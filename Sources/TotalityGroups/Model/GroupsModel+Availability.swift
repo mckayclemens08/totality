@@ -99,12 +99,15 @@ extension GroupsModel {
     /// stays up; if that can't be sent, sharing stays on and this returns false.
     @discardableResult
     public func setSharing(_ sharing: AvailabilitySharing?, in shown: Group, now: Date = Date()) async -> Bool {
-        guard let group = group(shown.room), agentsAvailable(in: group) else { return false }
+        guard let group = group(shown.room) else { return false }
+        guard let sharing else { return await stopSharing(in: group, now: now) }
+        guard agentsAvailable(in: group) else { return false }
         let before = availabilitySharing[group.room]
         availabilitySharing[group.room] = sharing
         do {
             try await postAvailability(in: group, now: now)
             agentStore.saveAvailability(availabilitySharing)
+            oweHidden(group.room, false)
             availabilityFailed.remove(group.room)
             availabilityWanted[group.room] = nil
             return true
@@ -116,6 +119,41 @@ extension GroupsModel {
         }
     }
 
+    /// Taking it back works at once: nothing more is read or shared from this moment, whatever the network does.
+    /// Telling the group "hidden" is remembered until it has gone out.
+    private func stopSharing(in group: Group, now: Date) async -> Bool {
+        let room = group.room
+        if availabilitySharing.removeValue(forKey: room) != nil {
+            agentStore.saveAvailability(availabilitySharing)
+            oweHidden(room, true)
+        }
+        availabilityWanted[room] = nil
+        do {
+            try await postAvailability(in: group, now: now)
+            oweHidden(room, false)
+            availabilityFailed.remove(room)
+            return true
+        } catch {
+            availabilityFailed.insert(room)
+            return false
+        }
+    }
+
+    private func oweHidden(_ room: String, _ owed: Bool) {
+        if owed { availabilityOwed.insert(room) } else { availabilityOwed.remove(room) }
+        agentStore.saveAvailabilityOwed(availabilityOwed)
+    }
+
+    /// Nothing stays on for a group this account is out of, so being let back in starts with everything off.
+    func endSharingWhereLeft() {
+        let rooms = Set(agentGrants.map(\.group)).union(availabilitySharing.keys).union(availabilityOwed)
+        for room in rooms where self.rooms.membership(in: room) == .left {
+            revokeGrant(room)
+            if availabilitySharing.removeValue(forKey: room) != nil { agentStore.saveAvailability(availabilitySharing) }
+            oweHidden(room, false)
+        }
+    }
+
     /// Tries the choice that didn't go through again, which may have been to stop sharing.
     @discardableResult
     public func retrySharing(in group: Group) async -> Bool {
@@ -124,11 +162,12 @@ extension GroupsModel {
 
     /// Says again how things stand in each group this person shares with, when it has changed. Called as groups load.
     func refreshAvailability(now: Date = Date()) async {
-        for room in availabilitySharing.keys.sorted() {
+        for room in Set(availabilitySharing.keys).union(availabilityOwed).sorted() {
             guard !closed else { return }
             guard let group = group(room), agentsAvailable(in: group), agentBoards[room] != nil else { continue }
             do {
                 try await postAvailability(in: group, now: now)
+                if availabilitySharing[room] == nil { oweHidden(room, false) }
                 if availabilityWanted[room] == nil { availabilityFailed.remove(room) }
             } catch { availabilityFailed.insert(room) }
         }
@@ -152,9 +191,13 @@ extension GroupsModel {
         let status = try await ownAvailability(sharing, now: now)
         // Reading the calendar takes a moment. What was chosen meanwhile is posted by its own turn.
         guard !closed, sharing == availabilitySharing[group.room] else { return }
-        guard status.isNews(after: agentBoards[group.room]?.statuses[own], at: now) else { return }
+        // An owed "hidden" goes out whatever this phone last read: a status it can't see may still be up.
+        let owed = sharing == nil && availabilityOwed.contains(group.room)
+        guard owed || status.isNews(after: agentBoards[group.room]?.statuses[own], at: now) else { return }
         let post = AgentPost(kind: .availability, end: status.until, text: status.word)
         try await postAgent(post, in: group)
+        // Settled here, so a load running behind this one doesn't say it again.
+        if sharing == nil { oweHidden(group.room, false) }
         applyOwn(post, in: group)
     }
 

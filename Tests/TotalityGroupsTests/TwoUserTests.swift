@@ -690,6 +690,45 @@ private struct ExportTwoUserMissing: Error {}
         #expect(member.agentRequests(in: theirs).count == 1)
     }
 
+    @Test("A standing grant answers only near windows, and three a day from one member")
+    func standingGrantIsLimited() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try #require(owner.group(room))))
+        rooms.me = "priya"
+        let member = GroupsModel(rooms: rooms)
+        await member.load()
+        await member.accept(try #require(member.invites.first))
+        member.busyTimes = { _, _ in [] }
+        await member.setStandingShare(true, in: try #require(member.group(room)))
+        rooms.me = "mckay"
+        await owner.load()
+        let group = try #require(owner.group(room))
+
+        func ask(_ title: String, days: Double) async throws {
+            rooms.me = "mckay"
+            let window = DateInterval(start: FreeBusy.quarterHour(atOrAfter: Date().addingTimeInterval(days * 86_400)), duration: 3600)
+            try await owner.startAgentJob(title: title, window: window, minutes: 30, people: ["priya"], includeMe: false, in: group)
+            rooms.me = "priya"
+            await member.load()
+        }
+        func waiting() -> [String] {
+            member.group(room).map { member.agentRequests(in: $0).map(\.title) } ?? []
+        }
+
+        try await ask("Next year", days: 70)
+        #expect(waiting() == ["Next year"])
+        for title in ["One", "Two", "Three", "Four"] { try await ask(title, days: 2) }
+        #expect(waiting() == ["Next year", "Four"])
+        await member.load()
+        #expect(waiting() == ["Next year", "Four"])
+        // A tap still answers either.
+        let theirs = try #require(member.group(room))
+        try await member.answer(try #require(member.agentRequests(in: theirs).last), with: .once, in: theirs)
+        #expect(waiting() == ["Next year"])
+    }
+
     @Test("Two-user live: free/busy search between two iPhones", .disabled("Waits for the second account on another iPhone."))
     func live() {}
 }

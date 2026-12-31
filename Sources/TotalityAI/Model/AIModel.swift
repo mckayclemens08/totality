@@ -15,7 +15,9 @@ public final class AIModel {
     public private(set) var phase = Phase.idle {
         didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
     }
-    public private(set) var grants: [ModuleID: AIAccessGrant] = AIAccessGrant.emptyGrants
+    public private(set) var grants: [ModuleID: AIAccessGrant] = AIAccessGrant.emptyGrants {
+        didSet { if Self.reaches(oldValue, grants) { forgetReady() } }
+    }
     private(set) var activityRevision = 0
     public private(set) var messages: [AIMessage] = [] {
         didSet {
@@ -99,6 +101,7 @@ public final class AIModel {
     }
 
     public var outsideMailboxes: [AIOutsideMailbox] { bridge?.outsideMailboxes ?? [] }
+    var scoringStore: LocalOpenModelStore { modelStore }
     public var preferredModel: LocalOpenModel { modelStore.preferredModel }
     public var installedModel: LocalOpenModel? {
         // Download status invalidates the view after an install, a pause or a removal.
@@ -119,6 +122,7 @@ public final class AIModel {
     public var groupSharing: [AIGroupSharing] { bridge?.groupSharing ?? [] }
 
     public func revokeGroupSharing(_ id: String) {
+        forgetReady()
         bridge?.revokeGroupSharing(id)
     }
 
@@ -191,6 +195,18 @@ public final class AIModel {
         if await modelStore.hasActiveDownload(), !closed { startDownload() }
     }
 
+    /// A change in what Ask may reach; when something was last read doesn't count.
+    static func reaches(_ old: [ModuleID: AIAccessGrant], _ new: [ModuleID: AIAccessGrant]) -> Bool {
+        func bare(_ grants: [ModuleID: AIAccessGrant]) -> [ModuleID: AIAccessGrant] {
+            grants.mapValues { var grant = $0; grant.lastUsed = nil; return grant }
+        }
+        return bare(old) != bare(new)
+    }
+
+    private func forgetReady() {
+        (engine as? LocalOpenModelEngine)?.forget()
+    }
+
     private func restoreGrants(_ saved: [AIAccessGrant]) {
         var merged = AIAccessGrant.emptyGrants
         for item in saved {
@@ -203,6 +219,12 @@ public final class AIModel {
             merged[item.module] = restored
         }
         grants = merged
+    }
+
+    /// Gets the model ready when Ask opens.
+    public func prepare() async {
+        guard !closed, let local = engine as? LocalOpenModelEngine else { return }
+        await local.prepare()
     }
 
     public func close() async {
@@ -843,6 +865,10 @@ public final class AIModel {
     }
 
     public var requestedReminder: String?
+    /// The reply watch a tapped alert was about, marked in Upcoming.
+    public var highlightedFollowUp: UUID?
+    /// Opens Tasks' Upcoming, the one list of what's planned. Set by the app.
+    @ObservationIgnored public var onShowUpcoming: (@MainActor () -> Void)?
 
     private static func pendingOccurrences(_ messages: [AIMessage]) -> Set<String> {
         Set(messages.compactMap { message in
