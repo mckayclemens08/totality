@@ -5,6 +5,7 @@ import TotalityUI
 /// One event, with edit and delete actions for Totality events and editable Google events.
 struct EventDetailView: View {
     @State private var invitingGuests = false
+    @State private var guestProblem: String?
     let entry: CalendarEntry
     let model: CalendarModel
     let onOpen: (ContentRef) -> Void
@@ -203,13 +204,26 @@ struct EventDetailView: View {
                 .tint(Theme.current.accent.color)
             }
         }
+        .alert("Guests", isPresented: Binding(get: { guestProblem != nil }, set: { if !$0 { guestProblem = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(guestProblem ?? "")
+        }
         .confirmationDialog("Delete this event?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             if let occurrence {
                 if occurrence.event.repeatRule != nil {
                     Button("This event", role: .destructive) { delete(occurrence, .thisOccurrence) }
                     Button("This and later", role: .destructive) { delete(occurrence, .thisAndLater) }
                     Button("All", role: .destructive) { delete(occurrence, .allOccurrences) }
+                    if !CalendarModel.invitedGuests(occurrence.event).isEmpty {
+                        Button("This event, and tell guests", role: .destructive) { deleteAndTell(occurrence, .thisOccurrence) }
+                        Button("This and later, and tell guests", role: .destructive) { deleteAndTell(occurrence, .thisAndLater) }
+                        Button("All, and tell guests", role: .destructive) { deleteAndTell(occurrence, .allOccurrences) }
+                    }
+                } else if CalendarModel.invitedGuests(occurrence.event).isEmpty {
+                    Button("Delete", role: .destructive) { delete(occurrence, .allOccurrences) }
                 } else {
+                    Button("Delete and tell guests", role: .destructive) { deleteAndTell(occurrence, .allOccurrences) }
                     Button("Delete", role: .destructive) { delete(occurrence, .allOccurrences) }
                 }
             }
@@ -399,6 +413,13 @@ struct EventDetailView: View {
         }
     }
 
+    private func deleteAndTell(_ occurrence: EventOccurrence, _ scope: EditScope) {
+        Task {
+            guestProblem = await model.deleteTellingGuests(occurrence, scope: scope)
+            onChanged()
+        }
+    }
+
     private func deleteGoogle(_ key: GoogleEventKey, _ scope: EditScope) {
         Task {
             if let problem = await model.deleteGoogle(key, scope: scope) {
@@ -504,6 +525,7 @@ struct EventEditorView: View {
     /// The notes, with their mention links, from before a new event was moved to Google.
     @State private var notesBeforeGoogle: String?
     @State private var choosingCallChat = false
+    @State private var addingGuests = false
     @State private var confirmedTime = false
     @State private var savingAppointment = false
     @Environment(\.timeZone) private var editorTimeZone
@@ -677,6 +699,14 @@ struct EventEditorView: View {
                                         .buttonStyle(TextPress())
                                 }
                             }
+                            if occurrence == nil, google == nil, draft.inviteUID == nil, model.invitationMailer != nil {
+                                if target == nil {
+                                    Button(draft.guests.isEmpty ? "Add guests" : "Guests: \(draft.guests.count)",
+                                           systemImage: "person.badge.plus") { addingGuests = true }
+                                } else if !draft.guests.isEmpty {
+                                    Text("Guests aren’t added to a Google event from here.")
+                                }
+                            }
                             if !isGoogle {
                                 Button(.reader) { attaching = true }
                                 if calendarCalls != nil || draft.callRoomID != nil {
@@ -708,6 +738,9 @@ struct EventEditorView: View {
             if occurrence == nil, google == nil { draft.alerts = model.alertsAfterSwitching(draft.alerts, toAllDay: allDay) }
         }
         .interactiveDismissDisabled(savingAppointment)
+        .sheet(isPresented: $addingGuests) {
+            CalendarGuestsSheet(model: model, draftGuests: $draft.guests) { addingGuests = false }
+        }
         .sheet(isPresented: $choosingCallChat) {
             CalendarCallPicker(selection: draft.callRoomID) { room in
                 draft.callRoomID = room

@@ -11,6 +11,10 @@ public struct CalendarInviteSheet: View {
     private let onClose: () -> Void
     private let onOpen: (CalendarEntry) -> Void
     @State private var invite: CalendarInvite?
+    @State private var events: [CalendarInvite] = []
+    @State private var unreadable = 0
+    @State private var target: GoogleTarget?
+    @State private var pending: GoogleChange?
     @State private var state = InvitationState.new
     @State private var overlap: String?
     @State private var answer: EventGuest.Answer?
@@ -33,7 +37,12 @@ public struct CalendarInviteSheet: View {
                     if loading {
                         ProgressView("Checking invite…")
                     } else if let invite {
+                        if events.count > 1 {
+                            HeaderPill("All events", systemImage: "chevron.left") { self.invite = nil }.disabled(saving)
+                        }
                         preview(invite)
+                    } else if events.count > 1 {
+                        eventList
                     }
                     if let problem {
                         Label(problem, systemImage: "exclamationmark.triangle")
@@ -56,6 +65,40 @@ public struct CalendarInviteSheet: View {
         .tint(Theme.current.accent.color)
         .interactiveDismissDisabled(saving)
         .task { await load() }
+        .sheet(item: $pending) { change in
+            NavigationStack {
+                GoogleConfirmSheet(model: model, change: change) {
+                    pending = nil
+                    finished()
+                } onCancel: {
+                    pending = nil
+                }
+            }
+            .tint(Theme.current.accent.color)
+        }
+    }
+
+    @ViewBuilder private var eventList: some View {
+        GlassGroup {
+            ForEach(events.indices, id: \.self) { index in
+                let one = events[index]
+                Button { Task { await select(one) } } label: {
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        Text(one.title.isEmpty ? "Untitled event" : one.title).font(Typeface.tileRow)
+                        caption(when(one.draft(in: model.display, alerts: []), in: model.display))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: Metric.headerButton, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        if unreadable > 0 { caption("\(unreadable) in this file couldn’t be read.") }
+    }
+
+    /// One of several goes back to the list, for the next.
+    private func finished() {
+        if events.count > 1 { invite = nil } else { onClose() }
     }
 
     @ViewBuilder private func preview(_ invite: CalendarInvite) -> some View {
@@ -81,14 +124,29 @@ public struct CalendarInviteSheet: View {
         if invite.organizer.map({ !sender.isFrom($0.address) }) ?? true, invite.method != .reply {
             Label(sender.line, systemImage: "exclamationmark.triangle").font(Typeface.tileRow)
         }
+        if invite.oddRepeat {
+            Label("Only the first date will be saved. Calendar can’t copy this repeat.", systemImage: "exclamationmark.triangle")
+                .font(Typeface.tileRow)
+        }
         stateCard(invite)
         GlassGroup {
             if let overlap { Label("Overlaps with \(overlap)", systemImage: "exclamationmark.triangle").font(Typeface.tileRow).frame(minHeight: Metric.headerButton) }
             if let skipped = skippedLine(invite) { row(skipped, "") }
             let location = inviteLocation(draft)
             row("Location", location)
-            if state == .new {
+            // A Google event made here can't leave dates out, so those stay a local copy.
+            if state == .new, !model.googleTargets.isEmpty, invite.skipped.isEmpty {
+                PickerRow("Calendar", selection: $target) {
+                    Text("Totality (local copy)").tag(GoogleTarget?.none)
+                    ForEach(model.googleTargets) { target in
+                        Text("\(target.title) (\(target.account))").tag(Optional(target))
+                    }
+                }
+                .pickerStyle(.menu)
+            } else if state == .new {
                 row("Calendar", "Totality (local copy)")
+            }
+            if state == .new, target == nil {
                 row("Alert", AlertOffset.name(15, allDay: invite.isAllDay))
             }
             if let frequency = draft.frequency { row("Repeat", frequency.name) }
@@ -215,14 +273,29 @@ public struct CalendarInviteSheet: View {
         do {
             let display = model.display
             let parser = Task.detached(priority: .userInitiated) { [data] in
-                try CalendarInvite(data, in: display)
+                try CalendarInvite.all(data, in: display)
             }
-            let parsed = try await withTaskCancellationHandler {
+            let file = try await withTaskCancellationHandler {
                 try await parser.value
             } onCancel: {
                 parser.cancel()
             }
             try Task.checkCancellation()
+            events = file.invites
+            unreadable = file.unreadable
+            if file.invites.count == 1, let only = file.invites.first { await select(only) }
+        } catch CalendarInvite.Problem.unsupportedRepeat {
+            problem = "This invite uses a repeat pattern Calendar can’t copy."
+        } catch {
+            if !Task.isCancelled { problem = "This calendar invite couldn’t be opened or checked. Try the attachment again." }
+        }
+    }
+
+    private func select(_ parsed: CalendarInvite) async {
+        problem = nil
+        overlap = nil
+        do {
+            let display = model.display
             state = try await model.invitationState(parsed, from: sender)
             answer = model.answerSent(parsed)
             if state == .new, !parsed.isAllDay {
@@ -232,8 +305,6 @@ public struct CalendarInviteSheet: View {
                 }?.title
             }
             invite = parsed
-        } catch CalendarInvite.Problem.unsupportedRepeat {
-            problem = "This invite uses a repeat pattern Calendar can’t copy."
         } catch {
             if !Task.isCancelled { problem = "This calendar invite couldn’t be opened or checked. Try the attachment again." }
         }
@@ -252,7 +323,7 @@ public struct CalendarInviteSheet: View {
         saving = true
         problem = nil
         defer { saving = false }
-        if await change() { onClose() }
+        if await change() { finished() }
         else { problem = model.notice ?? "That couldn’t be saved. Try again." }
     }
 
@@ -269,7 +340,12 @@ public struct CalendarInviteSheet: View {
                     return
                 }
             }
-            if await model.create(invite.draft(in: model.display, alerts: [15])) { onClose() }
+            if let target, invite.skipped.isEmpty {
+                pending = model.googleChange(invite.draft(in: model.display, alerts: [15]), to: target)
+                if pending == nil { problem = model.notice ?? "The invite couldn’t be added. Try again." }
+                return
+            }
+            if await model.create(invite.draft(in: model.display, alerts: [15])) { finished() }
             else { problem = model.notice ?? "The invite couldn’t be added. Try again." }
         } catch {
             problem = "Calendar couldn’t check for duplicates. Try again."

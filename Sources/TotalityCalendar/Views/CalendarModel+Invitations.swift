@@ -124,6 +124,68 @@ extension CalendarModel {
 
     // MARK: Guests
 
+    /// Saved contacts matching what's typed, through the registry.
+    func guestSuggestions(_ typed: String) -> [KnownPerson] {
+        let typed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty else { return [] }
+        return registry?.people?.people(matching: typed, limit: 5).filter { !$0.emails.isEmpty } ?? []
+    }
+
+    /// Who'd be told if this event went: guests already invited to one of the person's own events.
+    static func invitedGuests(_ event: CalendarEvent) -> [String] {
+        event.inviteUID == nil ? (event.guests ?? []).filter(\.invited).map(\.address) : []
+    }
+
+    private var invitationSender: (mine: [String], mailer: (any InvitationMailer)?) {
+        (invitationMailer?.ownAddresses.map { $0.lowercased() } ?? [], invitationMailer)
+    }
+
+    /// Deletes after telling the invited guests. Only the person's tap calls this. Nothing is deleted
+    /// when nobody could be told. Returns what went wrong, in words for the person.
+    func deleteTellingGuests(_ occurrence: EventOccurrence, scope: EditScope) async -> String? {
+        let id = occurrence.event.id
+        guard sendingInvitations.insert(id.uuidString).inserted else { return nil }
+        defer { sendingInvitations.remove(id.uuidString) }
+        guard let event = await storedEvent(id), event.updatedAt == occurrence.event.updatedAt else {
+            await load()
+            return "This event changed on another device. Open it again to see the latest."
+        }
+        let recipients = Self.invitedGuests(event)
+        let (mine, mailer) = invitationSender
+        guard let mailer, let from = event.organizer.flatMap({ mine.contains($0) ? $0 : nil }) ?? mine.first else {
+            return "Open Mail first, to tell the guests. Nothing was deleted."
+        }
+        let one = scope == .thisOccurrence && event.repeatRule != nil
+        // "This and later" leaves the earlier ones, so guests get the shorter series instead.
+        let later = scope == .thisAndLater && event.repeatRule != nil && occurrence.start > event.start
+        let sequence = (event.inviteSequence ?? 0) + 1
+        var lastDay = event.repeatRule?.until
+        if later {
+            let own = event.ownCalendar
+            lastDay = CalendarDay(occurrence.start, in: own).adding(days: -1, in: own)
+        }
+        let file = InvitationFile.text(.init(
+            method: later ? "REQUEST" : "CANCEL", uid: InvitationFile.uid(for: event), sequence: sequence,
+            title: event.displayTitle, location: event.location, start: one ? occurrence.start : event.start,
+            end: one ? occurrence.end : event.end, isAllDay: event.isAllDay, zone: event.ownCalendar.timeZone,
+            frequency: one ? nil : event.repeatRule?.frequency, lastDay: one ? nil : lastDay,
+            recurrenceID: one ? occurrence.start : nil, skipped: one ? [] : event.skipped, organizer: from,
+            attendees: recipients.map { ($0, nil) }
+        ), stamp: currentDate)
+        let subject = "\(later ? "Updated" : "Cancelled"): \(event.displayTitle)"
+        let sent = await mailer.send(InvitationMail(from: from, to: recipients, subject: subject, body: subject, calendar: file))
+        guard !sent.isEmpty else { return "The guests weren’t told, so nothing was deleted. Try again." }
+        await delete(occurrence, scope: scope)
+        // What's left of a series remembers the number, so a later update counts as newer.
+        if one || later, let kept = await storedEvent(id) {
+            var next = kept
+            next.inviteSequence = sequence
+            next.updatedAt = currentDate
+            _ = await commit(saving: [next], basedOn: kept, needsReminders: false)
+        }
+        return sent.count < recipients.count ? "Some guests weren’t told." : nil
+    }
+
     func storedEvent(_ id: UUID) async -> CalendarEvent? {
         try? await vault.list().events.first { $0.id == id }
     }

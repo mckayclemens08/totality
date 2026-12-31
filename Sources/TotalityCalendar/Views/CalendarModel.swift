@@ -119,6 +119,8 @@ public struct EventDraft: Equatable, Sendable {
     var organizer: String?
     var inviteSequence: Int?
     var skipped: Set<Date> = []
+    /// People to invite once the event is saved. Keeping them sends nothing.
+    var guests: [EventGuest] = []
 
     /// The first alert alone, for callers that only know one.
     public var reminderMinutes: Int? {
@@ -277,7 +279,7 @@ public final class CalendarModel {
     let vault: CalendarVault
     let devices: any DeviceCalendarSource
     private let reminders: any ReminderScheduler
-    private let registry: ModuleRegistry?
+    let registry: ModuleRegistry?
     /// The Clock, reached only through the registry, for "Set an alarm" on an event (issue 204).
     var taskMaker: (any TaskMaker)? { registry?.taskMaker }
     /// Mail, for invitations and answers. Set by the app.
@@ -1150,6 +1152,7 @@ public final class CalendarModel {
         event.organizer = draft.organizer
         event.inviteSequence = draft.inviteSequence
         event.skipped = draft.skipped
+        event.guests = draft.guests.isEmpty ? nil : Array(draft.guests.prefix(EventGuest.maxPerEvent))
         return await commit(saving: [event], needsReminders: !draft.alerts.isEmpty)
     }
 

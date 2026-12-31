@@ -944,6 +944,44 @@ private actor EventWeatherProvider: PlaceForecastProvider {
         #expect(await model.storedEvent(id)?.guests?.first?.answer == .yes)
     }
 
+    @Test func aNewEventKeepsItsGuestsInOneSaveAndDeletingTellsOnlyOnTheTap() async throws {
+        let model = try model()
+        let mailer = Mailer()
+        model.invitationMailer = mailer
+        var draft = EventDraft(start: Dates.date(2026, 12, 10, 8), end: Dates.date(2026, 12, 10, 9))
+        draft.title = "Lunch"
+        draft.guests = [EventGuest(address: "sam@example.com", name: "Sam")]
+        #expect(await model.create(draft))
+        #expect(mailer.sent.isEmpty && model.events.first?.guests == draft.guests)
+        let id = try #require(model.events.first?.id)
+        #expect(CalendarModel.invitedGuests(try #require(await model.storedEvent(id))).isEmpty)
+        #expect(await model.sendInvitations(for: id) == nil)
+        let event = try #require(await model.storedEvent(id))
+        #expect(CalendarModel.invitedGuests(event) == ["sam@example.com"])
+        let occurrence = EventOccurrence(event: event, start: event.start, end: event.end)
+        mailer.ownAddresses = []
+        #expect(await model.deleteTellingGuests(occurrence, scope: .allOccurrences) != nil)
+        #expect(await model.storedEvent(id) != nil && mailer.sent.count == 1)
+        mailer.ownAddresses = ["me@example.com"]
+        async let first = model.deleteTellingGuests(occurrence, scope: .allOccurrences)
+        async let second = model.deleteTellingGuests(occurrence, scope: .allOccurrences)
+        _ = await (first, second)
+        #expect(await model.storedEvent(id) == nil && mailer.sent.count == 2)
+        #expect(mailer.sent.last?.method == "CANCEL" && mailer.sent.last?.to == ["sam@example.com"])
+    }
+
+    @Test func aFileWithSeveralEventsListsEachAndOddRepeatsKeepTheFirstDate() throws {
+        func event(_ uid: String, _ extra: String) -> String {
+            "BEGIN:VEVENT\nUID:\(uid)@example.com\nDTSTART:20261210T100000Z\nSUMMARY:\(uid)\n\(extra)\nEND:VEVENT\n"
+        }
+        let text = "BEGIN:VCALENDAR\n" + event("run", "RRULE:FREQ=WEEKLY") + event("odd", "RRULE:FREQ=WEEKLY;BYDAY=MO,TH")
+            + event("run", "RECURRENCE-ID:20261217T100000Z") + "BEGIN:VEVENT\nUID:broken\nEND:VEVENT\nEND:VCALENDAR"
+        let file = try CalendarInvite.all(Data(text.utf8), in: Dates.calendar())
+        #expect(file.invites.map(\.title) == ["run", "odd", "run"] && file.unreadable == 1)
+        #expect(file.invites[0].skipped.count == 1 && file.invites[0].frequency == .weekly)
+        #expect(file.invites[1].oddRepeat && file.invites[1].frequency == nil)
+    }
+
     @Test func invitationsAreLimitedAndSkippedDatesStaySkipped() async throws {
         let model = try model()
         let text = String(decoding: inviteText(), as: UTF8.self)

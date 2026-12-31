@@ -1,10 +1,13 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
 /// Who's invited to one of the person's events. Only Send invites sends anything.
 struct CalendarGuestsSheet: View {
     let model: CalendarModel
-    let eventID: UUID
+    /// Nil for an event that isn't saved yet: its guests stay in the draft, and there's nothing to send.
+    var eventID: UUID? = nil
+    var draftGuests: Binding<[EventGuest]>? = nil
     let onClose: () -> Void
     @State private var guests: [EventGuest] = []
     @State private var typed = ""
@@ -23,14 +26,25 @@ struct CalendarGuestsSheet: View {
                         #endif
                         .raisedField()
                         .onSubmit(add)
+                    let people = model.guestSuggestions(typed)
+                    if !people.isEmpty {
+                        GlassGroup {
+                            ForEach(people) { person in
+                                Button { pick(person) } label: {
+                                    SettingsRow(person.shownName, value: person.emails.first ?? "")
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                     if !guests.isEmpty {
                         GlassGroup {
                             ForEach(guests, id: \.address) { guest in
                                 HStack(spacing: Space.s3) {
                                     Image(systemName: "envelope").accessibilityHidden(true)
                                     VStack(alignment: .leading, spacing: Space.s1) {
-                                        Text(guest.address).font(Typeface.tileRow)
-                                        Text(guest.status)
+                                        Text(guest.name.isEmpty ? guest.address : guest.name).font(Typeface.tileRow)
+                                        Text(guest.name.isEmpty ? guest.status : "\(guest.address) · \(guest.status)")
                                             .font(Typeface.caption)
                                             .foregroundStyle(Theme.current.textSecondary.color)
                                     }
@@ -48,7 +62,7 @@ struct CalendarGuestsSheet: View {
                             .font(Typeface.caption)
                             .foregroundStyle(Theme.current.danger.color)
                     }
-                    if !guests.isEmpty {
+                    if !guests.isEmpty, eventID != nil {
                         HeaderPill(guests.allSatisfy(\.invited) ? "Send update" : "Send invites", isProminent: true, expands: true, action: send)
                             .disabled(sending)
                     }
@@ -63,17 +77,29 @@ struct CalendarGuestsSheet: View {
         }
         .tint(Theme.current.accent.color)
         .interactiveDismissDisabled(sending)
-        .task { guests = await model.storedEvent(eventID)?.guests ?? [] }
+        .task {
+            if let draftGuests { guests = draftGuests.wrappedValue }
+            else if let eventID { guests = await model.storedEvent(eventID)?.guests ?? [] }
+        }
     }
 
     private func add() {
         let address = typed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !address.isEmpty else { return }
         guard EventGuest.isAddress(address) else { problem = "That isn’t an email address."; return }
+        invite(EventGuest(address: address))
+    }
+
+    private func pick(_ person: KnownPerson) {
+        guard let address = person.emails.first, EventGuest.isAddress(address) else { return }
+        invite(EventGuest(address: address, name: person.shownName))
+    }
+
+    private func invite(_ guest: EventGuest) {
         guard guests.count < EventGuest.maxPerEvent else { problem = "An event can have \(EventGuest.maxPerEvent) guests."; return }
         typed = ""
-        guard !guests.contains(where: { $0.address == address }) else { return }
-        save(guests + [EventGuest(address: address)])
+        guard !guests.contains(where: { $0.address == guest.address }) else { return }
+        save(guests + [guest])
     }
 
     private func remove(_ guest: EventGuest) {
@@ -82,6 +108,12 @@ struct CalendarGuestsSheet: View {
 
     private func save(_ changed: [EventGuest]) {
         problem = nil
+        if let draftGuests {
+            draftGuests.wrappedValue = changed
+            guests = changed
+            return
+        }
+        guard let eventID else { return }
         Task {
             if await model.setGuests(changed, for: eventID) { guests = changed }
             else { problem = "The guest list couldn’t be saved. Try again." }
@@ -89,7 +121,7 @@ struct CalendarGuestsSheet: View {
     }
 
     private func send() {
-        guard !sending else { return }
+        guard !sending, let eventID else { return }
         sending = true
         problem = nil
         Task {
