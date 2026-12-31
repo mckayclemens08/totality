@@ -5,6 +5,6 @@
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
-    "test": "node --check site/main.js && node --test test/*.test.mjs"
+    "test": "node --check site/main.js && node --check site/engine.js && node --test test/*.test.mjs"
   }
 }

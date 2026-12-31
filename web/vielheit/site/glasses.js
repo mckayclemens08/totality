@@ -1,6 +1,6 @@
 /* A pair of glasses drawn in points: turns slowly, drag to spin. Units are millimetres. */
 {
-const cv=document.querySelector('.glasses'),night=matchMedia('(prefers-color-scheme:dark)');
+const cv=document.querySelector('.glasses'),night={matches:false,addEventListener(){}};
 const still=matchMedia('(prefers-reduced-motion:reduce)').matches,c=cv.getContext('2d'),TAU=Math.PI*2;
 let seed=11;const rnd=()=>{seed=(seed*16807)%2147483647;return seed/2147483647};
 const pts=[];let W,H,D,small;
@@ -52,7 +52,7 @@ function draw(t){
     const m0=Math.min(1,Math.max(0,(age-o.s*.7)/1.7)),m=1-(1-m0)**3;
     if(m<1){x+=(Math.cos(o.a)*W*.42*o.far+W*.1*o.h)*(1-m);y+=Math.sin(o.a+m*1.4)*H*.4*o.far*(1-m);al=al*m+.3*(1-m)*Math.min(1,age*2)}
     if(!still&&o.kind!=='lens'){x+=Math.sin(t*.9+o.a)*.35;y+=Math.cos(t*.8+o.a*2)*.35}
-    r=Math.max(.7,r*(small?1.05:1.3));c.globalAlpha=Math.min(1,al);c.fillRect(x-r/2,y-r/2,r,r);
+    r=Math.max(.7,r*(small?1.35:1.9));c.globalAlpha=Math.min(1,al);c.fillRect(x-r/2,y-r/2,r,r);
   }
   c.globalAlpha=1;
 }
