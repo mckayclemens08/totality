@@ -149,7 +149,8 @@ public final class WebModel {
     @ObservationIgnored private let downloadsRoot: URL?
     @ObservationIgnored private let receiver: (any ContentReceiver)?
     @ObservationIgnored private var folder: WebDownloadFolder?
-    @ObservationIgnored private var blockingStarted = false
+    /// The first preparing of the list, which pages wait for.
+    @ObservationIgnored private var blockingReady: Task<Void, Never>?
     @ObservationIgnored private var searching: Task<Void, Never>?
     private var settings = WebSettings()
     /// The day the blocking list in use was made. Nil while there's none.
@@ -256,16 +257,23 @@ public final class WebModel {
 
     private func startBlocking() {
         guard let blocker else { return }
-        let first = !blockingStarted
-        blockingStarted = true
+        let ready = preparing(blocker)
         Task { [weak self] in
-            if first {
-                await blocker.prepare()
-                self?.use(blocker)
-            }
+            await ready.value
             // The list in use stays in force while a newer one is fetched and compiled.
             if await blocker.refresh() { self?.use(blocker) }
         }
+    }
+
+    @discardableResult
+    private func preparing(_ blocker: WebBlocker) -> Task<Void, Never> {
+        if let blockingReady { return blockingReady }
+        let ready = Task { [weak self] in
+            await blocker.prepare()
+            self?.use(blocker)
+        }
+        blockingReady = ready
+        return ready
     }
 
     private func use(_ blocker: WebBlocker) {
@@ -866,6 +874,11 @@ public final class WebModel {
             return allowed
         }
         page.rules = blocker?.rules
+        page.rulesBeforeLoading = { [weak self] in
+            guard let self, let blocker = self.blocker else { return nil }
+            await self.preparing(blocker).value
+            return blocker.rules
+        }
         page.onDownload = { [weak self] task, name in
             guard let self else { return nil }
             let taken = Set(self.downloads.map(\.filename))

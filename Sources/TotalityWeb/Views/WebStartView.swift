@@ -1,6 +1,21 @@
 import SwiftUI
 import TotalityUI
 
+/// How a site without a picture of its own looks: a color and a drawn landscape picked by its name, so it
+/// looks the same every time.
+enum WebSiteArt {
+    static func color(of url: URL) -> Color {
+        let theme = Theme.current
+        let colors = [theme.blue, theme.pine, theme.plum, theme.clay, theme.teal, theme.gold]
+        let seed = (url.host() ?? url.absoluteString).utf8.reduce(UInt64(14_695_981_039_346_656_037)) {
+            ($0 ^ UInt64($1)) &* 1_099_511_628_211
+        }
+        return colors[Int(seed % UInt64(colors.count))].color
+    }
+
+    static func scene(of url: URL) -> String { SceneArt.scene(for: url.host() ?? url.absoluteString) }
+}
+
 /// A new tab: the other open tabs and bookmarks to go to.
 struct WebStartView: View {
     let model: WebModel
@@ -42,7 +57,7 @@ struct WebStartView: View {
                     if !model.bookmarks.isEmpty {
                         WebRowCard(items: Array(model.bookmarks.prefix(Self.shown))) { bookmark in
                             WebLinkRow(
-                                systemImage: "globe", title: bookmark.displayTitle,
+                                systemImage: "globe", color: WebSiteArt.color(of: bookmark.url), title: bookmark.displayTitle,
                                 detail: bookmark.url.host() ?? bookmark.url.absoluteString
                             ) { model.open(bookmark.url) }
                         }
@@ -89,6 +104,8 @@ struct WebRowCard<Item: Identifiable, Row: View>: View {
 /// One place to go: an icon, its name, a line or two about it, and a chevron.
 struct WebLinkRow: View {
     let systemImage: String?
+    /// A site's own color, for its icon on a colored square.
+    var color: Color?
     let title: String
     var detail: String?
     var about: String?
@@ -98,7 +115,9 @@ struct WebLinkRow: View {
         let theme = Theme.current
         Button(action: action) {
             HStack(spacing: Space.s3) {
-                if let systemImage {
+                if let systemImage, let color {
+                    TileIconSquare(systemImage, color: color, size: Space.s7)
+                } else if let systemImage {
                     Image(systemName: systemImage)
                         .font(Typeface.body)
                         .foregroundStyle(theme.textSecondary.color)
@@ -158,6 +177,8 @@ struct WebTabTile: View {
                     .overlay {
                         if let preview = tab.preview {
                             DownsampledImage(data: preview, maxPixels: Space.s8 * 4 * scale)
+                        } else if !tab.isPrivate, let url = tab.page?.url ?? tab.address {
+                            SceneArt(WebSiteArt.scene(of: url))
                         } else {
                             Image(systemName: tab.isPrivate ? "eye.slash" : "globe")
                                 .font(Typeface.title)

@@ -336,6 +336,8 @@ public struct WebHomeView: View {
     private func status(of page: WebPage) -> String {
         if !model.isBlockingOn { return "Blocking is off" }
         if !model.isBlocking(page.url) { return "Blocking off for this site" }
+        // Not said of a page that's still waiting for the list.
+        if page.rules == nil, page.isLoading { return "Loading" }
         if !page.blockingIsOn { return "Trackers aren't blocked" }
         if model.isFromLink { return "From a link · closes on Done" }
         if page.isLoading { return "Loading" }

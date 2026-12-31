@@ -24,12 +24,9 @@ struct WebTabsView: View {
     var body: some View {
         VStack(spacing: Space.s3) {
             ModuleHeader("Tabs", backTitle: "Back", onBack: onClose) {
-                if kind == .secret {
-                    HeaderButton("New tab", systemImage: "globe") { add(isPrivate: false) }
-                } else {
-                    HeaderButton("New private tab", systemImage: "eye.slash") { add(isPrivate: true) }
-                }
-                HeaderButton(kind == .secret ? "New private tab" : "New tab", systemImage: "plus") { add(isPrivate: kind == .secret) }
+                // One button for each kind of tab, the same two whichever pill is on.
+                HeaderButton("New private tab", systemImage: "eye.slash") { add(isPrivate: true) }
+                HeaderButton("New tab", systemImage: "plus") { add(isPrivate: false) }
             }
             .keyboardShortcut(.cancelAction)
             .padding(.horizontal, Space.s4)

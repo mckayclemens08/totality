@@ -113,6 +113,8 @@ public final class WebPage: NSObject {
     @ObservationIgnored var onPermission: (@MainActor (String, [WebPermission]) async -> Bool)?
     /// Whether the person turned blocking off for this site.
     @ObservationIgnored var isUnblocked: (String) -> Bool = { _ in false }
+    /// Waits for the list that's still being compiled, so the first page isn't loaded without it.
+    @ObservationIgnored var rulesBeforeLoading: (@MainActor () async -> WKContentRuleList?)?
     /// Ads and trackers to stop. Set once WebKit has compiled them.
     @ObservationIgnored var rules: WKContentRuleList? {
         didSet {
@@ -373,6 +375,7 @@ extension WebPage: WKNavigationDelegate {
         _ webView: WKWebView, decidePolicyFor action: WKNavigationAction, preferences: WKWebpagePreferences
     ) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
         preferences.preferredContentMode = wantsDesktopSite ? .desktop : .recommended
+        if rules == nil, action.targetFrame?.isMainFrame == true, let ready = await rulesBeforeLoading?() { rules = ready }
         return (policy(for: action), preferences)
     }
 
