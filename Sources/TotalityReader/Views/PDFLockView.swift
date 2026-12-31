@@ -38,10 +38,9 @@ struct PDFLockView: View {
                     Text("That password didn’t open it.")
                         .font(Typeface.callout)
                 }
-                Button("Open", action: open)
-                    .buttonStyle(.borderedProminent)
-                    .tint(theme.textPrimary.color)
-                    .disabled(password.isEmpty || opening)
+                HeaderPill("Open", isProminent: true, action: open)
+                    .disabled(!Self.canOpen(password, opening: opening))
+                    .opacity(password.isEmpty ? 0.55 : 1)
                 Text("Kept encrypted with the file, so you’re asked once.")
                     .font(Typeface.callout)
                     .foregroundStyle(theme.textSecondary.color)
@@ -54,8 +53,10 @@ struct PDFLockView: View {
         }
     }
 
+    static func canOpen(_ password: String, opening: Bool) -> Bool { !password.isEmpty && !opening }
+
     private func open() {
-        guard !password.isEmpty, !opening else { return }
+        guard Self.canOpen(password, opening: opening) else { return }
         opening = true
         let typed = password
         Task {

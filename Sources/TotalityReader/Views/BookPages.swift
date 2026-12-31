@@ -541,11 +541,12 @@ struct BookPagesReader: View {
                     }
                 }
             } else {
-                BookWebViewHost(
-                    webView: controller.webView,
-                    offers: offers,
-                    onPassage: { action in Task { await choose(action) } }
-                )
+                VStack(spacing: 0) {
+                    BookWebViewHost(
+                        webView: controller.webView,
+                        offers: offers,
+                        onPassage: { action in Task { await choose(action) } }
+                    )
                     .frame(maxWidth: columnWidth)
                     .frame(maxWidth: .infinity)
                     .overlay {
@@ -565,24 +566,24 @@ struct BookPagesReader: View {
                             .background(Backdrop())
                         }
                     }
-                    .overlay(alignment: .bottom) {
-                        VStack(spacing: Space.s2) {
-                            if controller.scripts > 0, let length = controller.textLength, length > 0, length < 500 {
-                                note("This page uses scripts, which the Reader doesn't run, so some of it may be missing.")
-                            } else if readAlong, script?.sentences.isEmpty == true {
-                                note("This file has no words to follow.")
-                            } else if let failure = controller.alignmentFailure(
-                                readAlong: readAlong,
-                                hasListenSentences: script?.sentences.isEmpty == false
-                            ) {
-                                alignmentFallbackBanner(failure)
-                            }
-                            if highlight != nil, !controller.isFollowing {
-                                BackToReading { controller.follow() }
-                            }
+                    .clipped()
+                    VStack(spacing: Space.s2) {
+                        if controller.scripts > 0, let length = controller.textLength, length > 0, length < 500 {
+                            note("This page uses scripts, which the Reader doesn't run, so some of it may be missing.")
+                        } else if readAlong, script?.sentences.isEmpty == true {
+                            note("This file has no words to follow.")
+                        } else if let failure = controller.alignmentFailure(
+                            readAlong: readAlong,
+                            hasListenSentences: script?.sentences.isEmpty == false
+                        ) {
+                            alignmentFallbackBanner(failure)
+                        }
+                        if highlight != nil, !controller.isFollowing {
+                            BackToReading { controller.follow() }
                         }
                     }
-                    .safeAreaInset(edge: .bottom, spacing: 0) { pageBar }
+                    pageBar
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -806,7 +807,7 @@ struct BookPagesReader: View {
                     controller.show(chapter: index, progress: progress)
                 }
             }
-            BookActions(count: session?.marks.count ?? 0, listen: onListen) {
+            BookActions(count: session?.marks.listed.count ?? 0, listen: onListen) {
                 opened = nil
                 showingMarks = true
             }
@@ -859,10 +860,12 @@ struct BookActions: View {
     let count: Int
     let listen: (() -> Void)?
     let marks: () -> Void
+    var marksTitle: String { count == 1 ? "1 mark" : "\(count) marks" }
+
     var body: some View {
         HStack(spacing: Space.s2) {
             if let listen { HeaderPill("Listen", systemImage: "play.fill", expands: true, action: listen) }
-            HeaderPill(count == 1 ? "1 mark" : "\(count) marks", systemImage: "highlighter", expands: true, action: marks)
+            HeaderPill(marksTitle, systemImage: "highlighter", expands: true, action: marks)
         }
     }
 }

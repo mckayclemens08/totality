@@ -157,9 +157,10 @@ private struct DrivePageHeader<Place: View>: ViewModifier {
 
 /// Changes a Drive text or Markdown file in the writing editor, and saves it back as a new Drive revision.
 /// If Drive's copy changed meanwhile, it stops and asks: keep both, or use this version.
-private struct DriveTextEditor: View {
+struct DriveTextEditor: View {
     let file: DriveOpenedFile
-    let drive: DriveModel
+    /// Nil only for the in-memory photography route.
+    let drive: DriveModel?
     let onSaved: (DriveOpenedFile) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -167,6 +168,7 @@ private struct DriveTextEditor: View {
     @State private var loadedRevision: Int?
     @State private var isSaving = false
     @State private var conflict = false
+    @State private var reviewing = false
     @State private var failure: String?
     @State private var discarding = false
     /// Drive's newest version saved from here, when typing went on while it uploaded.
@@ -179,12 +181,17 @@ private struct DriveTextEditor: View {
     var body: some View {
         NavigationStack {
             page
-                .confirmationDialog("This file changed in Google Drive", isPresented: $conflict, titleVisibility: .visible) {
-                    Button("Keep Both") { Task { await keepBoth() } }
-                    Button("Use Mine", role: .destructive) { Task { await save(overwrite: true) } }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text("Someone changed it after you opened it. Keep Both saves your version as a new file beside it. Use Mine replaces Drive's version with yours, and Drive keeps the old one in its version history.")
+                .sheet(isPresented: $reviewing) {
+                    DriveVersions(file: latest ?? file, drive: drive, mine: editor.text) { choice, remote in
+                        reviewing = false
+                        switch choice {
+                        case .both: Task { await keepBoth(remote: remote) }
+                        case .mine: Task { await save(comparing: remote) }
+                        case .drive:
+                            onSaved(remote)
+                            dismiss()
+                        }
+                    }
                 }
                 .confirmationDialog("Discard your changes?", isPresented: $discarding, titleVisibility: .visible) {
                     Button("Discard Changes", role: .destructive) { dismiss() }
@@ -197,59 +204,93 @@ private struct DriveTextEditor: View {
                 }
         }
         .tint(Theme.current.accent.color)
-        .interactiveDismissDisabled(hasChanges)
+        .interactiveDismissDisabled(hasChanges || isSaving)
+        .onChange(of: drive?.fileUpdates[GoogleDrive.key(file.account, file.entry.id)]) {
+            if hasChanges { conflict = true }
+        }
         .task {
             await editor.start()
             editor.load(String(decoding: file.data, as: UTF8.self))
             loadedRevision = editor.revision
+            #if DEBUG
+            if drive == nil { conflict = true }
+            #endif
         }
     }
 
     private var page: some View {
         let theme = Theme.current
-        return Group {
-                if case .failed(let reason) = editor.phase {
-                    ReaderMessage(systemImage: "exclamationmark.triangle", title: "The editor didn't open", detail: reason)
-                } else {
-                    WritingEditorView(controller: editor, webView: editor.webView)
-                        .overlay {
-                            if editor.phase == .starting { ProgressView() }
-                        }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Backdrop())
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Label("Saves to Google Drive as a new version. \(DriveModel.label).", systemImage: "lock.open")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Space.s4)
-                    .padding(.vertical, Space.s1)
-            }
-            .sheetHeader(file.entry.name, close: "Cancel", isCloseDisabled: isSaving, onClose: {
+        return VStack(spacing: Space.s3) {
+            PageBar(onBack: {
+                guard !isSaving else { return }
                 if hasChanges { discarding = true } else { dismiss() }
             }) {
+                PageBarTitle(DriveModel.title(of: file.entry.name), detail: "Google Drive · Not end-to-end encrypted")
+            } trailing: {
                 if isSaving {
                     ProgressView()
                 } else {
-                    HeaderPill("Save", isProminent: true) { Task { await save(overwrite: false) } }
-                        .disabled(!hasChanges)
+                    HeaderMenu("More", systemImage: "ellipsis") {
+                        Button("Save", systemImage: "checkmark") { Task { await save() } }
+                            .disabled(!hasChanges)
+                        if conflict { Button("Two versions") { Task { await review() } } }
+                    }
                 }
             }
+            .padding(.horizontal, Space.s4)
+            if conflict {
+                GlassGroup {
+                    HStack(spacing: Space.s3) {
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(theme.gold.color)
+                        VStack(alignment: .leading) {
+                            Text("Changed in Drive too").font(Typeface.headline)
+                            Text("Both copies are kept").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                        }
+                        Spacer()
+                        HeaderPill("Look") { Task { await review() } }.disabled(isSaving)
+                    }
+                }
+                .padding(.horizontal, Space.s4)
+            }
+            if case .failed(let reason) = editor.phase {
+                ReaderMessage(systemImage: "exclamationmark.triangle", title: "The editor didn't open", detail: reason)
+            } else {
+                WritingEditorView(controller: editor, webView: editor.webView)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                    .overlay { if editor.phase == .starting { ProgressView() } }
+                WritingBar(controller: editor, beginGroupEdit: {})
+            }
+        }
+        .padding(.top, Space.s2)
+        .foregroundStyle(theme.textPrimary.color)
+        .background(Backdrop())
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
     }
 
     private var failureShown: Binding<Bool> {
         Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })
     }
 
-    private func save(overwrite: Bool) async {
+    private func review() async {
+        await editor.flush()
+        reviewing = true
+    }
+
+    private func save(comparing reviewed: DriveOpenedFile? = nil) async {
+        guard let drive else {
+            dismiss()
+            return
+        }
         isSaving = true
         defer { isSaving = false }
         await editor.flush()
         let sent = editor.revision
-        switch await drive.save(editor.text, over: latest ?? file, overwrite: overwrite) {
+        switch await drive.save(editor.text, over: reviewed ?? latest ?? file) {
         case .saved(let saved):
+            conflict = false
             onSaved(saved)
             await editor.flush()
             if editor.revision == sent {
@@ -266,12 +307,17 @@ private struct DriveTextEditor: View {
         }
     }
 
-    private func keepBoth() async {
+    private func keepBoth(remote: DriveOpenedFile) async {
+        guard let drive else {
+            dismiss()
+            return
+        }
         isSaving = true
         defer { isSaving = false }
         await editor.flush()
         let sent = editor.revision
         if let copy = await drive.saveCopy(editor.text, of: file) {
+            onSaved(remote)
             await editor.flush()
             if editor.revision == sent {
                 dismiss()
@@ -297,5 +343,91 @@ struct DriveImage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct DriveVersions: View {
+    enum Choice { case both, mine, drive }
+    let file: DriveOpenedFile
+    let drive: DriveModel?
+    let mine: String
+    let choose: (Choice, DriveOpenedFile) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var remote: DriveOpenedFile?
+    @State private var expanded: String?
+    @State private var failure: String?
+    @State private var confirm = false
+    @State private var retry = 0
+    @State private var reviewedAt = Date()
+
+    var body: some View {
+        VStack(spacing: Space.s3) {
+            ModuleHeader("Two versions", backTitle: "Back", onBack: { dismiss() }) { EmptyView() }
+            PageScroll {
+                VStack(spacing: Space.s4) {
+                    Text("\(file.entry.name) changed on this iPhone and in Google Drive.")
+                        .font(Typeface.callout).multilineTextAlignment(.center)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                    GlassGroup {
+                        row("This iPhone", date: reviewedAt, text: mine)
+                        RowLine()
+                        if let remote {
+                            row("Google Drive", date: remote.modifiedAt, text: String(decoding: remote.data, as: UTF8.self))
+                        } else if let failure {
+                            Text(failure).font(Typeface.callout)
+                            HeaderPill("Try again") { retry += 1 }
+                        } else {
+                            ProgressView("Opening Google Drive…")
+                        }
+                    }
+                }
+            }
+            if let remote {
+                HeaderPill("Keep both", isProminent: true, expands: true) { choose(.both, remote) }
+                HStack(spacing: Space.s2) {
+                    HeaderPill("This iPhone’s", expands: true) { choose(.mine, remote) }
+                    HeaderPill("Google Drive’s", expands: true) { confirm = true }
+                }
+                .confirmationDialog("Discard this iPhone’s changes?", isPresented: $confirm, titleVisibility: .visible) {
+                    Button("Use Google Drive’s", role: .destructive) { choose(.drive, remote) }
+                }
+            }
+        }
+        .headerPageInsets()
+        .foregroundStyle(Theme.current.textPrimary.color)
+        .background(Backdrop())
+        .task(id: retry) {
+            failure = nil
+            guard let drive else {
+                #if DEBUG
+                remote = DriveOpenedFile(entry: file.entry, account: file.account, folderID: file.folderID,
+                                         data: Data("Gear, 1,200. Permits, 90. Cabin, 46 a head.".utf8),
+                                         mime: file.mime, version: nil, modifiedAt: nil)
+                #endif
+                return
+            }
+            do { remote = try await drive.drive.reviewVersion(of: file) }
+            catch { failure = DriveProblem.from(error).message }
+        }
+    }
+
+    private func row(_ title: String, date: Date?, text: String) -> some View {
+        Button { expanded = expanded == title ? nil : title } label: {
+            VStack(alignment: .leading, spacing: Space.s1) {
+                HStack {
+                    Text(title).font(Typeface.headline)
+                    Spacer()
+                    Chevron()
+                }
+                if let date {
+                    Text(date.formatted(date: .abbreviated, time: .shortened))
+                        .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                }
+                if expanded == title { Text(verbatim: text).font(Typeface.body) }
+            }
+            .padding(.vertical, Space.s3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
     }
 }

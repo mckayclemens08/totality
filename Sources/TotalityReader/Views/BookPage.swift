@@ -165,11 +165,10 @@ enum BookPage {
         var colours = [
             "bg": WritingPage.css(theme.bg), "text": WritingPage.css(theme.textPrimary), "highlight": WritingPage.css(theme.highlight),
             "highlightStrong": WritingPage.css(theme.highlightStrong),
-            // Highlights keep their light colours in dark mode, so their words are dark there too.
-            "markText": WritingPage.css(pdfHighlightTheme.textPrimary),
+            "markText": WritingPage.css(theme.textPrimary),
         ]
         for color in ReaderMark.Color.allCases {
-            colours["mark-" + color.rawValue] = WritingPage.css(PDFMarks.token(color, kind: .highlight))
+            colours["mark-" + color.rawValue] = WritingPage.css(PDFMarks.highlight(color, theme: theme))
         }
         return colours
     }

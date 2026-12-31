@@ -101,7 +101,7 @@ struct DebugPDF {
     let file: ReaderFile
     var marks: ReaderMarks
 
-    init(locked: Bool) {
+    init(locked: Bool, drawing: Bool = false) {
         let id = UUID(uuidString: "00000000-0000-0000-0000-000000000105")!
         let now = Date()
         item = ReaderItem(
@@ -133,6 +133,15 @@ struct DebugPDF {
             return CGPoint(x: 180 + 90 * cos(turn), y: 440 + 30 * sin(turn))
         }
         _ = marks.add(.ink(InkStroke(points: ring, width: InkStroke.thin), on: 2, color: .red), as: UUID())
+        if let start = mark("Store food", .red)?.spots.first?.rects.first?.rect,
+           let end = mark("trailhead.", .red)?.spots.first?.rects.last?.rect {
+            let bounds = CGRect(x: 22, y: end.minY - 6, width: 316, height: start.maxY - end.minY + 12)
+            let oval = (0...64).map { step in
+                let angle = Double(step) * .pi / 32
+                return CGPoint(x: bounds.midX + bounds.width / 2 * cos(angle), y: bounds.midY + bounds.height / 2 * sin(angle))
+            }
+            _ = marks.add(.ink(InkStroke(points: oval, width: InkStroke.thin), on: drawing ? 0 : 3, color: .red))
+        }
     }
 
     /// Where a phrase is in a page's words, however its lines wrapped.

@@ -274,6 +274,7 @@ public enum BundledFonts {
 /// Colours a person picks for their own content, like a text story's background. The app's own look is
 /// mono; these are what the retired tinted themes used as accents, kept so existing stories look the same.
 public enum ContentTone {
+    public static let redInk = ColorToken(0xD94A40)
     public static let red = ColorToken(0xA83636)
     public static let green = ColorToken(0x2E6B47)
     public static let purple = ColorToken(0x5B45A8)

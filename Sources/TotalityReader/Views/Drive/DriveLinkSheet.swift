@@ -3,7 +3,7 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// Reader, Add, Google Drive: pick a Google account, allow Drive with one tap, and tick the folders to
+/// Reader, Add, Google Drive: pick a Google account, allow Drive with one tap, and tick the files and folders to
 /// link. It says first what Google holds and what Totality never sees.
 struct DriveLinkSheet: View {
     let model: DriveModel
@@ -22,6 +22,7 @@ struct DriveLinkSheet: View {
                 }
         }
         .tint(Theme.current.accent.color)
+        .presentationDetents([.medium, .large])
         .task { await model.load() }
     }
 
@@ -62,25 +63,30 @@ private struct DriveAccountsPage: View {
                         .foregroundStyle(theme.danger.color)
                         .glassGroupRow(.only)
                 }
-                if !model.links.isEmpty {
-                    Group {
-                        ListHeading("Linked folders")
-                        ForEach(Array(model.links.enumerated()), id: \.element.id) { index, link in
-                            DriveLinkRow(link: link)
-                                .glassGroupRow(GlassGroupPosition(index: index, count: model.links.count))
-                                .swipeActions(allowsFullSwipe: false) {
-                                    Button("Unlink", systemImage: "link.badge.minus", role: .destructive) { unlinking = link }
-                                }
-                                .contextMenu {
-                                    Button("Unlink", systemImage: "link.badge.minus", role: .destructive) { unlinking = link }
-                                }
-                        }
-                        ListNote("Unlinking only removes a folder from the Reader. Nothing in Google Drive changes.")
+                ForEach(Array(model.links.enumerated()), id: \.element.id) { index, link in
+                    SwitchRow(link.name, detail: link.detail(multipleAccounts: model.accounts.count > 1),
+                              isOn: Binding(get: { model.links.contains(link) }, set: { enabled in
+                        if !enabled { unlinking = link }
+                    }))
+                    .accessibilityHint(link.account)
+                    .overlay(alignment: .bottom) { RowLine() }
+                    .glassGroupRow(GlassGroupPosition(index: index, count: model.links.count + model.accounts.count))
+                }
+                ForEach(Array(model.accounts.enumerated()), id: \.element.address) { index, account in
+                    Button {
+                        path.append(DriveRoute(account: account.address, place: .sharedWithMe))
+                    } label: {
+                        Text(model.accounts.count > 1 ? "Shared with me · \(account.address)" : "Shared with me")
                     }
-                    DriveCacheSection(model: model)
+                    .disabled(!account.allowsDrive)
+                    .glassGroupRow(GlassGroupPosition(index: model.links.count + index, count: model.links.count + model.accounts.count))
                 }
                 Group {
-                    ListHeading("Link folders")
+                    SwitchRow("Keep offline", isOn: Binding(get: { model.keepOffline }, set: { enabled in
+                        Task { await model.setKeepOffline(enabled) }
+                    }))
+                    .overlay(alignment: .bottom) { RowLine() }
+                    .glassGroupRow(.first)
                     if model.isConnecting {
                         ProgressView("Connecting to Google…")
                             .glassGroupRow(.only)
@@ -104,7 +110,7 @@ private struct DriveAccountsPage: View {
                                     }
                                 }
                             }
-                            .glassGroupRow(GlassGroupPosition(index: index, count: model.accounts.count + 1))
+                            .glassGroupRow(GlassGroupPosition(index: index + 1, count: model.accounts.count + 2))
                             .swipeActions(allowsFullSwipe: false) {
                                 Button("Disconnect", systemImage: "person.crop.circle.badge.xmark", role: .destructive) { ask(account) }
                             }
@@ -112,19 +118,16 @@ private struct DriveAccountsPage: View {
                                 Button("Disconnect", systemImage: "person.crop.circle.badge.xmark", role: .destructive) { ask(account) }
                             }
                         }
-                        ForEach(model.accounts, id: \.address) { account in
-                            Button {
-                                path.append(DriveRoute(account: account.address, place: .sharedWithMe))
-                            } label: {
-                                Text(model.accounts.count > 1 ? "Shared with me · \(account.address)" : "Shared with me")
-                            }
-                            .disabled(!account.allowsDrive)
-                            .glassGroupRow(.middle)
-                        }
-                        Button(model.accounts.isEmpty ? "Connect Google Drive" : "Use Another Google Account") { choose(nil) }
-                            .glassGroupRow(model.accounts.isEmpty ? .only : .last)
+                        Button(model.accounts.isEmpty ? "Connect Google Drive" : "Add another account") { choose(nil) }
+                            .glassGroupRow(.last)
                     }
-                    ListNote(DriveModel.explanation, systemImage: "lock.open")
+                    ListNote(model.accounts.isEmpty ? DriveModel.explanation : "Google can read these files. They aren’t encrypted by Totality.")
+                    if !model.links.isEmpty {
+                        DisclosureGroup("Downloaded files") {
+                            DriveCacheSection(model: model)
+                        }
+                        .bareListRow()
+                    }
                 }
             }
             .contentMargins(.top, model.problem == nil ? 0 : Space.s4, for: .scrollContent)
@@ -132,10 +135,10 @@ private struct DriveAccountsPage: View {
             .listStyle(.plain)
             .font(Typeface.body)
             .scrollContentBackground(.hidden)
-            .confirmationDialog("Unlink this folder?", isPresented: isUnlinking, titleVisibility: .visible, presenting: unlinking) { link in
+            .confirmationDialog("Unlink from Reader?", isPresented: isUnlinking, titleVisibility: .visible, presenting: unlinking) { link in
                 Button("Unlink", role: .destructive) { Task { await model.unlink(link) } }
             } message: { link in
-                Text(link.name)
+                Text("\(link.name) stays in Google Drive.")
             }
         }
         .background(Backdrop())
@@ -171,7 +174,7 @@ private struct DriveAccountsPage: View {
     /// Says first everything disconnecting ends, because Google takes the whole account's access back.
     static func disconnectWording(alsoEnds: Set<GoogleUse>) -> String {
         let others = GoogleUse.allCases.filter(alsoEnds.contains).map(\.name)
-        var text = "Totality's access to this Google account is taken back at Google, and its linked folders and downloaded files leave this device. Nothing in Google Drive changes."
+        var text = "Totality's access to this Google account is taken back at Google, and its linked files, folders and downloaded files leave this device. Nothing in Google Drive changes."
         if !others.isEmpty {
             text += " It also ends \(ListFormatter.localizedString(byJoining: others)) in Totality for this account."
         }
@@ -187,48 +190,7 @@ private struct DriveAccountsPage: View {
     }
 }
 
-/// A linked folder, with the honest label under its name.
-struct DriveLinkRow: View {
-    let link: DriveLink
-
-    var body: some View {
-        let theme = Theme.current
-        HStack(spacing: Space.s3) {
-            DriveMark()
-            VStack(alignment: .leading, spacing: Space.s1) {
-                Text(link.name)
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(2)
-                Text("\(link.account) · \(DriveModel.label)")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .lineLimit(2)
-            }
-            Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// The mark that tells a Drive folder from one of the Reader's own: a folder with a cloud.
-struct DriveMark: View {
-    var body: some View {
-        Image(systemName: "folder")
-            .foregroundStyle(Theme.current.accent.color)
-            .font(Typeface.body).fixedIcon()
-            .frame(width: Space.s5)
-            .overlay(alignment: .bottomTrailing) {
-                Image(systemName: "icloud.fill")
-                    .font(Typeface.micro)
-                    .foregroundStyle(Theme.current.textSecondary.color)
-                    .offset(x: Space.s1, y: Space.s1)
-            }
-            .accessibilityLabel("Google Drive folder")
-    }
-}
-
-/// One place in the person's Drive: its folders, each with a Link button and a way inside.
+/// Link one file or folder, or browse a folder without linking it.
 private struct DriveChooserPage: View {
     let model: DriveModel
     let account: String
@@ -246,6 +208,9 @@ private struct DriveChooserPage: View {
     var body: some View {
         let theme = Theme.current
         List {
+            if let problem = model.problem {
+                Text(problem).foregroundStyle(theme.danger.color).bareListRow()
+            }
             if place == .myDrive {
                 NavigationLink(value: DriveRoute(account: account, place: .sharedWithMe)) {
                     Label("Shared with me", systemImage: "person.2")
@@ -253,7 +218,7 @@ private struct DriveChooserPage: View {
                 .glassGroupRow(.only)
                 ListNote("Signed in as \(account)")
             }
-            ListHeading(place == .myDrive ? "My Drive" : "Folders")
+            ListHeading(place == .myDrive ? "My Drive" : "Files and folders")
             Group {
                 switch phase {
                 case .loading:
@@ -266,7 +231,7 @@ private struct DriveChooserPage: View {
                     }
                     .bareListRow()
                 case .ready(let folders) where folders.isEmpty:
-                    Text(place == .sharedWithMe ? "No one has shared a folder with this account." : "There are no folders here.")
+                    Text(place == .sharedWithMe ? "Nothing has been shared with this account." : "There are no files or folders here.")
                         .foregroundStyle(theme.textSecondary.color)
                         .bareListRow()
                 case .ready(let folders):
@@ -287,33 +252,32 @@ private struct DriveChooserPage: View {
     }
 
     private func row(_ folder: DriveEntry) -> some View {
-        let isLinked = model.isLinked(folder, account: account)
-        return HStack(spacing: Space.s3) {
-            Button {
-                path.append(DriveRoute(account: account, place: .folder(id: folder.id, name: folder.name)))
-            } label: {
-                Label(folder.name, systemImage: "folder")
-                    .foregroundStyle(Theme.current.textPrimary.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: Space.s3) {
+            if folder.isFolder {
+                Button {
+                    path.append(DriveRoute(account: account, place: .folder(id: folder.id, name: folder.name)))
+                } label: {
+                    Label(folder.name, systemImage: "folder")
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Shows the files and folders inside")
             }
-            .buttonStyle(.plain)
-            .accessibilityHint("Shows the folders inside")
-            Button(isLinked ? "Linked" : "Link", systemImage: isLinked ? "checkmark.circle.fill" : "plus.circle") {
-                Task { await model.setLinked(!isLinked, folder: folder, account: account) }
+            let linked = Binding(get: { model.isLinked(folder, account: account) }, set: { enabled in
+                Task { await model.setLinked(enabled, folder: folder, account: account) }
+            })
+            if folder.isFolder {
+                Spacer(minLength: 0)
+                Toggle("Link " + folder.name, isOn: linked).toggleStyle(GlassToggleStyle(showsLabel: false))
+            } else {
+                SwitchRow(folder.name, detail: "File", isOn: linked)
             }
-            .labelStyle(.iconOnly)
-            .font(Typeface.title)
-            .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
-            .contentShape(Rectangle())
-            .buttonStyle(.borderless)
-            .accessibilityLabel(isLinked ? "Unlink \(folder.name)" : "Link \(folder.name)")
         }
     }
 
     private func read() async {
         if case .ready = phase {} else { phase = .loading }
         do {
-            phase = .ready(try await model.folders(in: place, account: account))
+            phase = .ready(try await model.drive.choices(in: place, account: account))
         } catch is CancellationError {
         } catch {
             phase = .failed(DriveProblem.from(error).message)
@@ -349,6 +313,7 @@ struct DriveCacheSection: View {
     }
 
     private var footer: String {
+        guard model.keepOffline else { return "Files stay in Google Drive. Turn on Keep offline to keep opened files here." }
         let used = model.cachedBytes.map { "Using \(Self.size($0)). " } ?? ""
         return used + "Files you open are kept here, encrypted with your key, so they open quickly and offline. "
             + "The ones opened longest ago go first once this is full. They stay in Google Drive either way."
@@ -358,3 +323,39 @@ struct DriveCacheSection: View {
         ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 }
+
+#if DEBUG
+/// Photography never uses the phone’s actual accounts or changes their settings.
+struct DriveLinkSample: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var folder = true
+    @State private var file = true
+    @State private var offline = true
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                GlassGroup {
+                    SwitchRow("Research", detail: "Folder, mixed into your library", isOn: $folder)
+                    RowLine()
+                    SwitchRow("Budget 2027", detail: "File", isOn: $file)
+                    RowLine()
+                    Text("Shared with me").frame(minHeight: Space.s7)
+                }
+                GlassGroup {
+                    SwitchRow("Keep offline", isOn: $offline)
+                    RowLine()
+                    Text("Add another account").frame(minHeight: Space.s7)
+                }
+                Text("Google can read these files. They aren’t encrypted by Totality.")
+                    .font(Typeface.callout).foregroundStyle(Theme.current.textSecondary.color)
+            }
+            .font(Typeface.tileRow.weight(.medium))
+            .padding(Space.s4)
+            .fitsItsSheet()
+            .sheetHeader("Google Drive", onClose: { dismiss() })
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+#endif

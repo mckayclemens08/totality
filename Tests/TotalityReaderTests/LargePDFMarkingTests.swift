@@ -88,3 +88,19 @@ struct MarkingSampleTests {
         #expect(PDFSource.open(DebugPDF(locked: true).file)?.isLocked == true)
     }
 }
+
+extension LargePDFMarkingTests {
+    @Test func aPageAtATimeCopyKeepsThePDFPassword() async throws {
+        let bytes = try pdf(locked: true)
+        let source = try #require(LargePDF(bytes))
+        #expect(source.unlock(password))
+        let missing = await MarkedCopyMaker.largePDF(source, marks: [], password: nil)
+        #expect(missing == nil)
+        let result = await MarkedCopyMaker.largePDF(source, marks: [], password: password)
+        let data = try #require(result)
+        let copy = try #require(PDFDocument(data: data))
+        #expect(copy.isLocked)
+        #expect(copy.unlock(withPassword: password))
+        #expect(copy.string?.contains("canister") == true)
+    }
+}

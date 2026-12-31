@@ -166,18 +166,43 @@ public final class ReaderModel {
         return (try? await places?.marks(of: item))?.shown ?? []
     }
 
+    private var makingMarkedCopy = false
+    private(set) var oversizedCopies: Set<UUID> = []
+
     /// A new PDF of a file with its marks, or nil after saying why not.
     func markedCopy(of item: ReaderItem) async -> MarkedCopy? {
+        guard !makingMarkedCopy else { return nil }
+        makingMarkedCopy = true
+        defer { makingMarkedCopy = false }
         do {
-            let kept = try await places?.marks(of: item.id)
+            var kept = try await places?.marks(of: item.id)
+            #if DEBUG
+            if let sample = debugPDF, sample.item.id == item.id { kept = sample.marks }
+            #endif
             guard let kept, !kept.shown.isEmpty else {
                 notice = "There are no marks to save yet."
                 return nil
             }
             let data: Data?
             if item.mime == "application/pdf" {
-                let original = try ReadableText.whole(try await file(of: item.id))
-                data = MarkedCopyMaker.pdf(original, marks: kept.shown, password: kept.password)
+                let original = try await file(of: item.id)
+                if original.count > ReaderFile.wholeLimit {
+                    let budget = MarkedCopy.outputBudget
+                    guard original.count <= budget else {
+                        notice = MarkedCopy.title(tooLarge: true)
+                        return nil
+                    }
+                    guard let pdf = LargePDF(original) else { throw ReaderError.notReadable }
+                    let password = kept.password ?? original.password
+                    if pdf.isLocked, let password { _ = pdf.unlock(password) }
+                    data = await MarkedCopyMaker.largePDF(pdf, marks: kept.shown, password: password, budget: budget) {
+                        oversizedCopies.insert(item.id)
+                        notice = MarkedCopy.title(tooLarge: true)
+                    }
+                    if oversizedCopies.contains(item.id) { return nil }
+                } else {
+                    data = MarkedCopyMaker.pdf(try ReadableText.whole(original), marks: kept.shown, password: kept.password)
+                }
             } else {
                 data = MarkedCopyMaker.pdf(reading: try await document(of: item.id).plainText, marks: kept.shown)
             }
@@ -492,7 +517,7 @@ public final class ReaderModel {
         if debugBookRoute != nil { return }
         debugRoute = route
         debugPDFRoute = route
-        debugPDF = DebugPDF.routes.contains(route) ? DebugPDF(locked: route == "pdf-lock") : nil
+        debugPDF = DebugPDF.routes.contains(route) ? DebugPDF(locked: route == "pdf-lock", drawing: route == "draw") : nil
         let now = Date()
         func item(_ id: UUID, _ kind: ReaderItem.Kind, _ title: String, folder: UUID? = nil) -> ReaderItem {
             ReaderItem(id: id, kind: kind, title: title, mime: kind == .file ? "application/pdf" : nil, byteCount: 1_000,
@@ -1045,6 +1070,13 @@ public final class ReaderModel {
         let offset = track.script.sentences[listen.sentence].offset
         return chapters.starts.last { $0.0 <= offset }?.1
     }
+    public var showsLibraryBar: Bool {
+        #if DEBUG
+        if debugBookRoute != nil { return false }
+        #endif
+        return activeReadingID == nil
+    }
+
     var activeReadingID: UUID?
     private var activeReadingToken: UUID?
     var requestedJournalDay: String?
@@ -1052,6 +1084,7 @@ public final class ReaderModel {
 
     func beginReading(_ id: UUID?, token: UUID) {
         if let id {
+            if activeReadingToken != token { oversizedCopies.remove(id) }
             activeReadingID = id
             activeReadingToken = token
         } else if activeReadingToken == token {

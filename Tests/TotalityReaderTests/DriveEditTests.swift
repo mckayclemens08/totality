@@ -233,3 +233,34 @@ private func open(_ id: String, _ setup: DriveSetup) async throws -> DriveOpened
         #expect(fake.savedFiles.isEmpty && fake.createdFiles.isEmpty)
     }
 }
+
+extension DriveEditTests {
+    @Test func reviewShowsTheNewTextAndDoesNotOverwriteANewerEdit() async throws {
+        let fake = FakeDrive()
+        let setup = try await folder(fake)
+        let file = try await open("1essay", setup)
+        fake.changeElsewhere("1essay")
+        fake.contents["1essay"] = Data("Their words".utf8)
+        #expect(try await setup.drive.save("Mine", over: file) == .changedInDrive)
+        let reviewed = try await setup.drive.reviewVersion(of: file)
+        #expect(reviewed.data == Data("Their words".utf8))
+        #expect(file.data == essay)
+        fake.changeElsewhere("1essay")
+        #expect(try await setup.drive.save("Mine", over: reviewed) == .changedInDrive)
+        #expect(fake.savedFiles.isEmpty)
+    }
+
+    @Test func keepingBothForASingleFileUsesItsParentWithoutLinkingTheParent() async throws {
+        let fake = FakeDrive()
+        fake.children["research"] = [driveFile("budget", "Budget.txt", mime: "text/plain", size: 4)]
+        fake.contents["budget"] = Data("Gear".utf8)
+        let setup = try makeDrive(fake)
+        let entries = try await setup.drive.choices(in: .folder(id: "research", name: "Research"), account: driveOwner)
+        try await setup.drive.linkFile(try #require(entries.first), account: driveOwner)
+        let file = try await setup.drive.file("budget", in: "budget", account: driveOwner, limit: DriveCacheLimit.standard)
+        let copy = try await setup.drive.saveCopy("Permits", of: file)
+        #expect(fake.createdFiles.first?.parent == "research")
+        #expect(try await setup.drive.links().compactMap(\.file?.id).sorted() == [copy.id, "budget"].sorted())
+        #expect(try await setup.drive.kept("research", account: driveOwner) == nil)
+    }
+}

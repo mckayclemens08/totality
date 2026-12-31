@@ -20,6 +20,10 @@ struct ReaderFolderView: View {
     @State private var sharing: ReaderItem?
     @State private var deleting: ReaderItem?
     @State private var linkingDrive = false
+    #if DEBUG
+    @State private var sampleDrive = false
+    @State private var sampleDriveDoc = false
+    #endif
     @State private var adding = false
     @State private var pendingAdd: (() -> Void)?
     @State private var showingTypography = false
@@ -143,6 +147,16 @@ struct ReaderFolderView: View {
                     }
                 }
             }
+            #if DEBUG
+            .sheet(isPresented: $sampleDriveDoc) {
+                let entry = DriveEntry(id: "budget", name: "Budget 2027", mime: "text/markdown")
+                let file = DriveOpenedFile(entry: entry, account: "", folderID: entry.id,
+                                           data: Data("# Budget 2027\n\nGear, 1,200. Permits, 90. Cabin, 42 a head.".utf8),
+                                           mime: entry.mime, version: nil, modifiedAt: nil)
+                DriveTextEditor(file: file, drive: nil) { _ in }
+            }
+            .sheet(isPresented: $sampleDrive) { DriveLinkSample() }
+            #endif
             .sheet(isPresented: $linkingDrive) {
                 if let drive = model.drive { DriveLinkSheet(model: drive) }
             }
@@ -557,9 +571,10 @@ struct ReaderFolderView: View {
 
     @ViewBuilder private var everything: some View {
         let entries = model.frontEntries(sortedBy: sort)
-        journalLink.glassGroupRow(GlassGroupPosition(index: 0, count: entries.count + 1))
+        journalLink.readerFrontRow(divider: !entries.isEmpty).glassGroupRow(GlassGroupPosition(index: 0, count: entries.count + 1))
         ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
             row(entry, takesDrops: true)
+                .readerFrontRow(divider: index + 1 < entries.count)
                 .glassGroupRow(GlassGroupPosition(index: index + 1, count: entries.count + 1))
         }
         if isEmptyLibrary {
@@ -948,7 +963,8 @@ extension ReaderFolderView {
                 + [LibraryImportOutcome(id: 12, url: file, name: "notes.pages", failure: "Can be kept, opens in Pages"),
                    LibraryImportOutcome(id: 13, url: file, name: "scan-7.pdf", failure: "The file is damaged")]
             showsImportDetails = true
-        case "drive-add": linkingDrive = true
+        case "drive-add": sampleDrive = true
+        case "drive": sampleDriveDoc = true
         case "read-search": path = [.find(nil)]
         case "read-trash": path = [.trash]
         case "folder": path = [.folder(ReaderModel.debugFolderID)]

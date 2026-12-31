@@ -85,7 +85,8 @@ extension ReaderModule: ReaderAttachmentSource {
         let (folders, items) = library.contents(of: folder?.id)
         var places = folders.map { ReaderPlace(id: $0.id, title: $0.displayTitle) }
         if folder == nil {
-            places += ((try? await drive?.drive.links()) ?? []).map {
+            let links = (try? await drive?.drive.links()) ?? []
+            places += links.filter { $0.file == nil }.map {
                 Self.place(of: DriveEntry(id: $0.folderID, name: $0.name, mime: DriveEntry.folderMime), account: $0.account)
             }
             places.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -94,7 +95,13 @@ extension ReaderModule: ReaderAttachmentSource {
                 Self.place(anywhere: GoogleDrive.mine, title: DrivePlace.myDrive.title, detail: accounts.count > 1 ? $0 : "Google Drive", account: $0)
             }
         }
-        return ReaderPage(folders: places, files: items.compactMap(Self.mailAttachment(for:)))
+        var attachments = items.compactMap(Self.mailAttachment(for:))
+        if folder == nil, let drive, let links = try? await drive.drive.links(), links.contains(where: { $0.file != nil }) {
+            let ids = Set(links.filter { $0.file != nil }.map(\.id))
+            attachments += ((try? await drive.drive.files()) ?? []).filter { ids.contains(GoogleDrive.key($0.account, $0.entry.id)) }
+                .compactMap(Self.mailAttachment(for:))
+        }
+        return ReaderPage(folders: places, files: attachments)
     }
 
     public func wholePage(in folder: ReaderPlace) async throws -> ReaderPage {
@@ -125,7 +132,7 @@ extension ReaderModule: ReaderAttachmentSource {
 
     private func contents(of file: DriveListedFile) async throws -> ReaderFile {
         guard let drive else { throw ReaderAttachmentError.missing }
-        let whole = try await drive.drive.shared(file, limit: drive.cacheLimit)
+        let whole = try await drive.drive.shared(file, limit: drive.effectiveLimit)
         // Someone else may have changed it while it was coming, so it's asked about again.
         if let item = Self.mailAttachment(for: file) { _ = try await listed(item) }
         return whole

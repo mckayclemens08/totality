@@ -176,6 +176,31 @@ final class LargePDF: @unchecked Sendable {
         }
     }
 
+    /// Keep the full sheet and its visible crop in the same rotated space as the marks.
+    func copyBoxes(of index: Int) -> (media: CGRect, crop: CGRect)? {
+        lock.withLock {
+            guard let page = document.page(at: index + 1) else { return nil }
+            let layout = Self.geometry(page)
+            let media = page.getBoxRect(.mediaBox).applying(layout.transform).standardized
+            guard media.origin.x.isFinite, media.origin.y.isFinite,
+                  (1...14_400).contains(media.width), (1...14_400).contains(media.height)
+            else { return nil }
+            return (media, CGRect(origin: .zero, size: layout.size))
+        }
+    }
+
+    /// Leave the page transform in place for the marks drawn immediately afterwards.
+    func drawForCopy(_ index: Int, into context: CGContext) -> Bool {
+        lock.withLock {
+            guard let page = document.page(at: index + 1) else { return false }
+            context.concatenate(Self.geometry(page).transform)
+            context.drawPDFPage(page)
+            return true
+        }
+    }
+
+    var encrypted: Bool { lock.withLock { document.isEncrypted } }
+
     /// The page drawn `pixelWidth` pixels wide, on white.
     func image(of index: Int, pixelWidth: Int) -> CGImage? {
         lock.withLock {

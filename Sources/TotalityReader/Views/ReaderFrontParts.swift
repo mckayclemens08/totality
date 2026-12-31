@@ -174,3 +174,12 @@ extension ReaderModel {
         await marks(of: item).filter { $0.mark.parent == nil }.count
     }
 }
+
+extension View {
+    func readerFrontRow(divider: Bool) -> some View {
+        frame(minHeight: Space.s7)
+            .overlay(alignment: .bottom) {
+                if divider { RowLine().offset(y: Space.s1 + Space.s1 / 2) }
+            }
+    }
+}
