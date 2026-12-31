@@ -8,7 +8,7 @@
 // one is kept. It logs nothing. The mail Worker also checks the server from outside, because this can't
 // say anything while the whole machine is off.
 
-import { readFile } from 'node:fs/promises'
+import { readFile, statfs } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 
 const MINUTE = 60_000
@@ -39,6 +39,23 @@ export const SIGNS = [
 ]
 const WINDOW = 10 * MINUTE
 
+/** How full the disk gets before the owner is told. It has to fall under DISK_CLEAR to count as over, so a
+ *  disk sitting at the line doesn't send a pair of notes every few minutes. */
+export const DISK_FULL = 80
+export const DISK_CLEAR = 78
+
+/** Percent of the disk in use, counted as `df` does, or undefined when it can't be measured. Every store
+ *  is on the one disk that holds the backup status. This is the disk's room, not anyone's own limit. */
+export async function diskUsed(path = '/backup-status', stat = statfs) {
+  try {
+    const disk = await stat(path)
+    const used = disk.blocks - disk.bfree
+    return Math.ceil(used * 100 / (used + disk.bavail))
+  } catch {
+    return undefined
+  }
+}
+
 async function backupStatus() {
   try {
     return JSON.parse(await readFile('/backup-status/status.json', 'utf8')) ?? {}
@@ -50,10 +67,12 @@ async function backupStatus() {
 export class Watch {
   /** `check(url)` returns the health answer (an object, or null for plain text) and throws when a service
    *  isn't well. `tell({ title, body })` returns true once at least one way of sending worked. */
-  constructor({ services = SERVICES, signs = SIGNS, check, tell, clock = Date.now, backup = backupStatus }) {
-    Object.assign(this, { services, signs, check, tell, clock, backup })
+  constructor({ services = SERVICES, signs = SIGNS, check, tell, clock = Date.now, backup = backupStatus, disk = diskUsed }) {
+    Object.assign(this, { services, signs, check, tell, clock, backup, disk })
     this.down = new Map()
     this.told = new Map()
+    // Counts that were reported and haven't come down yet.
+    this.high = new Set()
     this.seen = new Map()
     this.day = { start: 0, count: 0 }
   }
@@ -70,6 +89,19 @@ export class Watch {
       for (const sign of this.signs) if (sign.service === name) await this.read(sign, sign.count(health))
     }))
     await this.checkBackup()
+    await this.checkDisk()
+  }
+
+  async checkDisk() {
+    const used = await this.disk()
+    if (!Number.isFinite(used)) return
+    // Numbers only. A note that couldn't be sent is tried again next minute.
+    const body = `${used}% of the server's disk is used.`
+    if (!this.diskFull) {
+      if (used >= DISK_FULL) this.diskFull = await this.say('The disk is filling up', body)
+    } else if (used < DISK_CLEAR && await this.say('The disk has room again', body)) {
+      this.diskFull = false
+    }
   }
 
   async checkBackup() {
@@ -109,8 +141,12 @@ export class Watch {
     kept.push({ at: now, value })
     this.seen.set(sign.title, kept)
     const more = value - kept[0].value
-    if (more < sign.most || now - (this.told.get(sign.title) ?? -Infinity) < QUIET) return
-    if (await this.say(sign.title, `${more} in the last ten minutes, at ${sign.service}.`)) this.told.set(sign.title, now)
+    // One note for each time it rises. It can't say so again until it has come down and gone up anew.
+    if (more < sign.most) return void this.high.delete(sign.title)
+    if (this.high.has(sign.title) || now - (this.told.get(sign.title) ?? -Infinity) < QUIET) return
+    if (!await this.say(sign.title, `${more} in the last ten minutes, at ${sign.service}.`)) return
+    this.high.add(sign.title)
+    this.told.set(sign.title, now)
   }
 
   async say(title, body) {
