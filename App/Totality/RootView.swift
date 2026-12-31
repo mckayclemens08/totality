@@ -3863,6 +3863,7 @@ struct RootView: View {
             messages.applyDebugSample(page: launch.module == .messages ? launch.scrollPosition : nil)
             if launch.module == .messages && requestedDebugLaunch?.state == .failed { messages.markRefreshFailed() }
             calendar?.applyDebugSample()
+            if launch.module == .calendar { calendar?.applyDebugRoute(launch.scrollPosition) }
             tasks?.applyDebugSample()
             applyMailFixture(launch)
             if social == nil { social = makeSocial() }
