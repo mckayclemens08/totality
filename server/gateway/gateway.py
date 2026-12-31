@@ -57,6 +57,8 @@ def trimmed(secret, answer):
     """Only what the app draws, and only links a browser should follow."""
     results = []
     for result in answer.get("results", []):
+        if not isinstance(result, dict):
+            continue
         url = result.get("url")
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
             continue
@@ -286,6 +288,9 @@ class Gateway:
         if not self.limiter.allow(account):
             return 429, JSON_HEADERS, b"{}"
         answer = self.search(query.strip(), CATEGORIES[category], page, safety)
+        # A reply with no list of results is a failure upstream, not a search that found nothing.
+        if not isinstance(answer, dict) or not isinstance(answer.get("results"), list):
+            return 502, JSON_HEADERS, b"{}"
         return 200, JSON_HEADERS, json.dumps(trimmed(self.secret, answer)).encode()
 
     def food(self, account, request):

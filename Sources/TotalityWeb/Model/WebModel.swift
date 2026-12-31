@@ -28,6 +28,8 @@ public struct WebSearchState: Equatable, Sendable {
     public var page = 1
     public var canLoadMore = false
     public var isLoadingMore = false
+    /// Why the next page didn't come. What's on screen stays, and nothing is asked again until Retry.
+    public var moreFailed: WebSearchError?
 }
 
 @MainActor
@@ -151,7 +153,8 @@ public final class WebModel {
     @ObservationIgnored private var folder: WebDownloadFolder?
     /// The first preparing of the list, which pages wait for.
     @ObservationIgnored private var blockingReady: Task<Void, Never>?
-    @ObservationIgnored private var searching: Task<Void, Never>?
+    /// One for each tab, so a search in one never leaves another's waiting for ever.
+    @ObservationIgnored private var searching: [WebTab.ID: Task<Void, Never>] = [:]
     private var settings = WebSettings()
     /// The day the blocking list in use was made. Nil while there's none.
     public private(set) var blockingListDate: Date?
@@ -201,7 +204,8 @@ public final class WebModel {
     private func reset() {
         savingHistory?.cancel()
         savingTabs?.cancel()
-        searching?.cancel()
+        searching.values.forEach { $0.cancel() }
+        searching = [:]
         for tab in tabs { tab.page?.stop() }
         for download in downloads where download.state == .running { remove(download) }
         let first = WebTab()
@@ -356,6 +360,7 @@ public final class WebModel {
     }
 
     public func close(_ tab: WebTab) {
+        searching.removeValue(forKey: tab.id)?.cancel()
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
         tab.page?.stop()
         let hadPicture = tab.preview != nil
@@ -944,8 +949,8 @@ public final class WebModel {
         state.phase = .searching
         tab.search = state
         tab.showing = .results
-        searching?.cancel()
-        searching = Task { [weak self] in await self?.run(in: tab, page: 1) }
+        searching[tab.id]?.cancel()
+        searching[tab.id] = Task { [weak self] in await self?.run(in: tab, page: 1) }
     }
 
     public func choose(_ category: WebCategory) {
@@ -961,7 +966,8 @@ public final class WebModel {
         let tab = current
         guard tab.search.canLoadMore, !tab.search.isLoadingMore, tab.search.phase == .done else { return }
         tab.search.isLoadingMore = true
-        searching = Task { [weak self] in await self?.run(in: tab, page: tab.search.page + 1) }
+        tab.search.moreFailed = nil
+        searching[tab.id] = Task { [weak self] in await self?.run(in: tab, page: tab.search.page + 1) }
     }
 
     private func run(in tab: WebTab, page: Int) async {
@@ -988,6 +994,8 @@ public final class WebModel {
             tab.search.isLoadingMore = false
             if tab.search.results.isEmpty {
                 tab.search.phase = .failed(error as? WebSearchError ?? .unavailable)
+            } else {
+                tab.search.moreFailed = error as? WebSearchError ?? .unavailable
             }
         }
     }
