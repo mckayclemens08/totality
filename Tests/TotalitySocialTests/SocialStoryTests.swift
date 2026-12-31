@@ -233,4 +233,26 @@ import TotalityCore
         #expect(four.count == 4)
         #expect(Set(four.map(\.text)) == ["First story", "Second story", "Third story", "Fourth story"])
     }
+
+    /// The stories' own clocks disagree (phone, social server, Matrix server), and answers can arrive late.
+    @Test func storiesKeepTheOrderTheyWereSharedAndNoLateAnswerTakesOneAway() async throws {
+        let maya = device("maya"), jonah = device("jonah")
+        await friends(maya, jonah)
+        #expect(await maya.postStory(.everyone, kind: .text, text: "First", background: .accent, attachments: []))
+        matrix.clock = Date().addingTimeInterval(-3600)
+        #expect(await maya.postStory(.friends, kind: .text, text: "Second", background: .sage, attachments: []))
+        #expect(await maya.postStory(.everyone, kind: .text, text: "Third", background: .accent, attachments: []))
+        #expect(maya.ring(for: "maya")?.stories.map(\.text) == ["First", "Second", "Third"])
+        // An answer from before the newest story was shared lands after it was already returned.
+        await maya.loadStories()
+        world.omitLatestOwnStory = true
+        await maya.loadStories()
+        #expect(maya.ring(for: "maya")?.stories.map(\.text) == ["First", "Second", "Third"])
+        // Taking one down still takes it down.
+        world.omitLatestOwnStory = false
+        let third = try #require(maya.ring(for: "maya")?.stories.last)
+        await maya.deleteStory(third)
+        await maya.loadStories()
+        #expect(maya.ring(for: "maya")?.stories.map(\.text) == ["First", "Second"])
+    }
 }

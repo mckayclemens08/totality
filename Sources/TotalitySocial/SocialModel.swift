@@ -360,6 +360,8 @@ public final class SocialModel {
     var privateStories: [SocialStory] = []
     /// Stories just published from this device whose server/Matrix refetch hasn't returned them yet.
     var pendingStories: [UUID: SocialStory] = [:]
+    /// Where each story shared from this device stands among your own (`SocialStory.order`).
+    var storyPlaces: [UUID: Date] = [:]
     /// Videos opened for playing, written to this app's own caches, a few at a time (`VideoFiles`).
     @ObservationIgnored let videoFiles = VideoFiles()
     /// What For You has put on screen and hasn't told the server about yet.
@@ -581,6 +583,7 @@ public final class SocialModel {
         stories = []
         privateStories = []
         pendingStories = [:]
+        storyPlaces = [:]
         me = nil
         forYou = []
         following = []
