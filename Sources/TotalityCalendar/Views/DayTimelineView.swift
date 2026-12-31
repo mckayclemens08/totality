@@ -106,6 +106,7 @@ struct DayTimelineView: View {
                             GlassChip(entry.title).tappable {
                                 if case .linked(let item) = entry.source, item.module != nil { model.onOpenLinked?(item) } else { onOpen(entry) }
                             }
+                            .eventHoldMenu(entry, model: model)
                         }
                     }
                     .padding(.horizontal, Space.s1)
@@ -228,6 +229,7 @@ private struct DayColumn: View {
                     .onTapGesture { open(block.entry) }
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { open(block.entry) }
+                    .eventHoldMenu(block.entry, model: model)
                     .offset(x: width * CGFloat(block.column), y: position(block.startMinute))
                 }
                 if day == model.today {

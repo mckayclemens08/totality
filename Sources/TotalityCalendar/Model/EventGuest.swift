@@ -48,6 +48,7 @@ enum InvitationFile {
         var isAllDay: Bool
         var zone: TimeZone
         var frequency: RepeatRule.Frequency?
+        var spacing = RepeatSpacing()
         var lastDay: CalendarDay?
         var recurrenceID: Date?
         var skipped: Set<Date> = []
@@ -90,7 +91,7 @@ enum InvitationFile {
         if !content.location.isEmpty { lines.append("LOCATION:\(escaped(content.location))") }
         if let id = content.recurrenceID { lines.append(time("RECURRENCE-ID", id)) }
         if let frequency = content.frequency {
-            var rule = "RRULE:FREQ=\(frequency.rawValue.uppercased())"
+            var rule = "RRULE:" + RepeatRule(frequency: frequency, spacing: content.spacing).rrule
             if let last = content.lastDay {
                 var calendar = Calendar(identifier: .gregorian)
                 calendar.timeZone = content.isAllDay ? .gmt : content.zone

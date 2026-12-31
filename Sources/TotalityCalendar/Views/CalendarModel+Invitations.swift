@@ -111,6 +111,7 @@ extension CalendarModel {
         var draft = invite.draft(in: display, alerts: occurrence.event.alerts)
         draft.attachments = occurrence.event.attachments
         draft.callRoomID = occurrence.event.callRoomID
+        draft.cameFrom = occurrence.event.cameFrom
         draft.inviteUID = occurrence.event.inviteUID
         return await update(occurrence, with: draft, scope: invite.recurrenceID == nil ? .allOccurrences : .thisOccurrence)
     }
@@ -168,7 +169,7 @@ extension CalendarModel {
             method: later ? "REQUEST" : "CANCEL", uid: InvitationFile.uid(for: event), sequence: sequence,
             title: event.displayTitle, location: event.location, start: one ? occurrence.start : event.start,
             end: one ? occurrence.end : event.end, isAllDay: event.isAllDay, zone: event.ownCalendar.timeZone,
-            frequency: one ? nil : event.repeatRule?.frequency, lastDay: one ? nil : lastDay,
+            frequency: one ? nil : event.repeatRule?.frequency, spacing: event.repeatRule?.spacing ?? RepeatSpacing(), lastDay: one ? nil : lastDay,
             recurrenceID: one ? occurrence.start : nil, skipped: one ? [] : event.skipped, organizer: from,
             attendees: recipients.map { ($0, nil) }
         ), stamp: currentDate)
@@ -219,6 +220,7 @@ extension CalendarModel {
             method: "REQUEST", uid: InvitationFile.uid(for: original), sequence: sequence, title: original.displayTitle,
             location: original.location, start: original.start, end: original.end, isAllDay: original.isAllDay,
             zone: original.ownCalendar.timeZone, frequency: original.repeatRule?.frequency,
+            spacing: original.repeatRule?.spacing ?? RepeatSpacing(),
             lastDay: original.repeatRule?.until, skipped: original.skipped, organizer: from,
             attendees: guests.map { ($0.address, pending.isEmpty ? nil : $0.answer) }
         ), stamp: currentDate)

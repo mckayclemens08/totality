@@ -798,7 +798,7 @@ private actor EventWeatherProvider: PlaceForecastProvider {
     @Test func inviteReviewRejectsMalformedAndUnsupportedRepeats() {
         let display = Dates.calendar()
         #expect(throws: CalendarInvite.Problem.self) { try CalendarInvite(Data("redacted".utf8), in: display) }
-        #expect(throws: CalendarInvite.Problem.self) { try CalendarInvite(inviteText(repeatLine: "RRULE:FREQ=WEEKLY;BYDAY=MO,TH"), in: display) }
+        #expect(throws: CalendarInvite.Problem.self) { try CalendarInvite(inviteText(repeatLine: "RRULE:FREQ=MONTHLY;BYDAY=2TH"), in: display) }
         let invite = String(decoding: inviteText(), as: UTF8.self).replacingOccurrences(of: "METHOD:REQUEST", with: "METHOD:CANCEL")
         #expect((try? CalendarInvite(Data(invite.utf8), in: display))?.isCancelled == true)
     }
@@ -974,7 +974,7 @@ private actor EventWeatherProvider: PlaceForecastProvider {
         func event(_ uid: String, _ extra: String) -> String {
             "BEGIN:VEVENT\nUID:\(uid)@example.com\nDTSTART:20261210T100000Z\nSUMMARY:\(uid)\n\(extra)\nEND:VEVENT\n"
         }
-        let text = "BEGIN:VCALENDAR\n" + event("run", "RRULE:FREQ=WEEKLY") + event("odd", "RRULE:FREQ=WEEKLY;BYDAY=MO,TH")
+        let text = "BEGIN:VCALENDAR\n" + event("run", "RRULE:FREQ=WEEKLY") + event("odd", "RRULE:FREQ=MONTHLY;BYDAY=2TH")
             + event("run", "RECURRENCE-ID:20261217T100000Z") + "BEGIN:VEVENT\nUID:broken\nEND:VEVENT\nEND:VCALENDAR"
         let file = try CalendarInvite.all(Data(text.utf8), in: Dates.calendar())
         #expect(file.invites.map(\.title) == ["run", "odd", "run"] && file.unreadable == 1)

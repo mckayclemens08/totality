@@ -104,6 +104,17 @@ extension WeatherModule: PlaceForecastProvider {
     static let placeForecastLifetime: TimeInterval = 3 * 60 * 60
     static let trailMatchDistance: Double = 5_000
 
+    public func cachedHour(for location: PlaceForecastLocation, at date: Date) async -> HourForecast? {
+        guard let places = await book?.connectionPlaces(), let target = Self.target(for: location, among: places),
+              let id = target.id, let cached = await cache?.read(id.uuidString),
+              cached.coordinate.map({ $0 == target.coordinate.rough }) ?? (cached.name == target.name),
+              (0..<Self.placeForecastLifetime).contains(now().timeIntervalSince(cached.forecast.fetchedAt)),
+              let hour = cached.forecast.hours.last(where: { $0.time <= date }),
+              date.timeIntervalSince(hour.time) < 3_600 else { return nil }
+        return HourForecast(temperature: units().degrees(hour.temperature), conditions: hour.condition.name,
+                            systemImage: hour.condition.systemImage())
+    }
+
     public func cachedPlaceForecast(for location: PlaceForecastLocation, on date: Date, in display: Calendar) async -> PlaceForecastState {
         guard let places = await book?.connectionPlaces() else { return .noMatch }
         guard let target = Self.target(for: location, among: places) else { return .noMatch }

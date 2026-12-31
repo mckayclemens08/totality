@@ -118,7 +118,7 @@ public struct CalendarHomeView: View {
             case "event-new", "m-repeat-new": creating = model.newDraft()
             case "cal-event", "cal-del", "guests", "m-repeat", "m-event":
                 // m-event is the hold menu, which a photograph can't open; the list it hangs from is shown.
-                if model.debugRoute != "m-event", let first = model.connectionSampleEntry { path = [first] }
+                if model.debugRoute != "m-event", let first = model.debugEntry ?? model.connectionSampleEntry { path = [first] }
             case "invite-in": showingSampleInvite = true
             default: break
             }

@@ -97,6 +97,13 @@ public struct CalendarInviteSheet: View {
     }
 
     /// One of several goes back to the list, for the next.
+    /// Remembers the message the file came in.
+    private func draftToAdd(_ invite: CalendarInvite) -> EventDraft {
+        var draft = invite.draft(in: model.display, alerts: [15])
+        draft.cameFrom = sender.source
+        return draft
+    }
+
     private func finished() {
         if events.count > 1 { invite = nil } else { onClose() }
     }
@@ -129,11 +136,27 @@ public struct CalendarInviteSheet: View {
                 .font(Typeface.tileRow)
         }
         stateCard(invite)
+        if overlap != nil || skippedLine(invite) != nil {
+            GlassGroup {
+                if let overlap { Label("Overlaps with \(overlap)", systemImage: "exclamationmark.triangle").font(Typeface.tileRow).frame(minHeight: Metric.headerButton) }
+                if let skipped = skippedLine(invite) { row(skipped, "") }
+            }
+        }
+        if model.answeringAddress(invite) != nil, let organizer = invite.organizer?.address {
+            caption("Your answer goes to \(organizer)")
+            HStack(spacing: Space.s2) {
+                ForEach([EventGuest.Answer.yes, .maybe, .no], id: \.self) { choice in
+                    HeaderPill(choice.rawValue.capitalized, isProminent: (answer ?? .yes) == choice, expands: true) {
+                        Task { await send(choice) }
+                    }
+                }
+            }
+            .disabled(saving)
+            if let answer { caption("You said \(answer.rawValue).") }
+        }
         GlassGroup {
-            if let overlap { Label("Overlaps with \(overlap)", systemImage: "exclamationmark.triangle").font(Typeface.tileRow).frame(minHeight: Metric.headerButton) }
-            if let skipped = skippedLine(invite) { row(skipped, "") }
             let location = inviteLocation(draft)
-            row("Location", location)
+            if !location.isEmpty { row("Location", location) }
             // A Google event made here can't leave dates out, so those stay a local copy.
             if state == .new, !model.googleTargets.isEmpty, invite.skipped.isEmpty {
                 PickerRow("Calendar", selection: $target) {
@@ -149,19 +172,7 @@ public struct CalendarInviteSheet: View {
             if state == .new, target == nil {
                 row("Alert", AlertOffset.name(15, allDay: invite.isAllDay))
             }
-            if let frequency = draft.frequency { row("Repeat", frequency.name) }
-        }
-        if model.answeringAddress(invite) != nil, let organizer = invite.organizer?.address {
-            caption("Your answer goes to \(organizer)")
-            HStack(spacing: Space.s2) {
-                ForEach([EventGuest.Answer.yes, .maybe, .no], id: \.self) { choice in
-                    HeaderPill(choice.rawValue.capitalized, isProminent: (answer ?? .yes) == choice, expands: true) {
-                        Task { await send(choice) }
-                    }
-                }
-            }
-            .disabled(saving)
-            if let answer { caption("You said \(answer.rawValue).") }
+            if let frequency = draft.frequency { row("Repeat", RepeatRule(frequency: frequency, spacing: draft.spacing).words) }
         }
         if state == .new { caption(ReminderPlanner.alertPrivacy) }
     }
@@ -341,11 +352,11 @@ public struct CalendarInviteSheet: View {
                 }
             }
             if let target, invite.skipped.isEmpty {
-                pending = model.googleChange(invite.draft(in: model.display, alerts: [15]), to: target)
+                pending = model.googleChange(draftToAdd(invite), to: target)
                 if pending == nil { problem = model.notice ?? "The invite couldn’t be added. Try again." }
                 return
             }
-            if await model.create(invite.draft(in: model.display, alerts: [15])) { finished() }
+            if await model.create(draftToAdd(invite)) { finished() }
             else { problem = model.notice ?? "The invite couldn’t be added. Try again." }
         } catch {
             problem = "Calendar couldn’t check for duplicates. Try again."

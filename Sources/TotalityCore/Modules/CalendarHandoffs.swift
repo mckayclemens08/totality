@@ -26,6 +26,13 @@ public struct EventEmailDraft: Hashable, Sendable {
 }
 
 /// Who a calendar file came from, as Mail or Messages knows it. Nothing the file says is used for this.
+/// The one message an event was made from.
+public enum CalendarFileSource: Codable, Sendable, Hashable {
+    /// Module `.mail`, the message's own ID, and its subject as the title.
+    case mail(ContentRef)
+    case chat(AppointmentSource)
+}
+
 public struct CalendarFileSender: Sendable, Equatable {
     /// Nil from a chat, which gives no email address.
     public let address: String?
@@ -33,7 +40,11 @@ public struct CalendarFileSender: Sendable, Equatable {
     /// False when Mail's sender checks failed.
     public let proved: Bool
 
-    public init(address: String?, name: String = "", proved: Bool = false) {
+    /// The message the file came in, kept inside the event it makes.
+    public var source: CalendarFileSource?
+
+    public init(address: String?, name: String = "", proved: Bool = false, source: CalendarFileSource? = nil) {
+        self.source = source
         self.address = address
         self.name = name
         self.proved = proved
@@ -57,6 +68,8 @@ public struct CalendarHandoffs: Sendable {
     public var reviewInvite: (@MainActor @Sendable (Data, CalendarFileSender) -> Bool)?
     public var draftAppointment: (@MainActor @Sendable (String, AppointmentSource) -> Bool)?
     public var openAppointmentSource: (@MainActor @Sendable (AppointmentSource) -> Bool)?
+    /// Opens that exact mail. False words for the row come back when it can't.
+    public var openMail: (@MainActor @Sendable (ContentRef) async -> String?)?
     public var chooseWeatherPlace: (@MainActor @Sendable () -> Void)?
     public var composeEventEmail: (@MainActor @Sendable (EventEmailDraft) -> Bool)?
 
@@ -64,6 +77,7 @@ public struct CalendarHandoffs: Sendable {
         reviewInvite: (@MainActor @Sendable (Data, CalendarFileSender) -> Bool)? = nil,
         draftAppointment: (@MainActor @Sendable (String, AppointmentSource) -> Bool)? = nil,
         openAppointmentSource: (@MainActor @Sendable (AppointmentSource) -> Bool)? = nil,
+        openMail: (@MainActor @Sendable (ContentRef) async -> String?)? = nil,
         composeEventEmail: (@MainActor @Sendable (EventEmailDraft) -> Bool)? = nil,
         chooseWeatherPlace: (@MainActor @Sendable () -> Void)? = nil,
         freeTimeShares: (@MainActor @Sendable () -> [FreeTimeShare])? = nil,
@@ -74,6 +88,7 @@ public struct CalendarHandoffs: Sendable {
         self.reviewInvite = reviewInvite
         self.draftAppointment = draftAppointment
         self.openAppointmentSource = openAppointmentSource
+        self.openMail = openMail
         self.composeEventEmail = composeEventEmail
         self.chooseWeatherPlace = chooseWeatherPlace
     }

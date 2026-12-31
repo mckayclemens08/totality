@@ -18,6 +18,7 @@ struct EventDetailView: View {
     @State private var alarmSet: String?
     @State private var taskDraft: TaskDraft?
     @State private var connectionNotice: String?
+    @State private var mailLine: String?
     @Environment(\.calendarHandoffs) private var calendarHandoffs
     @State private var chatShare: ShareRequest?
     @Environment(\.chatSharePresenter) private var chatSharePresenter
@@ -102,8 +103,10 @@ struct EventDetailView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Metric.tileGap) {
                     summary
+                    if let occurrence, !entry.isAllDay, !entry.location.isEmpty {
+                        EventTravelCard(occurrence: occurrence, place: entry.location, model: model)
+                    }
                     if let roomID = occurrence?.event.callRoomID { EventCallCard(occurrenceID: entry.id, roomID: roomID) }
-                    links
                     details
                     calendarCard
                     if !notes.isEmpty { notesCard }
@@ -266,25 +269,36 @@ struct EventDetailView: View {
 
     /// What the event came from and what's attached to it.
     @ViewBuilder private var links: some View {
-        let source = occurrence?.event.appointmentSource
-        let attached = occurrence?.event.attachments ?? []
-        if source != nil || !attached.isEmpty {
-            GlassGroup {
-                if let source {
-                    Button {
-                        if calendarHandoffs.openAppointmentSource?(source) != true {
-                            connectionNotice = "This chat isn’t available."
-                        }
-                    } label: {
-                        SettingsRow("From Messages · \(source.title)", systemImage: "bubble.left", hasChevron: true)
-                    }
-                    .buttonStyle(.plain)
+        let event = occurrence?.event
+        if let source = event?.appointmentSource ?? event?.cameFrom?.chat {
+            Button {
+                if calendarHandoffs.openAppointmentSource?(source) != true {
+                    connectionNotice = "This chat isn’t available."
                 }
-                ForEach(attached, id: \.id) { ref in
-                    AttachmentRow(ref: ref, model: model, onOpen: onOpen)
-                }
+            } label: {
+                SettingsRow("From Messages · \(source.title)", systemImage: "bubble.left", hasChevron: true)
             }
+            .buttonStyle(.plain)
         }
+        if case .mail(let ref) = event?.cameFrom {
+            Button {
+                Task {
+                    if let open = calendarHandoffs.openMail { mailLine = await open(ref) }
+                    else { mailLine = "Mail isn’t available right now." }
+                }
+            } label: {
+                SettingsRow(ref.preview.title, detail: mailLine ?? "The mail this came from", systemImage: "envelope", hasChevron: true)
+            }
+            .buttonStyle(.plain)
+        }
+        ForEach(event?.attachments ?? [], id: \.id) { ref in
+            AttachmentRow(ref: ref, model: model, onOpen: onOpen)
+        }
+    }
+
+    private var hasLinks: Bool {
+        let event = occurrence?.event
+        return event?.appointmentSource != nil || event?.cameFrom != nil || event?.attachments.isEmpty == false
     }
 
     private func timeText(_ text: String) -> some View {
@@ -295,6 +309,7 @@ struct EventDetailView: View {
     @ViewBuilder private var details: some View {
         if occurrence != nil || google != nil || alarmSet != nil {
             GlassGroup {
+                if hasLinks { links }
                 if let occurrence, occurrence.event.inviteUID == nil, model.invitationMailer != nil {
                     let count = occurrence.event.guests?.count ?? 0
                     Button { invitingGuests = true } label: {
@@ -487,10 +502,16 @@ private struct AttachmentRow: View {
     }
 }
 
+extension CalendarFileSource {
+    var chat: AppointmentSource? {
+        if case .chat(let source) = self { source } else { nil }
+    }
+}
+
 extension RepeatRule {
     func description(in display: Calendar) -> String {
-        guard let until else { return frequency.name }
-        return "\(frequency.name) until \(until.start(in: display).formatted(date: .abbreviated, time: .omitted))"
+        guard let until else { return words }
+        return "\(words) until \(until.start(in: display).formatted(date: .abbreviated, time: .omitted))"
     }
 }
 
@@ -529,7 +550,11 @@ struct EventEditorView: View {
     @State private var timeByHand = false
     @State private var showingTimes: Bool
     @State private var showingAlerts = false
-    @State private var showingMore: Bool
+    @State private var showingMore = false
+    /// Fields under More that had a value when the form opened, shown on the page instead.
+    @State private var onPage: [Field]
+    @State private var callName: String?
+    @State private var choosingRepeat = false
     @State private var saved = false
     @State private var began = false
     @Environment(\.locale) private var locale
@@ -552,7 +577,7 @@ struct EventEditorView: View {
         base = draft
         let isNew = occurrence == nil && google == nil
         _showingTimes = State(initialValue: !isNew || appointment != nil)
-        _showingMore = State(initialValue: !isNew && (draft.frequency != nil || !draft.notes.isEmpty || !draft.attachments.isEmpty))
+        _onPage = State(initialValue: Self.filled(draft))
     }
 
     /// A new event typed from nothing, which is read as one line.
@@ -751,12 +776,52 @@ struct EventEditorView: View {
                 }
             }
             if !isGoogle, calendarCalls != nil || draft.callRoomID != nil {
-                row("Call in this chat", draft.callRoomID == nil ? "" : "Linked", "phone") { choosingCallChat = true }
+                row("Call in this chat", draft.callRoomID == nil ? "" : callName ?? "Linked", "phone") { choosingCallChat = true }
+                    .task(id: draft.callRoomID) {
+                        callName = nil
+                        if let room = draft.callRoomID { callName = await calendarCalls?.check(room).person }
+                    }
             }
             if target == nil {
                 row("Alert", alertLine, "bell") { showingAlerts.toggle() }
             }
+            if shows(.calendar) { valued { calendarField } }
+            if shows(.repeats) { valued { repeatFields } }
+            if shows(.notes) { valued { notesField } }
+            if shows(.attach) { valued { attachFields } }
         }
+        .sheet(isPresented: $choosingRepeat) {
+            RepeatElseSheet(draft: $draft, weekday: startWeekday) { choosingRepeat = false }
+        }
+    }
+
+    private enum Field { case calendar, repeats, notes, attach }
+
+    /// What the draft opened with stays on the page even if cleared, so nothing jumps while editing.
+    private static func filled(_ draft: EventDraft) -> [Field] {
+        [draft.frequency != nil ? Field.repeats : nil, draft.notes.isEmpty ? nil : .notes, draft.attachments.isEmpty ? nil : .attach]
+            .compactMap(\.self)
+    }
+
+    private func shows(_ field: Field) -> Bool {
+        switch field {
+        case .calendar: target != nil || onPage.contains(field)
+        case .repeats: google == nil && (draft.frequency != nil || onPage.contains(field))
+        case .notes: !draft.notes.isEmpty || onPage.contains(field)
+        case .attach: !draft.attachments.isEmpty || onPage.contains(field)
+        }
+    }
+
+    private func valued<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: Space.s3, content: content)
+            .labelStyle(RowLabel())
+            .padding(.vertical, Space.s2)
+    }
+
+    private var startWeekday: Int {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = occurrence.flatMap { draft.isAllDay ? nil : $0.event.ownCalendar.timeZone } ?? model.display.timeZone
+        return calendar.component(.weekday, from: draft.start)
     }
 
     private var guestLine: String {
@@ -787,69 +852,10 @@ struct EventEditorView: View {
             .buttonStyle(.plain)
             if showingMore {
                 VStack(alignment: .leading, spacing: Space.s3) {
-                    if appointment != nil {
-                        LabeledContent("Calendar", value: "Totality").frame(minHeight: Metric.headerButton)
-                        caption("Kept in Totality, encrypted with your key.")
-                    } else if occurrence == nil, google == nil, !model.googleTargets.isEmpty {
-                        PickerRow("Calendar", selection: $target) {
-                            Text("Totality").tag(GoogleTarget?.none)
-                            ForEach(model.googleTargets) { target in
-                                Text("\(target.title) (\(target.account))").tag(Optional(target))
-                            }
-                        }
-                        .onChange(of: target) { old, new in
-                            // Moving to Google: mentions become plain words before anything is sent there.
-                            // Moving back before saving puts the links back, if the words weren't changed.
-                            if old == nil, new != nil {
-                                notesBeforeGoogle = draft.notes
-                                draft.notes = MentionText.unlinked(draft.notes)
-                            } else if new == nil, let before = notesBeforeGoogle {
-                                if draft.notes == MentionText.unlinked(before) { draft.notes = before }
-                                notesBeforeGoogle = nil
-                            }
-                        }
-                        if !isGoogle { caption("Kept in Totality, encrypted with your key.") }
-                    }
-                    if google == nil {
-                        PickerRow("Repeat", selection: $draft.frequency) {
-                            Text("Never").tag(RepeatRule.Frequency?.none)
-                            ForEach(RepeatRule.Frequency.allCases, id: \.self) { Text($0.name).tag(Optional($0)) }
-                        }
-                        if draft.frequency != nil {
-                            Toggle("Ends", isOn: repeatEnds)
-                            if let until = draft.until {
-                                DateTimeField("Last day", selection: Binding(get: { until }, set: { draft.until = $0 }), displayedComponents: [.date])
-                            }
-                        }
-                    }
-                    if showingNotes || !draft.notes.isEmpty {
-                        if google == nil && target == nil {
-                            MentionEditor(text: $draft.notes, active: true) { notes in
-                                TextField("Notes", text: notes, prompt: .prompt("Notes"), axis: .vertical)
-                                    .lineLimit(3...8)
-                                    .raisedField(.block)
-                            }
-                        } else {
-                            // Google's events get plain words, never Totality's link codes.
-                            TextField("Notes", text: $draft.notes, prompt: .prompt("Notes"), axis: .vertical)
-                                .lineLimit(3...8)
-                                .raisedField(.block)
-                        }
-                    } else {
-                        Button("Add notes", systemImage: "text.alignleft") { showingNotes = true }
-                    }
-                    ForEach(draft.attachments, id: \.id) { ref in
-                        HStack(spacing: Space.s2) {
-                            Text(ref.preview.title).lineLimit(1)
-                            Spacer()
-                            Button("Remove", systemImage: "xmark") { draft.attachments.removeAll { $0.id == ref.id } }
-                                .labelStyle(.iconOnly)
-                                .buttonStyle(TextPress())
-                        }
-                    }
-                    if !isGoogle {
-                        Button(.reader) { attaching = true }
-                    }
+                    if !shows(.calendar) { calendarField }
+                    if !shows(.repeats) { repeatFields }
+                    if !shows(.notes) { notesField }
+                    if !shows(.attach) { attachFields }
                     if typesOneLine, !line.isEmpty {
                         Button("Clear", systemImage: "xmark") { clear() }
                     }
@@ -927,6 +933,104 @@ struct EventEditorView: View {
 
     private var noticeShown: Binding<Bool> {
         Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })
+    }
+
+    @ViewBuilder private var calendarField: some View {
+                    if appointment != nil {
+                        LabeledContent("Calendar", value: "Totality").frame(minHeight: Metric.headerButton)
+                        caption("Kept in Totality, encrypted with your key.")
+                    } else if occurrence == nil, google == nil, !model.googleTargets.isEmpty {
+                        PickerRow("Calendar", selection: $target) {
+                            Text("Totality").tag(GoogleTarget?.none)
+                            ForEach(model.googleTargets) { target in
+                                Text("\(target.title) (\(target.account))").tag(Optional(target))
+                            }
+                        }
+                        .onChange(of: target) { old, new in
+                            // Moving to Google: mentions become plain words before anything is sent there.
+                            // Moving back before saving puts the links back, if the words weren't changed.
+                            if old == nil, new != nil {
+                                notesBeforeGoogle = draft.notes
+                                draft.notes = MentionText.unlinked(draft.notes)
+                            } else if new == nil, let before = notesBeforeGoogle {
+                                if draft.notes == MentionText.unlinked(before) { draft.notes = before }
+                                notesBeforeGoogle = nil
+                            }
+                        }
+                        if !isGoogle { caption("Kept in Totality, encrypted with your key.") }
+                    }
+    }
+
+    private enum RepeatChoice: Hashable {
+        case every(RepeatRule.Frequency?), current, other
+    }
+
+    private var repeatChoice: Binding<RepeatChoice> {
+        Binding(
+            get: { draft.frequency != nil && !draft.spacing.isPlain ? .current : .every(draft.frequency) },
+            set: { choice in
+                switch choice {
+                case .every(let frequency):
+                    draft.frequency = frequency
+                    draft.spacing = RepeatSpacing()
+                case .current: break
+                case .other: choosingRepeat = true
+                }
+            }
+        )
+    }
+
+    @ViewBuilder private var repeatFields: some View {
+        if google == nil {
+            PickerRow("Repeat", selection: repeatChoice) {
+                Text("Never").tag(RepeatChoice.every(nil))
+                ForEach(RepeatRule.Frequency.allCases, id: \.self) { Text($0.name).tag(RepeatChoice.every($0)) }
+                if let frequency = draft.frequency, !draft.spacing.isPlain {
+                    Text(RepeatRule(frequency: frequency, spacing: draft.spacing).words).tag(RepeatChoice.current)
+                }
+                Text("Something else").tag(RepeatChoice.other)
+            }
+            if draft.frequency != nil {
+                Toggle("Ends", isOn: repeatEnds)
+                if let until = draft.until {
+                    DateTimeField("Last day", selection: Binding(get: { until }, set: { draft.until = $0 }), displayedComponents: [.date])
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var notesField: some View {
+                    if showingNotes || !draft.notes.isEmpty {
+                        if google == nil && target == nil {
+                            MentionEditor(text: $draft.notes, active: true) { notes in
+                                TextField("Notes", text: notes, prompt: .prompt("Notes"), axis: .vertical)
+                                    .lineLimit(3...8)
+                                    .raisedField(.block)
+                            }
+                        } else {
+                            // Google's events get plain words, never Totality's link codes.
+                            TextField("Notes", text: $draft.notes, prompt: .prompt("Notes"), axis: .vertical)
+                                .lineLimit(3...8)
+                                .raisedField(.block)
+                        }
+                    } else {
+                        Button("Add notes", systemImage: "text.alignleft") { showingNotes = true }
+                    }
+    }
+
+    @ViewBuilder private var attachFields: some View {
+                    ForEach(draft.attachments, id: \.id) { ref in
+                        HStack(spacing: Space.s2) {
+                            Text(ref.preview.title).lineLimit(1)
+                            Spacer()
+                            Button("Remove", systemImage: "xmark") { draft.attachments.removeAll { $0.id == ref.id } }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(TextPress())
+                        }
+                    }
+                    if !isGoogle {
+                        Button(.reader) { attaching = true }
+                    }
     }
 
     private var repeatEnds: Binding<Bool> {
@@ -1108,7 +1212,7 @@ struct GoogleConfirmSheet: View {
                                 LabeledContent("Title", value: change.body.title.isEmpty ? "Untitled event" : change.body.title)
                                 LabeledContent("When", value: when)
                                 if case .create = change.action {
-                                    LabeledContent("Repeats", value: change.body.repeatRule.map { $0.frequency.name } ?? "No")
+                                    LabeledContent("Repeats", value: change.body.repeatRule?.words ?? "No")
                                 }
                                 if !change.body.location.isEmpty { LabeledContent("Location", value: change.body.location) }
                                 if !change.body.notes.isEmpty { LabeledContent("Notes", value: change.body.notes) }

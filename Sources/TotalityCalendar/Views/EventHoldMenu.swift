@@ -11,6 +11,7 @@ private struct EventHoldMenu: ViewModifier {
     @State private var alarmDraft: AlarmDraft?
     @State private var chatShare: ShareRequest?
     @State private var notice: String?
+    @State private var callName: String?
     @Environment(\.calendarCalls) private var calls
     @Environment(\.chatSharePresenter) private var chatSharePresenter
 
@@ -27,6 +28,9 @@ private struct EventHoldMenu: ViewModifier {
         if isEvent {
             content
                 .contextMenu { menu }
+                .task(id: occurrence?.event.callRoomID) {
+                    if let room = occurrence?.event.callRoomID { callName = await calls?.check(room).person }
+                }
                 .addToTasksSheet($taskDraft, maker: model.taskMaker) { made in notice = made.line }
                 .setAlarmSheet($alarmDraft, maker: model.alarmMaker) { made in notice = made.line }
                 .chatShareSheet(item: $chatShare)
@@ -58,7 +62,7 @@ private struct EventHoldMenu: ViewModifier {
 
     @ViewBuilder private var menu: some View {
         if let calls, let roomID = occurrence?.event.callRoomID {
-            Button("Call", systemImage: "phone") {
+            Button(callName.map { "Call \($0.split(separator: " ").first.map(String.init) ?? $0)" } ?? "Call", systemImage: "phone") {
                 Task { _ = await calls.dial(entry.id, roomID) }
             }
         }

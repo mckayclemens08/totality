@@ -94,5 +94,6 @@ struct DayColumnsView: View {
             .tappable {
                 if !model.openLinked(entry) { onOpen(entry) }
             }
+            .eventHoldMenu(entry, model: model)
     }
 }

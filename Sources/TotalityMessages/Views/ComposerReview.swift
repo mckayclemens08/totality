@@ -330,7 +330,10 @@ struct ReceivedFile: View {
                 problem = "This invite couldn’t be read. Try again."
                 return
             }
-            let sender = CalendarFileSender(address: nil, name: message.isOwn ? "you" : MessagesUsername.display(message.sender))
+            let sender = CalendarFileSender(
+                address: nil, name: message.isOwn ? "you" : MessagesUsername.display(message.sender),
+                source: message.matrixEventID.map { .chat(AppointmentSource(chatID: model.chatID, title: model.title, messageID: $0)) }
+            )
             if !review(data, sender) { problem = "Calendar isn’t available right now." }
         }
     }

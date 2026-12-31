@@ -12,6 +12,7 @@ struct CalendarInvite: Sendable {
     let isAllDay: Bool
     let zone: TimeZone
     let frequency: RepeatRule.Frequency?
+    let spacing: RepeatSpacing
     let lastDay: CalendarDay?
     let recurrenceID: Date?
     let method: Method
@@ -161,7 +162,7 @@ struct CalendarInvite: Sendable {
             end = start
         }
         var odd = firstDateOnly && extraDates
-        var repeatRule: (RepeatRule.Frequency, CalendarDay?)?
+        var repeatRule: RepeatRule?
         do { repeatRule = try fields["RRULE"].map { try $0.recurrence(in: wall, from: start) } }
         catch Problem.unsupportedRepeat where firstDateOnly { odd = true }
         if odd { repeatRule = nil }
@@ -195,8 +196,9 @@ struct CalendarInvite: Sendable {
         self.end = end
         isAllDay = first.isAllDay
         self.zone = zone
-        frequency = repeatRule?.0
-        lastDay = repeatRule?.1
+        frequency = repeatRule?.frequency
+        spacing = repeatRule?.spacing ?? RepeatSpacing()
+        lastDay = repeatRule?.until
     }
 
     func draft(in display: Calendar, alerts: [Int]) -> EventDraft {
@@ -210,6 +212,7 @@ struct CalendarInvite: Sendable {
         draft.notes = notes
         draft.isAllDay = isAllDay
         draft.frequency = frequency
+        draft.spacing = spacing
         draft.until = lastDay?.start(in: display)
         draft.alerts = alerts
         draft.inviteUID = uid
@@ -358,18 +361,30 @@ struct CalendarInvite: Sendable {
             return calendar.date(byAdding: DateComponents(day: totalDays, hour: hours, minute: minutes, second: seconds), to: start)
         }
 
-        func recurrence(in calendar: Calendar, from start: Date) throws -> (RepeatRule.Frequency, CalendarDay?) {
+        func recurrence(in calendar: Calendar, from start: Date) throws -> RepeatRule {
             var parts: [String: String] = [:]
             for item in value.uppercased().split(separator: ";") {
                 let pair = item.split(separator: "=", maxSplits: 1).map(String.init)
                 guard pair.count == 2, parts.updateValue(pair[1], forKey: pair[0]) == nil else { throw Problem.unsupportedRepeat }
             }
-            guard Set(parts.keys).isSubset(of: ["FREQ", "UNTIL", "INTERVAL"]),
-                  parts["INTERVAL"] == nil || parts["INTERVAL"] == "1",
-                  let frequency = parts["FREQ"].flatMap({ RepeatRule.Frequency(rawValue: $0.lowercased()) }) else {
+            guard Set(parts.keys).isSubset(of: ["FREQ", "UNTIL", "INTERVAL", "BYDAY", "WKST"]),
+                  let frequency = parts["FREQ"].flatMap({ RepeatRule.Frequency(rawValue: $0.lowercased()) }),
+                  let interval = parts["INTERVAL"].map({ Int($0) }) ?? 1, (1...RepeatSpacing.maxInterval).contains(interval) else {
                 throw Problem.unsupportedRepeat
             }
-            guard let until = parts["UNTIL"] else { return (frequency, nil) }
+            func weekday(_ code: Substring) throws -> Int {
+                guard let index = RepeatSpacing.codes.firstIndex(of: String(code)) else { throw Problem.unsupportedRepeat }
+                return index + 1
+            }
+            var spacing = RepeatSpacing(interval: interval)
+            if let days = parts["BYDAY"] {
+                // Only plain weekdays of a weekly repeat, and the first date has to be one of them.
+                guard frequency == .weekly else { throw Problem.unsupportedRepeat }
+                spacing.weekdays = try days.split(separator: ",").map(weekday)
+                guard spacing.weekdays.contains(calendar.component(.weekday, from: start)) else { throw Problem.unsupportedRepeat }
+            }
+            if let first = parts["WKST"] { spacing.weekStart = try weekday(Substring(first)) }
+            guard let until = parts["UNTIL"] else { return RepeatRule(frequency: frequency, spacing: spacing) }
             guard let property = Property("UNTIL:\(until)"),
                   let parsed = property.date(floating: calendar.timeZone) else { throw Problem.invalid }
             var dateCalendar = calendar
@@ -383,9 +398,9 @@ struct CalendarInvite: Sendable {
                 of: day.start(in: calendar)), wallTime > parsed {
                 let previous = day.adding(days: -1, in: calendar)
                 guard previous >= first else { throw Problem.invalid }
-                return (frequency, previous)
+                return RepeatRule(frequency: frequency, until: previous, spacing: spacing)
             }
-            return (frequency, day)
+            return RepeatRule(frequency: frequency, until: day, spacing: spacing)
         }
     }
 }

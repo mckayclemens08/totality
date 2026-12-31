@@ -558,6 +558,17 @@ struct RootView: View {
                 bringUp(.messages)
                 return true
             },
+            openMail: { ref in
+                guard contentSession == session, open == .calendar else { return "Mail isn’t available right now." }
+                let target = NotificationTarget(module: .mail, kind: "message", item: ref.id.uuidString, event: ref.id.uuidString)
+                switch await mail.current.open(target, request: UUID()) {
+                case .opened:
+                    bringUp(.mail)
+                    return nil
+                case .gone: return "This mail is gone"
+                default: return "Mail isn’t available right now."
+                }
+            },
             composeEventEmail: { draft in
                 guard contentSession == session, open == .calendar, calendarPresentation == nil else { return false }
                 calendarPresentation = CalendarPresentation(content: .email(draft, mail.current))

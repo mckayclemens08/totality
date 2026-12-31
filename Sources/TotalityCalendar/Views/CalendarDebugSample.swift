@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import TotalityCore
 
 extension CalendarModel {
     /// Seeds the approved mockup's sample event (`Dentist` at 10:00, in 41 minutes) in memory only.
@@ -42,6 +43,12 @@ extension CalendarModel {
             event(204, "Leo\u{2019}s birthday", day: 27, hour: 0, allDay: true),
             event(205, "Brunch", day: 27, hour: 11),
         ]
+        events[0].location = "1240 E Vine St, Holladay"
+        events[0].repeatRule = RepeatRule(frequency: .monthly, spacing: RepeatSpacing(interval: 6))
+        events[0].reminderMinutes = 30
+        let mail = UUID(uuidString: "00000000-0000-0000-0000-000000000301")!
+        events[0].cameFrom = .mail(ContentRef(module: .mail, kind: .mailMarks, id: mail, keyRef: .crk(objectID: mail), preview: .init(title: "See you at 10")))
+        debugEntry = connectionSampleEntry
         if page == "event-new" {
             keptNewEvent = KeptNewEvent(line: "Lunch with Sam Fri 1pm", draft: newDraft(), timeByHand: false)
         }

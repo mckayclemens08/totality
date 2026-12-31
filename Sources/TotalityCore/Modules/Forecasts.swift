@@ -100,10 +100,33 @@ public enum PlaceForecastState: Hashable, Sendable {
     case failed(String)
 }
 
+/// The weather at one hour.
+public struct HourForecast: Sendable, Hashable {
+    /// In the person's own unit, already rounded.
+    public let temperature: Int
+    public let conditions: String
+    public let systemImage: String
+
+    public init(temperature: Int, conditions: String, systemImage: String) {
+        self.temperature = temperature
+        self.conditions = conditions
+        self.systemImage = systemImage
+    }
+
+    /// Such as "41° and clear".
+    public var words: String { "\(temperature)° and \(conditions.lowercased())" }
+}
+
 public protocol PlaceForecastProvider: ForecastProvider {
+    /// The hour holding `date` at that place, from what's already on the device. Never fetches.
+    func cachedHour(for location: PlaceForecastLocation, at date: Date) async -> HourForecast?
     func cachedPlaceForecast(for location: PlaceForecastLocation, on date: Date, in display: Calendar) async -> PlaceForecastState
     /// This method is only for a press on Check weather or a refresh of that same place.
     func checkPlaceForecast(for location: PlaceForecastLocation, on date: Date, in display: Calendar) async -> PlaceForecastState
+}
+
+extension PlaceForecastProvider {
+    public func cachedHour(for location: PlaceForecastLocation, at date: Date) async -> HourForecast? { nil }
 }
 
 extension ModuleRegistry {

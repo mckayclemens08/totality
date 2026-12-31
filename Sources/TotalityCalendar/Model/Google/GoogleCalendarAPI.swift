@@ -216,7 +216,7 @@ public struct GoogleEventBody: Codable, Equatable, Sendable {
     }
 
     func rruleLine(_ rule: RepeatRule) -> String {
-        var line = "RRULE:FREQ=\(rule.frequency.rawValue.uppercased())"
+        var line = "RRULE:" + rule.rrule
         if let until = rule.until {
             if isAllDay {
                 line += ";UNTIL=" + String(format: "%04d%02d%02d", until.year, until.month, until.day)
