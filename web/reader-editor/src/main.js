@@ -503,6 +503,22 @@ const tools = {
     return true;
   },
   /// A horizontal rule: on an empty line, or after the cursor's line.
+  /// An empty table of two columns, on lines of its own, with the cursor in the first cell.
+  table: () => {
+    const state = view.state;
+    const line = state.doc.lineAt(state.selection.main.head);
+    const before = line.text.trim() ? "\n\n" : "";
+    const from = line.text.trim() ? line.to : line.from;
+    const head = "| Column 1 | Column 2 |\n| --- | --- |\n| ";
+    view.dispatch({
+      changes: { from, to: line.to, insert: before + head + " |  |\n" },
+      selection: { anchor: from + before.length + head.length },
+      scrollIntoView: true,
+      userEvent: "input.format",
+    });
+    view.focus();
+    return true;
+  },
   divider: () => {
     const state = view.state;
     const line = state.doc.lineAt(state.selection.main.head);
@@ -561,7 +577,7 @@ const tools = {
       view.focus();
       return true;
     }
-    if (id === "callout" || id === "codeBlock" || id === "divider") return tools[id]();
+    if (["callout", "codeBlock", "divider", "table", "footnote"].includes(id)) return tools[id]();
     view.focus();
     return true;
   },
