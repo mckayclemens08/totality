@@ -193,7 +193,7 @@ public struct SocialHomeView: View {
     }
 
     private var activityList: some View {
-        ActivityView(selected: .social, onOpen: { entry in
+        ActivityView(selected: .social, photos: { model.photos[$0] }, onOpen: { entry in
             activityTarget = entry.target
             showingActivity = false
         }) { showingActivity = false }

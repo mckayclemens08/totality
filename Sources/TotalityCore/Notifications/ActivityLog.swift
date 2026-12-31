@@ -23,9 +23,12 @@ public final class ActivityLog {
         public var read: Bool
         /// The body came from something end-to-end encrypted. Nil for entries kept before this was written down.
         public let isPrivate: Bool?
+        /// The username of the one person this is about. Nil when it isn't, and for older entries.
+        public let person: String?
 
         public init(id: String, module: ModuleID, kind: String, title: String, body: String, target: NotificationTarget, date: Date,
-                    read: Bool = false, isPrivate: Bool? = nil) {
+                    read: Bool = false, isPrivate: Bool? = nil, person: String? = nil) {
+            self.person = person
             self.id = id
             self.module = module
             self.kind = kind
@@ -116,16 +119,17 @@ public final class ActivityLog {
         guard !fresh.isEmpty else { return }
         entries.append(contentsOf: fresh.map {
             Entry(id: $0.id, module: $0.kind.module, kind: $0.kind.key, title: $0.title,
-                  body: $0.isPrivate && !keepsPrivateText ? "" : $0.body, target: $0.target, date: $0.date, isPrivate: $0.isPrivate)
+                  body: $0.isPrivate && !keepsPrivateText ? "" : $0.body, target: $0.target, date: $0.date, isPrivate: $0.isPrivate,
+                  person: $0.person)
         })
         prune()
         save()
     }
 
     /// A reminder this phone scheduled itself (Tasks, Calendar, Health) that has gone off.
-    public func recordDelivered(id: String, title: String, body: String, target: NotificationTarget, kind: String, date: Date) {
+    public func recordDelivered(id: String, title: String, body: String, target: NotificationTarget, kind: String, date: Date, person: String? = nil) {
         guard let owner, target.owner == nil || target.owner == owner, !entries.contains(where: { $0.id == id }) else { return }
-        entries.append(Entry(id: id, module: target.module, kind: kind, title: title, body: body, target: target, date: date))
+        entries.append(Entry(id: id, module: target.module, kind: kind, title: title, body: body, target: target, date: date, person: person))
         prune()
         save()
     }
@@ -137,7 +141,7 @@ public final class ActivityLog {
               entries[index].target.item == profile.item, profile.kind == "profile", profile.owner == owner else { return }
         let old = entries[index]
         entries[index] = Entry(id: id, module: old.module, kind: old.kind, title: old.title,
-                               body: old.body, target: profile, date: old.date, read: true, isPrivate: old.isPrivate)
+                               body: old.body, target: profile, date: old.date, read: true, isPrivate: old.isPrivate, person: old.person)
         save()
     }
 

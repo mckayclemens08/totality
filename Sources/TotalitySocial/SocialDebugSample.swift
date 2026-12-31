@@ -70,6 +70,7 @@ extension SocialModel {
             forYou = [article]
             if page == "mail" { sampleSubscriptions.insert(article.author) }
         }
+        if me == "mckayclemens" { photos["mckayclemens"] = Self.sampleOwnFace() }
         sampleRequests = ["priya_nair": UUID()]
         seedSampleRelationships(following: page == "article" ? ["dana_w", "priya_nair"] : ["dana_w", "ana_reyes", "priya_nair"])
         onEditProfile = { [weak self] in self?.notice = "Edit profile" }
@@ -131,6 +132,30 @@ extension SocialModel {
         return model
     }
 
+    func sampleName(_ username: String) -> String? {
+        sampleProfiles[username]?.name ?? samplePeople.first { $0.username == username }?.name
+    }
+
+    /// The mockup's own face has no art file, so the sample draws it.
+    static func sampleOwnFace() -> Data? {
+        #if canImport(UIKit)
+        let skin = Color(red: 0.95, green: 0.78, blue: 0.65)
+        let face = ZStack {
+            Color(red: 0.83, green: 0.87, blue: 0.93)
+            Ellipse().fill(Color(red: 0.29, green: 0.40, blue: 0.58)).frame(width: 76, height: 52).offset(y: 46)
+            Rectangle().fill(skin).frame(width: 16, height: 18).offset(y: 14)
+            Ellipse().fill(Color(red: 0.71, green: 0.45, blue: 0.23)).frame(width: 42, height: 46).offset(y: -15)
+            Ellipse().fill(skin).frame(width: 38, height: 44).offset(y: -8)
+        }
+        .frame(width: 100, height: 100)
+        let renderer = ImageRenderer(content: face)
+        renderer.scale = 3
+        return renderer.uiImage?.pngData()
+        #else
+        return nil
+        #endif
+    }
+
     public func sampleArticleMail() throws -> [ArticleInboxItem] {
         guard usesHomeSample else { return [] }
         return try forYou.filter { $0.isArticle && sampleSubscriptions.contains($0.author) }.map { post in
@@ -155,7 +180,7 @@ extension SocialModel {
             let request = SocialActivity(kind: .request, id: id, username: "priya_nair", displayName: "Priya", date: now.addingTimeInterval(-86400))
             log.record([SocialNotifications.note(like), SocialNotifications.note(request)], owner: owner)
             log.recordDelivered(id: "mention", title: "Sam mentioned you in gear", body: "Can you bring the stove?",
-                                target: .init(module: .messages, kind: "room", item: "sample"), kind: "mention", date: now.addingTimeInterval(-2400))
+                                target: .init(module: .messages, kind: "room", item: "sample"), kind: "mention", date: now.addingTimeInterval(-2400), person: "sam_okafor")
         }
         return log
     }
@@ -180,7 +205,7 @@ public struct SocialDebugAlerts: View {
 
     public var body: some View {
         if page == "activity" {
-            ActivityView(localLog: log, localAction: { target, action in
+            ActivityView(backTitle: "Back", localLog: log, localAction: { target, action in
                 await SocialNotifications.respond(action, target: target, model: model, owner: log.owner)
             }, onOpen: { entry in
                 if entry.module == .social { Task { _ = await model.open(entry.target, request: UUID()) } }

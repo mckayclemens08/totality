@@ -35,6 +35,8 @@ struct PostDetailView: View {
     @State private var showingComments = false
     @State private var captionOpen = false
     @State private var showingVersions = false
+    /// Tells the app this post is on screen, so its bottom bar makes way for the comment field.
+    @State private var screen = UUID()
     @AppStorage(LikeCountsPreference.key) private var hideEverywhere = false
 
     var body: some View {
@@ -100,6 +102,8 @@ struct PostDetailView: View {
             if model.openedSharedPost?.id == id { model.openedSharedPost = nil }
             loadedShared = nil
         }
+        .onAppear { model.openPostScreens.insert(screen) }
+        .onDisappear { model.openPostScreens.remove(screen) }
         .background(Backdrop().ignoresSafeArea())
         .sheet(isPresented: $showingVersions) {
             if let post { PostVersionsView(model: model, post: post) { showingVersions = false } }
@@ -355,7 +359,7 @@ struct PostDetailView: View {
         }
         ForEach(model.waitingComments(on: post.id)) { item in
             HStack(alignment: .top, spacing: Space.s3) {
-                PersonFace(photo: model.photos[model.me ?? ""], name: model.me ?? "", diameter: Space.s5 + Space.s1)
+                PersonFace(photo: model.photos[model.me ?? ""], name: model.me ?? "", diameter: Space.s6 + Space.s1)
                 VStack(alignment: .leading, spacing: Space.s1) {
                     (Text(model.me ?? "").bold() + Text("  " + item.body))
                         .font(Typeface.body)
@@ -376,7 +380,7 @@ struct PostDetailView: View {
             if comment.id != comments.first?.id { Divider() }
             let isRequested = model.requestedComment == comment.id
             HStack(alignment: .top, spacing: Space.s3) {
-                PersonFace(photo: model.photos[comment.author], name: comment.authorName ?? comment.author, diameter: Space.s5 + Space.s1)
+                PersonFace(photo: model.photos[comment.author], name: faceName(comment), diameter: Space.s6 + Space.s1)
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text(comment.authorName ?? comment.author).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
                     Text(linked(comment.body, in: post, tags: false))
@@ -408,6 +412,14 @@ struct PostDetailView: View {
             .selectionWash(isRequested, in: RoundedRectangle(cornerRadius: Radius.sm))
             .id(comment.id)
         }
+    }
+
+    private func faceName(_ comment: SocialComment) -> String {
+        #if DEBUG
+        // The sample's comments use first names, and its drawn faces go by the whole one.
+        if model.usesHomeSample, let name = model.sampleName(comment.author) { return name }
+        #endif
+        return comment.authorName ?? comment.author
     }
 
     /// A Bluesky post's names are Bluesky's, not people here.
@@ -639,6 +651,7 @@ struct PostDetailView: View {
             comments = loaded
             model.setCachedComments(loaded, for: post.id)
             commentsProblem = nil
+            if post.bluesky == nil { await model.loadFaces(of: loaded.map(\.author)) }
         } catch {
             commentsProblem = "Comments didn't load. Pull down on the feed and try again."
         }

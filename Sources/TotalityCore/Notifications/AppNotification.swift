@@ -209,12 +209,15 @@ public struct AppNotification: Hashable, Sendable, Identifiable {
     /// Never rings: it goes with another alert that did.
     public let isQuiet: Bool
     public let date: Date
+    /// The username of the one person this is about, for their face in Activity.
+    public let person: String?
 
     public init(
         id: String, kind: NotificationKind, title: String, subtitle: String? = nil, body: String, isPrivate: Bool = false,
         thread: String, target: NotificationTarget, actions: [NotificationAction] = [], fromCloseFriend: Bool = false,
-        isQuiet: Bool = false, date: Date
+        isQuiet: Bool = false, date: Date, person: String? = nil
     ) {
+        self.person = person
         self.id = id
         self.kind = kind
         self.title = title

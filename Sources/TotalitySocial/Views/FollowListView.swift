@@ -163,7 +163,11 @@ struct FollowListView: View {
         return layout {
             Button { open(.profile(person.username)) } label: {
                 HStack(spacing: Space.s3) {
-                    PersonFace(photo: list.photos[person.username] ?? model.photos[person.username], name: person.name, diameter: Metric.headerButton)
+                    if person.requested {
+                        TileIconSquare("lock", color: theme.textSecondary.color, size: Metric.headerButton)
+                    } else {
+                        PersonFace(photo: list.photos[person.username] ?? model.photos[person.username], name: person.name, diameter: Metric.headerButton)
+                    }
                     VStack(alignment: .leading, spacing: Space.s1 / 2) {
                         Text(person.name).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
@@ -181,7 +185,14 @@ struct FollowListView: View {
             .buttonStyle(SoftPress())
             .accessibilityElement(children: .combine)
             if tags.contains(.closeFriend) {
-                HeaderButton("More for \(person.name)", systemImage: "star") { acting = person }
+                Button { acting = person } label: {
+                    Image(systemName: "star").font(Typeface.title).foregroundStyle(theme.gold.color)
+                        .fixedIcon()
+                        .frame(width: Metric.headerButton, height: Metric.headerButton)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(SoftPress())
+                .accessibilityLabel("More for \(person.name)")
             } else {
                 relationshipButton(relationship, person)
             }
@@ -234,15 +245,15 @@ struct FollowListView: View {
             Text(relationship.title).font(Typeface.caption.weight(.semibold)).foregroundStyle(Theme.current.textSecondary.color)
                 .padding(.horizontal, Space.s2)
         case .following:
-            RowButton(title: relationship.title, style: .quiet) { confirmingUnfollow = person }
+            HeaderPill(relationship.title) { confirmingUnfollow = person }
                 .accessibilityHint("Asks before unfollowing")
         case .requested:
-            RowButton(title: relationship.title, style: .quiet) { Task { await list.setFollowing(false, person) } }
+            HeaderPill(relationship.title) { Task { await list.setFollowing(false, person) } }
                 .accessibilityHint("Takes back your request")
         case .follow:
-            RowButton(title: relationship.title, style: .accentText) { Task { await list.setFollowing(true, person) } }
+            HeaderPill(relationship.title, isProminent: true) { Task { await list.setFollowing(true, person) } }
         case .followBack:
-            RowButton(title: "Follow", style: .filled) { Task { await list.setFollowing(true, person) } }
+            HeaderPill("Follow", isProminent: true) { Task { await list.setFollowing(true, person) } }
         }
     }
 }

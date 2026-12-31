@@ -347,6 +347,9 @@ public final class SocialModel {
     let privatePosts: PrivatePosts?
     let profiles: (any ProfileDirectory)?
     public internal(set) var photos: [String: Data] = [:]
+    var openPostScreens: Set<UUID> = []
+    /// False while a post is open: it has its comment field where the app's bottom bar would be.
+    public var showsListNavigation: Bool { openPostScreens.isEmpty }
     var privateFeed: [SocialPost] = []
     /// Live stories: public ones from the server and encrypted ones from the rooms, each marked viewed or not.
     public internal(set) var stories: [SocialStory] = []
@@ -742,6 +745,13 @@ public final class SocialModel {
         if let found = try? await profiles.profiles(of: Array(people), photos: [:]) {
             for (name, profile) in found { if let photo = profile.photo { photos[name] = photo } }
         }
+    }
+
+    /// Faces for people named on screen who wrote none of the feed, such as commenters.
+    func loadFaces(of names: [String]) async {
+        let wanted = Set(names).filter { photos[$0] == nil }
+        guard !wanted.isEmpty, let profiles, let found = try? await profiles.profiles(of: Array(wanted), photos: [:]) else { return }
+        for (name, profile) in found { if let photo = profile.photo { photos[name] = photo } }
     }
 
     public var posts: [SocialPost] { feed == .forYou ? mixedForYou : mixedFollowing }
