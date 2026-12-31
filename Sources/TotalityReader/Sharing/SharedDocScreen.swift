@@ -25,6 +25,7 @@ struct SharedDocScreen: View {
     @State private var postedTitle = ""
     @State private var showsPeople = false
     @State private var showsInvite = false
+    @State private var showsComments = false
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @State private var chatShare: ShareRequest?
 
@@ -37,6 +38,9 @@ struct SharedDocScreen: View {
             .background(Backdrop())
             .pageHeader(onBack: { dismiss() }) {
                 PageBar(onBack: { dismiss() }) { EmptyView() } trailing: {
+                    if doc?.isComplete == true {
+                        HeaderButton("Comments", systemImage: "bubble.left") { showsComments = true }
+                    }
                     HeaderMenu("People", systemImage: "person.2") {
                         Button("People", systemImage: "person.2") { showsPeople = true }
                         if chatSharePresenter != nil, let doc, doc.isComplete, doc.isEncrypted, !doc.isClosed,
@@ -63,6 +67,9 @@ struct SharedDocScreen: View {
                     }
                 }
             }
+            .sheet(isPresented: $showsComments) {
+                SharedDocCommentsSheet(shared: shared, room: room)
+            }
             .sheet(isPresented: $showsPeople) {
                 SharedPeopleSheet(
                     model: model, shared: shared, room: room,
@@ -86,6 +93,10 @@ struct SharedDocScreen: View {
             .task {
                 await shared.reload(room)
                 await open()
+                #if DEBUG
+                if DebugSampleAssets.page == "doc-share" { showsPeople = true }
+                if DebugSampleAssets.page == "shared-comments" { showsComments = true }
+                #endif
             }
             .task(id: editor.revision) {
                 guard base != nil, editor.revision != savedRevision else { return }
@@ -335,5 +346,45 @@ struct SharedBlockText: View {
             }
         }
         return styled.underliningLinks()
+    }
+}
+
+/// The groups' comments, on a doc shared with people. Sealed in the doc's own room, so only the share reads them.
+struct SharedDocCommentsSheet: View {
+    let shared: SharedDocsModel
+    let room: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var sending = false
+
+    var body: some View {
+        let doc = shared.doc(room)
+        let me = shared.own.flatMap { doc?.member($0) }
+        NavigationStack {
+            Group {
+                if let doc {
+                    GroupDocCommentsSection(comments: doc.comments, canComment: me?.isInvited == false, isBusy: sending, titled: false) { text in
+                        guard !sending, let payload = try? GroupDocCommentPost(text: text).encoded() else { return false }
+                        sending = true
+                        defer { sending = false }
+                        return await shared.comment(payload, in: room)
+                    }
+                    .padding(.horizontal, Space.s4)
+                    .padding(.vertical, Space.s2)
+                } else {
+                    ProblemCard("This doc isn't shared with you now", systemImage: "person.2.slash", detail: "Its owner may have stopped sharing it, or removed you.")
+                        .padding(Space.s4)
+                }
+            }
+            .sheetHeader("Comments", close: "Close", onClose: { dismiss() })
+        }
+        .halfSheet()
+        .environment(\.docUsername, shared.own)
+        .environment(\.docCommentLevel, me.map { SharedDocState.commentLevel($0.role) } ?? 0)
+        .environment(\.changeDocComment, { payload in
+            // Thrown so the composer keeps what was typed.
+            guard await shared.comment(payload, in: room) else { throw SharedRoomError.notAllowed }
+        })
+        // Others' comments arrive with the doc's other posts.
+        .task(id: shared.arrivals[room]) { await shared.reload(room) }
     }
 }

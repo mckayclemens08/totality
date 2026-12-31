@@ -12,6 +12,8 @@ struct PublishPageSheet: View {
     let service: any PublishingService
     /// The doc's text as it would go public, synced blocks included; nil while unsaved typing is still sending.
     let makeBody: () async -> String?
+    /// Read just before anything goes public, so a role taken away since the sheet opened can't publish.
+    var stillAllowed: @MainActor () async -> Bool = { true }
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -131,6 +133,7 @@ struct PublishPageSheet: View {
         guard let body = await makeBody(), !body.isEmpty else { return problem = Self.unsaved }
         isBusy = true
         defer { isBusy = false }
+        guard await stillAllowed() else { return problem = Self.message(PublishingError.rejected) }
         do {
             try await Publishing.publish(service, doc: docID, group: groupName, title: title, body: body)
             status = try await service.page(doc: docID)
@@ -144,6 +147,7 @@ struct PublishPageSheet: View {
         guard let body = await makeBody(), !body.isEmpty else { return problem = Self.unsaved }
         isBusy = true
         defer { isBusy = false }
+        guard await stillAllowed() else { return problem = Self.message(PublishingError.rejected) }
         do {
             try await service.updatePage(doc: docID, title: title, groupName: groupName, body: body)
             status = try await service.page(doc: docID)

@@ -415,13 +415,14 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
         }
         .onChange(of: saved != nil) {
             #if DEBUG
-            if saved != nil, ReaderModel.writingRoutes.contains(model.debugPDFRoute ?? "") {
+            if saved != nil, ReaderModel.writingRoutes.contains(model.debugPDFRoute ?? "") || model.debugPDFRoute == "publish" {
                 switch model.debugPDFRoute {
                 case "outline": showsOutline = true
                 case "writing": showsSettings = true
                 case "cite": showsCite = true
                 case "versions": showsVersions = true
                 case "export": showsExport = true
+                case "publish": showsArticle = true
                 default: break
                 }
                 model.debugPDFRoute = nil

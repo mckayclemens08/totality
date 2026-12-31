@@ -1151,6 +1151,12 @@ extension GroupsModel {
         try await sendCommentBody(GroupDocCommentPost(targetID: targetID, text: text).encoded(), in: doc, group: shown)
     }
 
+    /// This person's level in the doc's room, read now. Nil when they can't read it.
+    public func freshDocLevel(_ doc: GroupDoc, group shown: Group) async -> Int? {
+        guard let state = try? await readDoc(doc, in: shown), !state.isClosed, let own = await rooms.ownUsername else { return nil }
+        return state.replay.sanitizedHistory.members.first { $0.username.lowercased() == own.lowercased() && !$0.isInvited }?.level
+    }
+
     private func sendCommentBody(_ body: String, in doc: GroupDoc, group shown: Group) async throws {
         try checkNotCopying(shown)
         let state = try await readDoc(doc, in: shown)

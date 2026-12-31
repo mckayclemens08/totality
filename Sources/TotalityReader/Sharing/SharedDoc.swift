@@ -126,6 +126,7 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
     /// Who last changed each block, and when, from the room.
     public private(set) var editors: [UUID: (String, Date)] = [:]
     public private(set) var members: [SharedRoomMember] = []
+    public private(set) var comments: [GroupDocComment] = []
     /// The doc's first post, or a snapshot, has been read, so this device has all of it.
     public private(set) var isComplete = false
     public private(set) var isClosed = false
@@ -152,7 +153,7 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
         a.room == b.room && a.docID == b.docID && a.title == b.title && a.titleRev == b.titleRev && a.blocks == b.blocks && a.photos == b.photos
             && a.members == b.members && a.isComplete == b.isComplete && a.isClosed == b.isClosed
             && a.waitingForCopy == b.waitingForCopy && a.unreadable == b.unreadable && a.refused == b.refused
-            && a.editors.mapValues(\.0) == b.editors.mapValues(\.0) && a.lastChange == b.lastChange
+            && a.editors.mapValues(\.0) == b.editors.mapValues(\.0) && a.lastChange == b.lastChange && a.comments == b.comments
     }
 
     public static func build(room: String, history: SharedRoomHistory, seed: SharedDocState? = nil) -> SharedDocState {
@@ -203,11 +204,27 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
         case .unreadable(_, _, let date):
             unreadable += 1
             if started == nil { started = date }
-        case .post(_, let sender, let date, let body):
+        case .post(let id, let sender, let date, let body):
             if started == nil { started = date }
+            if takeComment(id: id, sender: sender, date: date, body: body) { return }
             guard let post = SharedDocPost.decode(body) else { return }
             if !apply(post, sender: sender, date: date) { refused += 1 }
         }
+    }
+
+    /// The level the groups' comment rules see: everyone in a share comments, and whoever can edit can resolve.
+    public static func commentLevel(_ role: SharedRole) -> Int { role.canEdit ? 50 : 25 }
+
+    /// Comments travel as the same posts a group doc uses, in this doc's own room. Older apps don't know the kind
+    /// and leave it out. False for anything that isn't a comment.
+    private mutating func takeComment(id: String, sender: String, date: Date, body: String) -> Bool {
+        if let change = GroupCommentChange.decode(body) {
+            if isClosed || !change.apply(to: &comments, sender: sender, level: Self.commentLevel(role(of: sender))) { refused += 1 }
+            return true
+        }
+        guard let comment = GroupDocCommentPost.decode(body) else { return false }
+        if !isClosed { comments.append(GroupDocComment(id: id, author: sender, date: date, text: comment.text)) }
+        return true
     }
 
     /// The sender's role at this point in the history.

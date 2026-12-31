@@ -340,6 +340,7 @@ private struct ReaderGroupDocView: View {
     let replay: GroupDocReplay
     let postMutation: GroupDocEventPoster
     let postComment: GroupDocCommentPoster
+    @Environment(\.freshDocLevel) private var freshLevel
 
     private static let savePause = Duration.milliseconds(900)
 
@@ -499,12 +500,22 @@ private struct ReaderGroupDocView: View {
         guard let articles, !isCopying else { return }
         isCopying = true
         defer { isCopying = false }
+        guard await mayStill(50) else {
+            errorMessage = "You can no longer publish from this doc."
+            return
+        }
         guard let body = await publicBody() else {
             errorMessage = "The doc is still saving. Try again in a moment."
             return
         }
         errorMessage = nil
         article = DocArticle(title: postedTitle, body: body, group: await articles.articleGroupOfDoc?(room))
+    }
+
+    /// Whether this person still has `level` in the doc, read from the room now.
+    private func mayStill(_ level: Int) async -> Bool {
+        guard let freshLevel else { return true }
+        return await freshLevel() ?? 0 >= level
     }
 
     /// The doc as it goes public: saved text in order, synced blocks as their current text, no attachments.
@@ -736,8 +747,9 @@ private struct ReaderGroupDocView: View {
             if let publishing, let docID = docState.docID {
                 PublishPageSheet(
                     docID: docID, title: Publishing.cleanTitle(postedTitle), groupName: Publishing.cleanGroup(publishing.groupName(room)),
-                    canPublish: canPublish, service: publishing.service
-                ) { await publicBody() }
+                    canPublish: canPublish, service: publishing.service,
+                    makeBody: { await publicBody() }, stillAllowed: { await mayStill(75) }
+                )
             }
         }
         .sheet(item: $article) { article in

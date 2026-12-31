@@ -44,6 +44,9 @@ struct SharedDocsList<Header: View>: View {
                 EmptyCard("Sharing isn't available", systemImage: "person.2.slash", detail: reason)
                     .bareListRow()
             case .ready:
+                if !shared.invites.isEmpty {
+                    SectionLabel("Invitations").bareListRow()
+                }
                 ForEach(shared.invites) { invite in
                     InviteRow(shared: shared, invite: invite)
                         .modifier(CardRow())
@@ -54,13 +57,16 @@ struct SharedDocsList<Header: View>: View {
                 }
                 ForEach(Array(shared.docs.enumerated()), id: \.element.id) { index, doc in
                     NavigationLink(value: ReaderRoute.sharedDoc(doc.room)) {
-                        VStack(alignment: .leading, spacing: Space.s1) {
-                            Text(rowTitle(for: doc))
-                                .font(Typeface.headline)
-                                .foregroundStyle(theme.textPrimary.color)
-                            Text(shared.detail(of: doc))
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
+                        HStack(spacing: Space.s3) {
+                            SharedDocIcon(tone: index)
+                            VStack(alignment: .leading, spacing: Space.s1) {
+                                Text(rowTitle(for: doc))
+                                    .font(Typeface.headline)
+                                    .foregroundStyle(theme.textPrimary.color)
+                                Text(shared.detail(of: doc))
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(theme.textSecondary.color)
+                            }
                         }
                     }
                     .glassGroupRow(GlassGroupPosition(index: index, count: shared.docs.count))
@@ -108,18 +114,24 @@ private struct InviteRow: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
-            Text(invite.inviter.map { "\(shared.name(of: $0)) shared a doc with you" } ?? "A doc was shared with you")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-            Text("Accept to open it. Declining is quiet: they aren't told.")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-            HStack(spacing: Space.s2) {
-                HeaderPill("Accept", isProminent: true) {
-                    working = true
-                    Task { await shared.accept(invite); working = false }
+            HStack(spacing: Space.s3) {
+                SharedDocIcon(tone: 0)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    // Its title is sealed until accepted, so only who sent it is known.
+                    Text(invite.inviter.map { "\(shared.name(of: $0)) shared a doc with you" } ?? "A doc was shared with you")
+                        .font(Typeface.headline)
+                        .foregroundStyle(theme.textPrimary.color)
+                    Text("Declining is quiet: they aren't told.")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
                 }
-                HeaderPill("Decline") {
+            }
+            HStack(spacing: Space.s2) {
+                HeaderPill("Accept", isProminent: true, expands: true) {
+                    working = true
+                    Task { await shared.acceptAndOpen(invite); working = false }
+                }
+                HeaderPill("Decline", expands: true) {
                     working = true
                     Task { await shared.decline(invite); working = false }
                 }
@@ -127,6 +139,20 @@ private struct InviteRow: View {
             .disabled(working)
         }
         .padding(.vertical, Space.s1)
+    }
+}
+
+private struct SharedDocIcon: View {
+    let tone: Int
+
+    var body: some View {
+        Image(systemName: "doc.text")
+            .font(Typeface.callout)
+            .foregroundStyle(Theme.light.accentOn.color)
+            .fixedIcon()
+            .frame(width: Space.s7, height: Space.s7)
+            .background(CoverTone.all[tone % CoverTone.all.count].color, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 

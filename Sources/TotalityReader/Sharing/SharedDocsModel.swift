@@ -398,6 +398,12 @@ public final class SharedDocsModel {
         invites.removeAll { $0.room == invite.room }
     }
 
+    /// Accepting from the list goes straight into the doc.
+    public func acceptAndOpen(_ invite: SharedRoomInvite) async {
+        await accept(invite)
+        if doc(invite.room) != nil { requestedLinkedRoom = invite.room }
+    }
+
     /// Quiet: whoever invited you isn't told.
     public func decline(_ invite: SharedRoomInvite) async {
         guard await perform(nil, { try await $0.decline(invite.room) }) else { return }
@@ -468,6 +474,40 @@ public final class SharedDocsModel {
         await rooms?.chatPartners() ?? []
     }
 
+    // MARK: Comments
+
+    /// Sends a comment, or a change to one, after reading afresh that this person is still in the share.
+    /// False when nothing was sent.
+    public func comment(_ payload: String, in room: String) async -> Bool {
+        guard let rooms else { return false }
+        if own == nil { own = await rooms.ownUsername }
+        do {
+            let state = SharedDocState.build(room: room, history: try await rooms.historyForAccessCheck(of: room), seed: seeded[room])
+            guard !state.isClosed, let own, let me = state.member(own), !me.isInvited else {
+                throw SharedRoomError.notAllowed
+            }
+            if let change = GroupCommentChange.decode(payload) {
+                var comments = state.comments
+                guard change.apply(to: &comments, sender: own, level: SharedDocState.commentLevel(me.role)) else {
+                    notice = "That comment can't be changed."
+                    return false
+                }
+            } else if GroupDocCommentPost.decode(payload) == nil {
+                return false
+            }
+            try await rooms.post(payload, to: room)
+        } catch {
+            if (error as? SharedRoomError) == .notAllowed {
+                seeded[room] = nil
+                docs.removeAll { $0.room == room }
+            }
+            if !error.isStop { show(error) }
+            return false
+        }
+        await reload(room)
+        return true
+    }
+
     // MARK: Editing
 
     /// Posts what changed between `base` (the blocks the editor started from) and `text`. Returns the
@@ -532,3 +572,26 @@ public final class SharedDocsModel {
         return text
     }
 }
+
+#if DEBUG
+extension SharedDocsModel {
+    /// The mockup's Shared page, in memory only: with no rooms, nothing is read, sent or written.
+    static func debugSample() -> SharedDocsModel {
+        let model = SharedDocsModel(rooms: nil)
+        func doc(_ room: String, _ title: String, _ text: String, with person: String) -> SharedDocState {
+            SharedDocState.seeded(room: room, docID: UUID(), title: title,
+                                  blocks: [SharedBlock(order: 1, text: text)], owner: "mckay", invitees: [person: .editor])
+        }
+        var plan = doc("!sample-plan", "Day plan", "Leave at 7. Arches first.", with: "dana")
+        for (number, sender, text) in [(1, "dana", "Should we start earlier?"), (2, "mckay", "7 is fine, the lot is open.")] {
+            let body = (try? GroupDocCommentPost(text: text).encoded()) ?? ""
+            plan.apply(.post(id: "$sample\(number)", sender: sender, date: Date(timeIntervalSinceNow: Double(number - 3) * 3600), body: body))
+        }
+        model.own = "mckay"
+        model.docs = [doc("!sample-route", "Route notes", "North ridge.", with: "priya"), plan]
+        model.invites = [SharedRoomInvite(room: "!sample-cabin", inviter: "priya", date: Date())]
+        model.phase = .ready
+        return model
+    }
+}
+#endif

@@ -975,8 +975,10 @@ extension ReaderFolderView {
         case "drive": sampleDriveDoc = true
         case "read-search": path = [.find(nil)]
         case "read-trash": path = [.trash]
+        case "shared": path = [.shared]
+        case "doc-share", "shared-comments": path = [.shared, .sharedDoc("!sample-plan")]
         case "folder": path = [.folder(ReaderModel.debugFolderID)]
-        case let route where ReaderModel.writingRoutes.contains(route):
+        case let route where ReaderModel.writingRoutes.contains(route) || route == "publish":
             if let doc = model.items.first(where: { $0.id == ReaderModel.writingSampleID }) { path = [.item(doc)] }
         case "conflict": model.requestedConflict = ReaderModel.debugCopyID
         case let route where DebugPDF.routes.contains(route):

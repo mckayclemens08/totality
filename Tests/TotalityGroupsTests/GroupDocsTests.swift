@@ -1559,6 +1559,8 @@ struct GroupDocsTwoUserTests {
         await member.load()
         let viewState = try await member.readDoc(restrictedListing, in: try current(member, room))
         #expect(!viewState.isVoided)
+        // What publishing asks first: the level as the room has it now.
+        #expect(await member.freshDocLevel(restrictedListing, group: try current(member, room)) == 0)
         await #expect(throws: SharedRoomError.notAllowed) {
             try await member.postDocComment("Can I reimburse parking?", in: restrictedListing, group: try current(member, room))
         }
@@ -1569,6 +1571,7 @@ struct GroupDocsTwoUserTests {
         #expect(await owner.setDocAccess(restrictedListing, grants: GroupDocGrants(userGrants: ["priya": .comment]), in: try current(owner, room)))
         rooms.me = "priya"
         await member.load()
+        #expect(await member.freshDocLevel(restrictedListing, group: try current(member, room)) == 25)
         try await member.postDocComment("Receipt uploaded for trail permit.", in: restrictedListing, group: try current(member, room))
         let afterComment = try await member.readDoc(restrictedListing, in: try current(member, room))
         #expect(afterComment.comments.map(\.text) == ["Receipt uploaded for trail permit."])

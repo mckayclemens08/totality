@@ -528,7 +528,7 @@ public final class ReaderModel {
         debugRoute = route
         if Self.journalRoutes.contains(route) { return }
         debugPDFRoute = route
-        if Self.writingRoutes.contains(route) {
+        if Self.writingRoutes.contains(route) || route == "publish" {
             sampleWriting = true
             addWritingSample()
         }
