@@ -168,9 +168,8 @@ public struct WeatherHomeView: View {
             }
         }
         #if os(iOS)
-        // The system's dots sit in their own tinted strip and nearly vanish on the page, so they're drawn
-        // here, on glass, with room under the last row. A paged view stops at the home indicator, cutting
-        // the page off in a line, so it runs to the bottom edge and leaves that room itself.
+        // The dots are drawn on the sky card. A paged view stops at the home indicator, cutting the page off
+        // in a line, so it runs to the bottom edge and leaves that room itself.
         .tabViewStyle(.page(indexDisplayMode: .never))
         .ignoresSafeArea(.container, edges: .bottom)
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomInset = $0 }
