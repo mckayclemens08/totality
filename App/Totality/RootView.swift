@@ -4114,6 +4114,7 @@ struct RootView: View {
             health = content.health
             // Trips from templates reach the Calendar and Tasks through these, never by import.
             content.hiking.eventMaker = content.calendar
+            content.calendar.invitationMailer = MailInvitationMailer(account: mail)
             #if os(iOS)
             HikeActivitySetup.wire(content.hiking)
             SiriMessages.model = messages

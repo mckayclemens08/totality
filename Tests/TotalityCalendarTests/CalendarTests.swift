@@ -795,12 +795,133 @@ private actor EventWeatherProvider: PlaceForecastProvider {
         #expect(try await model.inviteDuplicate(invite)?.title == "Design review — Q1")
     }
 
-    @Test func inviteReviewRejectsMalformedCancelledAndUnsupportedRepeats() {
+    @Test func inviteReviewRejectsMalformedAndUnsupportedRepeats() {
         let display = Dates.calendar()
         #expect(throws: CalendarInvite.Problem.self) { try CalendarInvite(Data("redacted".utf8), in: display) }
         #expect(throws: CalendarInvite.Problem.self) { try CalendarInvite(inviteText(repeatLine: "RRULE:FREQ=WEEKLY;BYDAY=MO,TH"), in: display) }
         let invite = String(decoding: inviteText(), as: UTF8.self).replacingOccurrences(of: "METHOD:REQUEST", with: "METHOD:CANCEL")
-        #expect(throws: CalendarInvite.Problem.self) { try CalendarInvite(Data(invite.utf8), in: display) }
+        #expect((try? CalendarInvite(Data(invite.utf8), in: display))?.isCancelled == true)
+    }
+
+    private final class Mailer: InvitationMailer {
+        var ownAddresses = ["me@example.com"]
+        var sent: [InvitationMail] = []
+        func send(_ mail: InvitationMail) async -> [String] {
+            sent.append(mail)
+            await Task.yield()
+            return mail.to
+        }
+    }
+
+    private func received(_ sequence: Int, method: String = "REQUEST", hour: Int = 10, organizer: String = "boss@example.com") -> Data {
+        Data("""
+        BEGIN:VCALENDAR
+        METHOD:\(method)
+        BEGIN:VEVENT
+        UID:course@example.com
+        SEQUENCE:\(sequence)
+        ORGANIZER;CN=Snow School:mailto:\(organizer)
+        ATTENDEE:mailto:me@example.com
+        DTSTART:20261210T\(hour)0000Z
+        DTEND:20261210T\(hour + 1)0000Z
+        SUMMARY:Avalanche course
+        END:VEVENT
+        END:VCALENDAR
+        """.utf8)
+    }
+
+    @Test func answerGoesOnceFromMyAddressToTheOrganizerAndSavesNothing() async throws {
+        let model = try model()
+        let mailer = Mailer()
+        model.invitationMailer = mailer
+        let invite = try CalendarInvite(received(0), in: model.display)
+        #expect(try await model.invitationState(invite) == .new)
+        #expect(mailer.sent.isEmpty)
+        async let first = model.answer(invite, .yes)
+        async let second = model.answer(invite, .yes)
+        _ = await (first, second)
+        _ = await model.answer(invite, .yes)
+        #expect(mailer.sent.count == 1)
+        #expect(mailer.sent.first?.to == ["boss@example.com"] && mailer.sent.first?.from == "me@example.com")
+        #expect(mailer.sent.first?.calendar.contains("METHOD:REPLY") == true)
+        #expect(model.events.isEmpty && model.answerSent(invite) == .yes)
+        mailer.ownAddresses = ["other@example.com"]
+        #expect(model.answeringAddress(invite) == nil)
+        #expect(await model.answer(invite, .no) != nil && mailer.sent.count == 1)
+    }
+
+    @Test func onlyTheOrganizersNewerVersionCanChangeOrCancelASavedEvent() async throws {
+        let model = try model()
+        let original = try CalendarInvite(received(1), in: model.display)
+        #expect(await model.create(original.draft(in: model.display, alerts: [30])))
+        let older = try CalendarInvite(received(0, hour: 11), in: model.display)
+        guard case .older = try await model.invitationState(older) else { Issue.record("older"); return }
+        let stranger = try CalendarInvite(received(5, method: "CANCEL", organizer: "stranger@example.com"), in: model.display)
+        #expect(try await model.invitationState(stranger) == .cancelled(nil))
+        #expect(await !model.removeCancelled(stranger))
+        let moved = try CalendarInvite(received(2, hour: 12), in: model.display)
+        guard case .changed(let entry) = try await model.invitationState(moved) else { Issue.record("changed"); return }
+        #expect(model.events.first?.start == original.start)
+        #expect(await model.applyChange(moved, to: entry))
+        #expect(model.events.first?.start == moved.start && model.events.first?.alerts == [30])
+        #expect(model.events.first?.inviteSequence == 2 && model.events.count == 1)
+        let cancel = try CalendarInvite(received(3, method: "CANCEL", hour: 12), in: model.display)
+        guard case .cancelled(.some) = try await model.invitationState(cancel) else { Issue.record("cancel"); return }
+        #expect(model.events.count == 1)
+        #expect(await model.removeCancelled(cancel))
+        #expect(model.events.isEmpty)
+    }
+
+    @Test func guestsAreMailedOnceAndTheirAnswerIsNotedOnlyWhenSaved() async throws {
+        let model = try model()
+        let mailer = Mailer()
+        model.invitationMailer = mailer
+        var draft = EventDraft(start: Dates.date(2026, 12, 10, 8), end: Dates.date(2026, 12, 10, 9))
+        draft.title = "Lunch; with Sam, at the very long place whose name goes well past one line of a calendar file"
+        #expect(await model.create(draft))
+        let id = try #require(model.events.first?.id)
+        #expect(await model.setGuests([EventGuest(address: "sam@example.com")], for: id))
+        #expect(mailer.sent.isEmpty)
+        async let first = model.sendInvitations(for: id)
+        async let second = model.sendInvitations(for: id)
+        _ = await (first, second)
+        #expect(mailer.sent.count == 1)
+        let file = try #require(mailer.sent.first?.calendar)
+        let own = try CalendarInvite(Data(file.utf8), in: model.display)
+        #expect(own.title == draft.title && own.start == draft.start && own.end == draft.end)
+        #expect(own.attendees.map(\.address) == ["sam@example.com"] && own.organizer?.address == "me@example.com")
+        let reply = file.replacingOccurrences(of: "METHOD:REQUEST", with: "METHOD:REPLY")
+            .replacingOccurrences(of: "PARTSTAT=NEEDS-ACTION", with: "PARTSTAT=ACCEPTED")
+        let answered = try CalendarInvite(Data(reply.replacingOccurrences(of: "\r\n ", with: "").utf8), in: model.display)
+        guard case .reply = try await model.invitationState(answered) else { Issue.record("reply"); return }
+        #expect(await model.storedEvent(id)?.guests?.first?.answer == nil)
+        #expect(await model.noteReply(answered))
+        #expect(await model.storedEvent(id)?.guests?.first?.answer == .yes)
+    }
+
+    @Test func invitationsAreLimitedAndSkippedDatesStaySkipped() async throws {
+        let model = try model()
+        let text = String(decoding: inviteText(), as: UTF8.self)
+            .replacingOccurrences(of: "RRULE:FREQ=WEEKLY", with: "RRULE:FREQ=WEEKLY\nEXDATE;TZID=America/New_York:20261217T100000")
+        let invite = try CalendarInvite(Data(text.utf8), in: model.display)
+        #expect(invite.skipped.count == 1)
+        #expect(await model.create(invite.draft(in: model.display, alerts: [])))
+        #expect(model.events.first?.skipped == invite.skipped)
+        #expect(throws: CalendarInvite.Problem.self) {
+            try CalendarInvite(Data((text + String(repeating: " ", count: CalendarInvite.maxBytes)).utf8), in: model.display)
+        }
+        let crowd = String(repeating: "\nATTENDEE:mailto:a@example.com", count: CalendarInvite.maxAttendees + 1)
+        #expect(throws: CalendarInvite.Problem.self) {
+            try CalendarInvite(Data(text.replacingOccurrences(of: "SUMMARY", with: crowd + "\nSUMMARY").utf8), in: model.display)
+        }
+        #expect(!EventGuest.isAddress("a@example.com\r\nBCC:x@example.com") && !EventGuest.isAddress("sam"))
+    }
+
+    @Test func anEventSavedWithoutGuestsStillReads() throws {
+        let event = CalendarEvent(title: "Dentist", start: Dates.date(2026, 12, 10, 8), end: Dates.date(2026, 12, 10, 9), timeZoneID: "GMT")
+        let data = try JSONEncoder().encode(event)
+        #expect(!String(decoding: data, as: UTF8.self).contains("guests"))
+        #expect(try JSONDecoder().decode(CalendarEvent.self, from: data).guests == nil)
     }
 
     @Test func movedSingleInvitesMatchByUIDAcrossDaysAndCalendars() async throws {

@@ -116,6 +116,9 @@ public struct EventDraft: Equatable, Sendable {
     var importedTimeZoneID: String?
     var appointmentSource: AppointmentSource?
     var callRoomID: String?
+    var organizer: String?
+    var inviteSequence: Int?
+    var skipped: Set<Date> = []
 
     /// The first alert alone, for callers that only know one.
     public var reminderMinutes: Int? {
@@ -149,6 +152,9 @@ public struct EventDraft: Equatable, Sendable {
         inviteRecurrenceID = event.inviteRecurrenceID
         appointmentSource = event.appointmentSource
         callRoomID = event.callRoomID
+        organizer = event.organizer
+        inviteSequence = event.inviteSequence
+        skipped = event.skipped
     }
 }
 
@@ -268,12 +274,17 @@ public final class CalendarModel {
 
     public let display: Calendar
     public let weekSpan: Int
-    private let vault: CalendarVault
+    let vault: CalendarVault
     let devices: any DeviceCalendarSource
     private let reminders: any ReminderScheduler
     private let registry: ModuleRegistry?
     /// The Clock, reached only through the registry, for "Set an alarm" on an event (issue 204).
     var taskMaker: (any TaskMaker)? { registry?.taskMaker }
+    /// Mail, for invitations and answers. Set by the app.
+    @ObservationIgnored public var invitationMailer: (any InvitationMailer)?
+    /// Invitations going out now, and answers already sent, so a second tap sends nothing.
+    @ObservationIgnored var sendingInvitations: Set<String> = []
+    @ObservationIgnored var sentAnswers: Set<String> = []
     public var alarmMaker: (any AlarmMaker)? { registry?.alarmMaker }
     private let defaults: UserDefaults
     private let clock: @Sendable () -> Date
@@ -1136,6 +1147,9 @@ public final class CalendarModel {
         event.inviteRecurrenceID = draft.inviteRecurrenceID
         event.appointmentSource = draft.appointmentSource
         event.callRoomID = draft.callRoomID
+        event.organizer = draft.organizer
+        event.inviteSequence = draft.inviteSequence
+        event.skipped = draft.skipped
         return await commit(saving: [event], needsReminders: !draft.alerts.isEmpty)
     }
 
@@ -1165,6 +1179,8 @@ public final class CalendarModel {
             single.occurrenceOrigin = occurrence.origin
             single.appointmentSource = draft.appointmentSource
             single.callRoomID = draft.callRoomID
+            single.organizer = draft.organizer
+            single.inviteSequence = draft.inviteSequence
             if series.detachedOccurrences == nil { series.detachedOccurrences = [:] }
             series.detachedOccurrences?[occurrence.start] = single.id
             series.skipped.insert(occurrence.start)
@@ -1226,6 +1242,9 @@ public final class CalendarModel {
         series.attachments = draft.attachments
         series.appointmentSource = draft.appointmentSource
         series.callRoomID = draft.callRoomID
+        series.organizer = draft.organizer
+        series.inviteSequence = draft.inviteSequence
+        series.skipped.formUnion(draft.skipped)
         series.updatedAt = now()
         // The new part is written first, so a failure can show a date twice but can't lose it.
         return await commit(saving: [series] + (head.map { [$0] } ?? []), basedOn: occurrence.event, needsReminders: !draft.alerts.isEmpty)
@@ -1284,7 +1303,7 @@ public final class CalendarModel {
         return event
     }
 
-    private func commit(saving changed: [CalendarEvent], basedOn original: CalendarEvent? = nil, needsReminders: Bool) async -> Bool {
+    func commit(saving changed: [CalendarEvent], basedOn original: CalendarEvent? = nil, needsReminders: Bool) async -> Bool {
         do {
             if let original {
                 try await vault.save(changed, ifStillAt: original)

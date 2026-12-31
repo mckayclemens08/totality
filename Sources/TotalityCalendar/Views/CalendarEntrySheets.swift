@@ -10,7 +10,9 @@ public struct CalendarInviteSheet: View {
     private let onClose: () -> Void
     private let onOpen: (CalendarEntry) -> Void
     @State private var invite: CalendarInvite?
-    @State private var duplicate: CalendarEntry?
+    @State private var state = InvitationState.new
+    @State private var overlap: String?
+    @State private var answer: EventGuest.Answer?
     @State private var loading = true
     @State private var saving = false
     @State private var problem: String?
@@ -28,8 +30,6 @@ public struct CalendarInviteSheet: View {
                 VStack(alignment: .leading, spacing: Space.s3) {
                     if loading {
                         ProgressView("Checking invite…")
-                    } else if let duplicate {
-                        duplicateCard(duplicate)
                     } else if let invite {
                         preview(invite)
                     }
@@ -43,10 +43,10 @@ public struct CalendarInviteSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background(Backdrop())
-            .sheetHeader("Add invite", close: "Cancel", isCloseDisabled: saving, onClose: onClose) {
+            .sheetHeader("Invitation", close: "Close", isCloseDisabled: saving, onClose: onClose) {
                 if saving {
                     ProgressView("Adding invite…").labelsHidden()
-                } else if invite != nil, duplicate == nil, !loading {
+                } else if invite != nil, state == .new, !loading {
                     HeaderPill("Add", isProminent: true) { Task { await add(copyAnyway: false) } }
                 }
             }
@@ -56,32 +56,86 @@ public struct CalendarInviteSheet: View {
         .task { await load() }
     }
 
-    private func preview(_ invite: CalendarInvite) -> some View {
+    @ViewBuilder private func preview(_ invite: CalendarInvite) -> some View {
         let draft = invite.draft(in: model.display, alerts: [15])
-        var original = model.display
-        original.timeZone = invite.zone
-        return Group {
-            card {
-                GlassChip("TOTALITY · ENCRYPTED")
-                Text(draft.title.isEmpty ? "Untitled event" : draft.title).font(Typeface.title)
-                Text(when(draft, in: model.display)).font(Typeface.tileRow)
-                if !invite.isAllDay {
-                    let line = EventConnectionTime.line(from: invite.start, to: invite.end, in: original, includeDate: false)
-                    let zoneParts = invite.zone.identifier.split(separator: "/")
-                    let city = zoneParts.count > 1 ? zoneParts.last?.replacingOccurrences(of: "_", with: " ") : nil
-                    caption("Invite sent as \(line)\(city.map { " (\($0))" } ?? "")")
-                }
+        let original = { var calendar = model.display; calendar.timeZone = invite.zone; return calendar }()
+        ScreenTitle(draft.title.isEmpty ? "Untitled event" : draft.title)
+        VStack(alignment: .leading, spacing: Space.s1) {
+            Text(when(draft, in: model.display)).font(Typeface.tileRow)
+            if !invite.isAllDay, original.timeZone != model.display.timeZone {
+                let line = EventConnectionTime.line(from: invite.start, to: invite.end, in: original, includeDate: false)
+                let zoneParts = invite.zone.identifier.split(separator: "/")
+                let city = zoneParts.count > 1 ? zoneParts.last?.replacingOccurrences(of: "_", with: " ") : nil
+                caption("Invite sent as \(line)\(city.map { " (\($0))" } ?? "")")
             }
-            GlassGroup {
-                let location = inviteLocation(draft)
-                row("Location", location)
+            if let organizer = invite.organizer, invite.method != .reply {
+                caption("From \(organizer.name.isEmpty ? organizer.address : organizer.name), by email")
+            }
+        }
+        stateCard(invite)
+        GlassGroup {
+            if let overlap { Label("Overlaps with \(overlap)", systemImage: "exclamationmark.triangle").font(Typeface.tileRow).frame(minHeight: Metric.headerButton) }
+            if let skipped = skippedLine(invite) { row(skipped, "") }
+            let location = inviteLocation(draft)
+            row("Location", location)
+            if state == .new {
                 row("Calendar", "Totality (local copy)")
                 row("Alert", AlertOffset.name(15, allDay: invite.isAllDay))
-                if let frequency = draft.frequency { row("Repeat", frequency.name) }
             }
-            caption("Adds a private encrypted copy to your Calendar. No RSVP is sent.")
-            caption(ReminderPlanner.alertPrivacy)
+            if let frequency = draft.frequency { row("Repeat", frequency.name) }
         }
+        if model.answeringAddress(invite) != nil {
+            HStack(spacing: Space.s2) {
+                ForEach([EventGuest.Answer.yes, .maybe, .no], id: \.self) { choice in
+                    HeaderPill(choice.rawValue.capitalized, isProminent: (answer ?? .yes) == choice, expands: true) {
+                        Task { await send(choice) }
+                    }
+                }
+            }
+            .disabled(saving)
+            if let answer { caption("You said \(answer.rawValue).") }
+        }
+        if state == .new { caption(ReminderPlanner.alertPrivacy) }
+    }
+
+    @ViewBuilder private func stateCard(_ invite: CalendarInvite) -> some View {
+        switch state {
+        case .new: EmptyView()
+        case .saved(let entry):
+            duplicateCard(entry, "Already in your Calendar")
+            HeaderPill("Add a copy anyway", expands: true) { Task { await add(copyAnyway: true) } }.disabled(saving)
+        case .changed(let entry):
+            duplicateCard(entry, "The organizer changed this event")
+            HeaderPill("Update my event", isProminent: true, expands: true) {
+                Task { await apply { await model.applyChange(invite, to: entry) } }
+            }.disabled(saving)
+        case .older(let entry):
+            duplicateCard(entry, "An older version of an event you have")
+        case .cancelled(let entry):
+            if let entry {
+                duplicateCard(entry, "Cancelled by the organizer")
+                HeaderPill("Remove from Calendar", expands: true) {
+                    Task { await apply { await model.removeCancelled(invite) } }
+                }.disabled(saving)
+            } else {
+                card { Label("Cancelled by the organizer", systemImage: "xmark.circle").font(Typeface.headline) }
+            }
+        case .reply(let guest):
+            card { Text("\(guest.address) said \(guest.answer?.rawValue ?? "")").font(Typeface.headline) }
+            HeaderPill("Save answer", isProminent: true, expands: true) {
+                Task { await apply { await model.noteReply(invite) } }
+            }.disabled(saving)
+        case .replyNoted:
+            card { Text("Nothing to change").font(Typeface.headline) }
+        }
+    }
+
+    private func skippedLine(_ invite: CalendarInvite) -> String? {
+        let days = invite.skipped.sorted().prefix(3)
+        guard !days.isEmpty else { return nil }
+        let names = days.map { model.written($0, Date.FormatStyle().month(.wide).day()) }
+        let more = invite.skipped.count - names.count
+        return "Skips \(names.joined(separator: ", "))" + (more > 0 ? " and \(more) more" : "")
     }
 
     private func inviteLocation(_ draft: EventDraft) -> String {
@@ -96,37 +150,20 @@ public struct CalendarInviteSheet: View {
         return links.contains { $0.scheme == "https" || $0.scheme == "http" } ? "Link in notes" : "None"
     }
 
-    private func duplicateCard(_ entry: CalendarEntry) -> some View {
+    private func duplicateCard(_ entry: CalendarEntry, _ title: String) -> some View {
         let source = entry.sourceCalendarName ?? "Calendar"
-        let calendarTitle: String
-        if case .device(let event) = entry.source, event.google != nil { calendarTitle = "Google Calendar (“\(source)”)" }
-        else { calendarTitle = source }
-        let reason = if let invite, invite.uid == CalendarInvite.uid(of: entry) {
-            invite.originalStart == nil ? "UID" : "UID and original occurrence"
-        } else {
-            "title and time"
-        }
-        return Group {
-            card {
-                Label("Already in your Calendar", systemImage: "exclamationmark.triangle")
-                    .font(Typeface.headline)
-                caption("Proposed \(reason) match found on \(calendarTitle).")
+        return card {
+            Label(title, systemImage: "exclamationmark.triangle")
+                .font(Typeface.headline)
+            Text(entry.title).font(Typeface.tileRow)
+            if entry.isAllDay, let days = entry.connectionDays(in: model.display) {
+                let first = model.written(days.first, Date.FormatStyle(date: .abbreviated, time: .omitted))
+                let last = model.written(days.last, Date.FormatStyle(date: .abbreviated, time: .omitted))
+                caption(days.first == days.last ? "\(first) · All day · \(source)" : "\(first) – \(last) · All day · \(source)")
+            } else {
+                caption("\(EventConnectionTime.line(from: entry.start, to: entry.end, in: model.display)) · \(source)")
             }
-            card {
-                SectionLabel("Existing event")
-                Text(entry.title).font(Typeface.headline)
-                if entry.isAllDay, let days = entry.connectionDays(in: model.display) {
-                    let first = model.written(days.first, Date.FormatStyle(date: .abbreviated, time: .omitted))
-                    let last = model.written(days.last, Date.FormatStyle(date: .abbreviated, time: .omitted))
-                    caption(days.first == days.last ? "\(first) · All day · \(source)" : "\(first) – \(last) · All day · \(source)")
-                } else {
-                    caption("\(EventConnectionTime.line(from: entry.start, to: entry.end, in: model.display)) · \(source)")
-                }
-            }
-            HeaderPill("Open existing event", isProminent: true, expands: true) { onOpen(entry) }
-                .disabled(saving)
-            caption(ReminderPlanner.alertPrivacy)
-            HeaderPill("Add a copy anyway", expands: true) { Task { await add(copyAnyway: true) } }
+            HeaderPill("Open existing event", expands: true) { onOpen(entry) }
                 .disabled(saving)
         }
     }
@@ -171,7 +208,14 @@ public struct CalendarInviteSheet: View {
                 parser.cancel()
             }
             try Task.checkCancellation()
-            duplicate = try await model.inviteDuplicate(parsed)
+            state = try await model.invitationState(parsed)
+            answer = model.answerSent(parsed)
+            if state == .new, !parsed.isAllDay {
+                let day = CalendarDay(parsed.start, in: display)
+                overlap = await model.connectionEntries(on: day).first {
+                    !$0.isAllDay && $0.start < parsed.end && $0.end > parsed.start
+                }?.title
+            }
             invite = parsed
         } catch CalendarInvite.Problem.unsupportedRepeat {
             problem = "This invite uses a repeat pattern Calendar can’t copy."
@@ -180,15 +224,35 @@ public struct CalendarInviteSheet: View {
         }
     }
 
+    private func send(_ choice: EventGuest.Answer) async {
+        guard !saving, let invite, !model.connectionsClosed else { return }
+        saving = true
+        defer { saving = false }
+        problem = await model.answer(invite, choice)
+        answer = model.answerSent(invite)
+    }
+
+    private func apply(_ change: () async -> Bool) async {
+        guard !saving, !model.connectionsClosed else { return }
+        saving = true
+        problem = nil
+        defer { saving = false }
+        if await change() { onClose() }
+        else { problem = model.notice ?? "That couldn’t be saved. Try again." }
+    }
+
     private func add(copyAnyway: Bool) async {
         guard !saving, let invite, !model.connectionsClosed else { return }
         saving = true
         problem = nil
         defer { saving = false }
         do {
-            if !copyAnyway, let match = try await model.inviteDuplicate(invite) {
-                duplicate = match
-                return
+            if !copyAnyway {
+                let current = try await model.invitationState(invite)
+                if current != .new {
+                    state = current
+                    return
+                }
             }
             if await model.create(invite.draft(in: model.display, alerts: [15])) { onClose() }
             else { problem = model.notice ?? "The invite couldn’t be added. Try again." }

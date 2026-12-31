@@ -1,6 +1,7 @@
 import Foundation
 
-/// The supported part of an iCalendar attachment. Imports only a private copy of a single event.
+/// The supported part of an iCalendar attachment: one event, its invitation or answer. It is outside data, so
+/// its size and repeats are limited and nothing it links to is loaded.
 struct CalendarInvite: Sendable {
     let uid: String
     let title: String
@@ -13,6 +14,25 @@ struct CalendarInvite: Sendable {
     let frequency: RepeatRule.Frequency?
     let lastDay: CalendarDay?
     let recurrenceID: Date?
+    let method: Method
+    let organizer: Person?
+    let attendees: [Person]
+    let sequence: Int
+    let isCancelled: Bool
+    /// Starts of the repeats the invitation leaves out.
+    let skipped: Set<Date>
+
+    static let maxBytes = 256 * 1_024
+    static let maxAttendees = 100
+    static let maxSkipped = 200
+
+    enum Method: Sendable { case request, reply, cancel }
+
+    struct Person: Sendable, Equatable {
+        let address: String
+        let name: String
+        let answer: EventGuest.Answer?
+    }
 
     enum Problem: Error {
         case invalid, unsupportedRepeat
@@ -20,7 +40,7 @@ struct CalendarInvite: Sendable {
 
     init(_ data: Data, in display: Calendar) throws {
         try Task.checkCancellation()
-        guard var text = String(data: data, encoding: .utf8) else { throw Problem.invalid }
+        guard data.count <= Self.maxBytes, var text = String(data: data, encoding: .utf8) else { throw Problem.invalid }
         if text.first == "\u{FEFF}" { text.removeFirst() }
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         var lines: [String] = []
@@ -34,6 +54,9 @@ struct CalendarInvite: Sendable {
         var stack: [String] = []
         var fields: [String: Property] = [:]
         var eventCount = 0
+        var method = Method.request
+        var people: [Property] = []
+        var excluded: [Property] = []
         var hasCalendar = false
         for line in lines {
             guard let property = Property(line) else { continue }
@@ -45,22 +68,28 @@ struct CalendarInvite: Sendable {
             case "END":
                 guard stack.popLast() == property.value.uppercased() else { throw Problem.invalid }
             default:
-                if stack == ["VCALENDAR"], property.name == "METHOD", property.value.uppercased() == "CANCEL" {
-                    throw Problem.invalid
+                if stack == ["VCALENDAR"], property.name == "METHOD" {
+                    switch property.value.uppercased() {
+                    case "CANCEL": method = .cancel
+                    case "REPLY": method = .reply
+                    default: break
+                    }
                 }
                 if stack == ["VCALENDAR", "VEVENT"] {
                     if fields[property.name] != nil, ["RRULE", "DTSTART", "DTEND", "UID", "RECURRENCE-ID"].contains(property.name) {
                         throw Problem.invalid
                     }
+                    if property.name == "ATTENDEE" { people.append(property) }
+                    if property.name == "EXDATE" { excluded.append(property) }
+                    guard people.count <= Self.maxAttendees, excluded.count <= Self.maxSkipped else { throw Problem.invalid }
                     fields[property.name] = property
                 }
             }
         }
         guard hasCalendar, stack.isEmpty, eventCount == 1, let uid = fields["UID"]?.value, !uid.isEmpty,
-              fields["STATUS"]?.value.uppercased() != "CANCELLED",
               let first = fields["DTSTART"], let start = first.date(floating: display.timeZone) else { throw Problem.invalid }
         let original = fields["RECURRENCE-ID"]
-        guard ["EXDATE", "RDATE", "EXRULE"].allSatisfy({ fields[$0] == nil }),
+        guard ["RDATE", "EXRULE"].allSatisfy({ fields[$0] == nil }),
               original?.parameters["RANGE"] == nil, original == nil || fields["RRULE"] == nil else {
             throw Problem.unsupportedRepeat
         }
@@ -79,14 +108,31 @@ struct CalendarInvite: Sendable {
             end = start
         }
         let repeatRule = try fields["RRULE"].map { try $0.recurrence(in: wall, from: start) }
+        var skipped: Set<Date> = []
+        for property in excluded {
+            for value in property.value.split(separator: ",") {
+                var one = property
+                one.value = String(value)
+                guard repeatRule != nil, skipped.count < Self.maxSkipped, let date = one.date(floating: zone) else {
+                    throw Problem.unsupportedRepeat
+                }
+                skipped.insert(date)
+            }
+        }
+        self.skipped = skipped
+        self.method = method
+        organizer = fields["ORGANIZER"].flatMap(\.person)
+        attendees = people.compactMap(\.person)
+        sequence = max(0, fields["SEQUENCE"].flatMap { Int($0.value) } ?? 0)
+        isCancelled = method == .cancel || fields["STATUS"]?.value.uppercased() == "CANCELLED"
         recurrenceID = try original.map {
             guard let date = $0.date(floating: zone) else { throw Problem.invalid }
             return date
         }
         self.uid = uid
-        title = fields["SUMMARY"]?.text ?? ""
-        location = fields["LOCATION"]?.text ?? ""
-        notes = [fields["DESCRIPTION"]?.text, fields["URL"]?.text].compactMap { $0 }.joined(separator: "\n")
+        title = String((fields["SUMMARY"]?.text ?? "").prefix(500))
+        location = String((fields["LOCATION"]?.text ?? "").prefix(500))
+        notes = String([fields["DESCRIPTION"]?.text, fields["URL"]?.text].compactMap { $0 }.joined(separator: "\n").prefix(10_000))
         self.start = start
         self.end = end
         isAllDay = first.isAllDay
@@ -111,6 +157,9 @@ struct CalendarInvite: Sendable {
         draft.inviteUID = uid
         draft.inviteRecurrenceID = recurrenceID
         draft.importedTimeZoneID = zone.identifier
+        draft.organizer = organizer?.address
+        draft.inviteSequence = sequence
+        draft.skipped = skipped
         return draft
     }
 
@@ -167,7 +216,7 @@ struct CalendarInvite: Sendable {
 
     private struct Property {
         let name: String
-        let value: String
+        var value: String
         var parameters: [String: String] = [:]
 
         init?(_ line: String) {
@@ -184,6 +233,19 @@ struct CalendarInvite: Sendable {
                 let pair = key.split(separator: "=", maxSplits: 1)
                 if pair.count == 2 { parameters[pair[0].uppercased()] = pair[1].trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
             }
+        }
+
+        var person: Person? {
+            guard value.lowercased().hasPrefix("mailto:") else { return nil }
+            let address = value.dropFirst(7).trimmingCharacters(in: .whitespaces).lowercased()
+            guard EventGuest.isAddress(address) else { return nil }
+            let answer: EventGuest.Answer? = switch parameters["PARTSTAT"]?.uppercased() {
+            case "ACCEPTED": .yes
+            case "TENTATIVE": .maybe
+            case "DECLINED": .no
+            default: nil
+            }
+            return Person(address: address, name: String((parameters["CN"] ?? "").prefix(200)), answer: answer)
         }
 
         var isAllDay: Bool { parameters["VALUE"]?.uppercased() == "DATE" || value.count == 8 }
