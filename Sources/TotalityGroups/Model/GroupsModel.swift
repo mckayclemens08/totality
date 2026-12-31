@@ -105,6 +105,9 @@ public final class GroupsModel {
     /// The Docs list is made up for a screenshot, so nothing reads over it.
     @ObservationIgnored var debugDocs = false
     @ObservationIgnored var debugDocsPage: String?
+    /// The made-up database behind "Garden plan", given by the app since Groups can't build one.
+    @ObservationIgnored public var debugDatabaseHistory: SharedRoomHistory?
+    @ObservationIgnored var debugDatabasePage: String?
     @ObservationIgnored public var debugListHistory: SharedRoomHistory?
     @ObservationIgnored var debugDocHistory: SharedRoomHistory?
     @ObservationIgnored var debugDocState = ""

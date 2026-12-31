@@ -137,6 +137,20 @@ extension DatabaseDocView {
                         }
                     }
                 }
+                undated(DatabaseQuery.undated(rows, by: [dateProperty]))
+            }
+        }
+    }
+
+    /// Rows with no date sit under the calendar or timeline, never left out.
+    @ViewBuilder
+    func undated(_ rows: [DBRow]) -> some View {
+        if !rows.isEmpty {
+            Text("No date")
+                .font(Typeface.headline)
+                .foregroundStyle(Theme.current.textPrimary.color)
+            LazyVStack(spacing: Space.s2) {
+                ForEach(rows) { row in listRow(row) }
             }
         }
     }
@@ -196,46 +210,50 @@ extension DatabaseDocView {
             let first = DBDay.date(spans.map(\.start).min()) ?? Date()
             let last = DBDay.date(spans.map(\.end).max()) ?? first
             let cal = Calendar.current
-            let dayCount = min((cal.dateComponents([.day], from: first, to: last).day ?? 0) + 1, 366)
-            let width = Space.s6 + Space.s2
+            let dayCount = max(1, (cal.dateComponents([.day], from: first, to: last).day ?? 0) + 1)
             VStack(alignment: .leading, spacing: Space.s2) {
                 Text("\(first.formatted(.dateTime.month(.abbreviated).day()))–\(last.formatted(.dateTime.month(.abbreviated).day().year()))")
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        HStack(spacing: 0) {
-                            ForEach(0..<dayCount, id: \.self) { offset in
-                                let date = cal.date(byAdding: .day, value: offset, to: first) ?? first
-                                Text("\(cal.component(.day, from: date))")
-                                    .font(Typeface.micro)
-                                    .foregroundStyle(theme.textTertiary.color)
-                                    .frame(width: width)
+                LazyVStack(spacing: 0) {
+                    ForEach(spans) { span in
+                        let from = cal.dateComponents([.day], from: first, to: DBDay.date(span.start) ?? first).day ?? 0
+                        let length = (cal.dateComponents([.day], from: DBDay.date(span.start) ?? first, to: DBDay.date(span.end) ?? first).day ?? 0) + 1
+                        let person = personProperty.flatMap { span.row.value($0) }
+                        if span.id != spans.first?.id { RowLine() }
+                        Button { editing = span.row } label: {
+                            HStack(spacing: Space.s3) {
+                                VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                                    Text(title(span.row)).font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
+                                    if let person {
+                                        Text("@\(person)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                                    }
+                                }
+                                .lineLimit(1)
+                                .frame(width: Space.s8 * 2, alignment: .leading)
+                                GeometryReader { space in
+                                    let day = space.size.width / CGFloat(dayCount)
+                                    let width = max(day * CGFloat(length), Space.s4)
+                                    Capsule()
+                                        .fill(theme.accent.color)
+                                        .frame(width: width, height: Space.s4)
+                                        .offset(x: min(day * CGFloat(from), space.size.width - width))
+                                        .frame(maxHeight: .infinity)
+                                }
                             }
+                            .frame(minHeight: Space.s7)
+                            .contentShape(Rectangle())
                         }
-                        ForEach(spans) { span in
-                            let from = cal.dateComponents([.day], from: first, to: DBDay.date(span.start) ?? first).day ?? 0
-                            let length = (cal.dateComponents([.day], from: DBDay.date(span.start) ?? first, to: DBDay.date(span.end) ?? first).day ?? 0) + 1
-                            Button { editing = span.row } label: {
-                                let person = personProperty.flatMap { span.row.value($0) }.map { " · @\($0)" } ?? ""
-                                Text(title(span.row) + person)
-                                    .font(Typeface.caption)
-                                    .foregroundStyle(theme.accentOn.color)
-                                    .lineLimit(1)
-                                    .padding(.horizontal, Space.s2)
-                                    .frame(width: max(width * CGFloat(min(length, dayCount)), Space.s8 * 2), height: Space.s6, alignment: .leading)
-                                    .background(theme.accent.color, in: Capsule())
-                            }
-                            .buttonStyle(SoftPress())
-                            .padding(.leading, width * CGFloat(min(from, dayCount)))
-                            .accessibilityLabel("\(title(span.row)), \(DBDay.short(span.start) ?? "") to \(DBDay.short(span.end) ?? "")")
-                        }
+                        .buttonStyle(SoftPress())
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(title(span.row)), \(DBDay.short(span.start) ?? "") to \(DBDay.short(span.end) ?? "")\(person.map { ", @\($0)" } ?? "")")
+                        .accessibilityAddTraits(.isButton)
                     }
-                    .padding(Space.s3)
                 }
-                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+                .itemCard()
             }
         }
+        undated(DatabaseQuery.undated(rows, by: [start, dateProperty]))
     }
 }
 

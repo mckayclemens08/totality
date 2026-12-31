@@ -250,6 +250,9 @@ enum ContentSetup {
         let dbRulesBook = DatabaseRulesBook(store: stores.tasks, rootKey: rootKey)
         DatabaseAutomations.shared.rulesBook = dbRulesBook
         Task { @MainActor in await DatabaseAutomations.shared.attachRulesBook(dbRulesBook) }
+        // Personal database views from earlier versions move out of plain settings into the sealed store.
+        let viewsOwner = SharedContainer.signedInAccount
+        Task { await DatabasePersonal.moveOld(into: dbRulesBook, account: viewsOwner) }
         let devices = SystemCalendarSource()
         let google = GoogleCalendars(accounts: googleAccounts(), store: stores.googleCalendar, rootKey: rootKey)
         let home = HomeChoicesBook(store: stores.home, rootKey: rootKey)

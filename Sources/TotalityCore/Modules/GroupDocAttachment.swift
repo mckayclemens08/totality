@@ -11,6 +11,8 @@ extension EnvironmentValues {
     @Entry public var groupDocBlobDownloader: (@Sendable (String) async throws -> Data)? = nil
     /// The group's own menu items for the open doc, such as Access, for a doc whose page has its own header.
     @Entry public var groupDocMenu: AnyView? = nil
+    /// The screen a made-up doc should open on, for pictures. Always nil outside debug samples.
+    @Entry public var docSamplePage: String? = nil
 }
 
 /// Encrypted file attachment referenced inside an end-to-end encrypted group Reader doc.

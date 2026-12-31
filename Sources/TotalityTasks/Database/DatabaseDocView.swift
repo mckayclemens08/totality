@@ -24,6 +24,9 @@ struct DatabaseDocView: View {
     @State var current: DBView
     @State var savedID: UUID?
     @State var personal: [DBView]
+    @State var mine: DatabasePersonal
+    @Environment(\.groupDocMenu) var groupMenu
+    @Environment(\.docSamplePage) var samplePage
     /// The views only editors get, once their own room has been read.
     @State var editorViews = EditorViews.waiting
     /// Why they didn't load, when there's more to say than that.
@@ -37,6 +40,7 @@ struct DatabaseDocView: View {
     @State var editing: DBRow?
     @State var showingProperties = false
     @State var showingSettings = false
+    @State var showingFilter = false
     @State var showingSave = false
     @State var month: Date = Date()
     @State var showingForms = false
@@ -102,12 +106,16 @@ struct DatabaseDocView: View {
         _state = State(initialValue: built)
         let account = SharedContainer.signedInAccount
         personalAccount = account
-        let mine = built.docID.map { Self.loadPersonal($0, account: account) } ?? []
-        _personal = State(initialValue: mine)
+        let mine = built.docID.map {
+            DatabasePersonal.load($0, account: account, book: DatabaseAutomations.shared.rulesBook)
+        } ?? DatabasePersonal()
+        _mine = State(initialValue: mine)
+        _personal = State(initialValue: mine.views)
         let isEditor = accessLevel >= 50 && !replay.isClosed && !replay.isVoided
-        let first = Self.firstView(canEdit: isEditor, shared: built.schema?.views ?? [], personal: mine)
-        _current = State(initialValue: first ?? DBView(name: "All rows"))
-        _savedID = State(initialValue: first?.id)
+        let (first, id) = Self.openingView(canEdit: isEditor, shared: built.schema?.views ?? [], mine: mine,
+                                           properties: built.schema?.properties ?? [])
+        _current = State(initialValue: first)
+        _savedID = State(initialValue: id)
     }
 
     static func firstView(canEdit: Bool, shared: [DBView], personal: [DBView]) -> DBView? {
@@ -198,6 +206,11 @@ struct DatabaseDocView: View {
                 await convert(property, to: kind)
             }
         }
+        #if DEBUG
+        .task { showSample() }
+        #endif
+        .onChange(of: current) { keepPlace() }
+        .onChange(of: savedID) { keepPlace() }
         .onChange(of: canEdit) { _, allowed in
             if !allowed, !personal.contains(where: { $0.id == current.id }) { resetView() }
         }
@@ -206,7 +219,8 @@ struct DatabaseDocView: View {
         }
         .sheet(item: $editing) { row in
             DatabaseRowEditor(row: row, properties: properties, members: state.members, canEdit: canEdit,
-                              isNew: !state.rows.contains { $0.id == row.id }) { action in
+                              isNew: !state.rows.contains { $0.id == row.id },
+                              buttons: buttons, onButton: { await run($0, on: $1) }) { action in
                 await save(row: action)
             }
         }
@@ -269,6 +283,9 @@ struct DatabaseDocView: View {
                                       })
             }
         }
+        .sheet(isPresented: $showingFilter) {
+            DatabaseFilterSheet(view: $current, properties: properties)
+        }
         .sheet(isPresented: $showingSettings) {
             DatabaseViewSettings(view: $current, properties: properties)
         }
@@ -284,7 +301,8 @@ struct DatabaseDocView: View {
 
     private var header: some View {
         let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s1) {
+        return HStack(alignment: .top, spacing: Space.s2) {
+          VStack(alignment: .leading, spacing: Space.s1) {
             Text(state.title)
                 .font(Typeface.title)
                 .foregroundStyle(theme.textPrimary.color)
@@ -292,6 +310,28 @@ struct DatabaseDocView: View {
             Text(groupName.isEmpty ? may : "\(groupName) · \(may.lowercased())")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
+          }
+          Spacer(minLength: 0)
+          HeaderMenu("More", systemImage: "ellipsis") { moreMenu }
+        }
+    }
+
+    @ViewBuilder
+    private var moreMenu: some View {
+        if canEdit || (canComment && !state.forms.isEmpty) {
+            Button("Forms", systemImage: "list.bullet") { showingForms = true }
+        }
+        if canEdit {
+            Button("Rules and buttons", systemImage: "bolt") { showingAutomations = true }
+            Button("Properties", systemImage: "line.3.horizontal.decrease") { showingProperties = true }
+        }
+        ShareFileRow("Export a spreadsheet", item: DatabaseSpreadsheet(title: state.title, text: state.csv()), name: state.title)
+        groupMenu
+        if canEdit, publishing != nil {
+            // Publishing a database is publishing one of its forms.
+            Button("Publish", systemImage: "globe") {
+                if state.forms.count == 1 { publicForm = state.forms.first } else { showingForms = true }
+            }
         }
     }
 
@@ -300,25 +340,13 @@ struct DatabaseDocView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Space.s2) {
                     Menu {
-                        // Decision A16 (X78): only editors get these; nobody else's phone receives them.
-                        if canEdit { editorViewsMenu }
-                        if !personal.isEmpty {
-                            Section("Only you") { ForEach(personal) { view in pick(view) } }
-                        }
                         Button("Search rows", systemImage: "magnifyingglass") {
                             search = search ?? ""
                             later { searchFocused = true }
                         }
-                        Button("Save view…", systemImage: "square.and.arrow.down") { showingSave = true }
-                        if canEdit {
-                            Button("Properties…", systemImage: "line.3.horizontal.decrease") { showingProperties = true }
-                        }
-                        if canEdit || (canComment && !state.forms.isEmpty) {
-                            Button("Forms…", systemImage: "list.bullet.rectangle") { showingForms = true }
-                        }
-                        if canEdit {
-                            Button("Rules and buttons", systemImage: "bolt") { showingAutomations = true }
-                        }
+                        // Decision A16 (X78): only editors get theirs; nobody else's phone receives them.
+                        viewsMenu
+                        Button("Save this view", systemImage: "plus") { showingSave = true }
                         if let saved, isRemovable(saved) {
                             Button("Delete “\(saved.name)”", systemImage: "trash", role: .destructive) {
                                 Task { await remove(view: saved) }
@@ -332,8 +360,8 @@ struct DatabaseDocView: View {
                             .neumorphic(.raised, in: Capsule())
                     }
                     .accessibilityLabel("Views")
-                    HeaderPill("Filter", systemImage: "line.3.horizontal.decrease", isProminent: !current.filters.isEmpty) { showingSettings = true }
-                    HeaderPill("Sort", systemImage: "arrow.up.arrow.down", isProminent: current.sort != nil) { showingSettings = true }
+                    HeaderPill(current.filterTitle(properties), systemImage: "line.3.horizontal.decrease", isProminent: !current.filters.isEmpty) { showingFilter = true }
+                    HeaderPill(current.sortTitle(properties), systemImage: "arrow.up.arrow.down", isProminent: current.sort != nil) { showingSettings = true }
                     HeaderPill("Group", systemImage: "square.grid.3x1.below.line.grid.1x2", isProminent: current.groupBy != nil) { showingSettings = true }
                 }
             }
@@ -344,17 +372,19 @@ struct DatabaseDocView: View {
     }
 
     @ViewBuilder
-    private var editorViewsMenu: some View {
-        let shared = sharedViews
-        if editorViews == .failed {
+    private var viewsMenu: some View {
+        let shared = canEdit ? sharedViews : []
+        let loading = canEdit && editorViews == .waiting && editorStore != nil
+        if canEdit, editorViews == .failed {
             Section("Editors’ views didn’t load") {
                 Button("Try again", systemImage: "exclamationmark.triangle") { Task { await loadEditorViews() } }
-                ForEach(shared) { view in pick(view, isLocked: isEditorsOnly(view)) }
             }
-        } else if !shared.isEmpty || (editorViews == .waiting && editorStore != nil) {
-            Section("Editors") {
-                ForEach(shared) { view in pick(view, isLocked: isEditorsOnly(view)) }
-                if editorViews == .waiting, editorStore != nil { Button("Loading…") {}.disabled(true) }
+        }
+        if !shared.isEmpty || !personal.isEmpty || loading {
+            Section("Views") {
+                ForEach(shared) { view in pick(view, icon: isEditorsOnly(view) ? "lock" : nil) }
+                ForEach(personal) { view in pick(view, icon: "person") }
+                if loading { Button("Loading…") {}.disabled(true) }
             }
         }
     }
@@ -370,12 +400,16 @@ struct DatabaseDocView: View {
     }
 
     @ViewBuilder
-    private func pick(_ view: DBView, isLocked: Bool = false) -> some View {
+    private func pick(_ view: DBView, icon: String?) -> some View {
         let show = {
             current = view
             savedID = view.id
         }
-        if isLocked { Button(view.name, systemImage: "lock", action: show) } else { Button(view.name, action: show) }
+        if let image = view.id == savedID ? "checkmark" : icon {
+            Button(view.name, systemImage: image, action: show)
+        } else {
+            Button(view.name, action: show)
+        }
     }
 
     private func isRemovable(_ view: DBView) -> Bool {
@@ -417,8 +451,16 @@ struct DatabaseDocView: View {
         state = DatabaseState.build(history: replay.sanitizedHistory)
         comments = replay.comments
         if !hadSchema || (before != nil && saved == nil) {
-            if let docID = state.docID { personal = Self.loadPersonal(docID, account: personalAccount) }
-            resetView()
+            if let docID = state.docID {
+                mine = DatabasePersonal.load(docID, account: personalAccount, book: DatabaseAutomations.shared.rulesBook)
+                personal = mine.views
+            }
+            // The first copy to arrive opens where the person was; a view that was deleted gives way.
+            if hadSchema {
+                resetView()
+            } else {
+                (current, savedID) = Self.openingView(canEdit: canEdit, shared: sharedViews, mine: mine, properties: properties)
+            }
         } else if let before, current == before, let after = saved {
             current = after
         }
@@ -509,6 +551,22 @@ struct DatabaseDocView: View {
             guard await send(post(size)) else { return false }
             left.subtract(waiting.prefix(size).map(\.id))
         }
+    }
+
+    /// This database's button rules, for a row's page.
+    var buttons: [DBAutomation] {
+        guard canEdit, let docID = state.docID else { return [] }
+        return DatabaseAutomations.shared.rules(for: docID).filter { $0.trigger == .button }
+    }
+
+    /// A button rule on one row. Gives the row as it is now, or nil if it couldn't be saved.
+    func run(_ button: DBAutomation, on id: UUID) async -> DBRow? {
+        guard canEdit, let docID = state.docID, let row = state.rows.first(where: { $0.id == id }),
+              let next = button.buttonChanges([row]).first else { return nil }
+        var post = DatabasePost(kind: .dbRows, docID: docID, rows: [next])
+        post.editsOnly = true
+        post.changed = [row.id.uuidString: next.cells(changedFrom: row)]
+        return await send(post) ? next : nil
     }
 
     /// Opens the next sheet once the one closing has gone.
@@ -672,31 +730,54 @@ struct DatabaseDocView: View {
         savedID = next?.id
     }
 
-    // MARK: - Views kept on this iPhone
+    // MARK: - The person's own views and place
 
-    static func personalKey(_ docID: UUID, account: String) -> String {
-        "database.views.\(account).\(docID.uuidString)"
-    }
+    static func personalKey(_ docID: UUID, account: String) -> String { "database.views.\(account).\(docID.uuidString)" }
 
+    /// The plain views earlier versions kept, moving any from before accounts to this one.
     static func loadPersonal(_ docID: UUID, account: String?, defaults: UserDefaults = .standard) -> [DBView] {
-        guard let account, !account.isEmpty else { return [] }
-        let key = personalKey(docID, account: account)
-        // Views saved before accounts were in the key move to the first account that opens the database,
-        // then the old key is removed so no other account can see them.
-        let legacy = "database.views.\(docID.uuidString)"
-        if defaults.data(forKey: key) == nil, let old = defaults.data(forKey: legacy) {
-            defaults.set(old, forKey: key)
-        }
-        defaults.removeObject(forKey: legacy)
-        guard let data = defaults.data(forKey: key),
-              let views = try? JSONDecoder().decode([DBView].self, from: data) else { return [] }
-        return Array(views.prefix(DBLimits.views))
+        DatabasePersonal.load(docID, account: account, book: nil, defaults: defaults).views
     }
 
     func storePersonal() {
-        guard let docID = state.docID, let personalAccount, !personalAccount.isEmpty,
-              personalAccount == SharedContainer.signedInAccount else { return }
-        UserDefaults.standard.set(try? JSONEncoder().encode(personal), forKey: Self.personalKey(docID, account: personalAccount))
+        mine.keep(views: personal)
+        keepMine()
+    }
+
+    /// Remembers the view on screen, so the database opens on it again.
+    func keepPlace() {
+        // A made-up database leaves nothing behind.
+        guard state.isComplete, !accessLost, samplePage == nil else { return }
+        if let last = mine.last, last.current == current, last.savedID == savedID { return }
+        mine.last = DatabasePersonal.Place(current: current, savedID: savedID, asEditor: canEdit, edited: current != saved, at: Date())
+        keepMine()
+    }
+
+    func setHidden(_ columns: Set<String>) {
+        mine.hidden = DatabasePersonal.Hidden(columns: columns.sorted(), at: Date())
+        keepMine()
+    }
+
+    var hiddenColumns: Set<String> { Set(mine.hidden?.columns ?? []) }
+
+    private func keepMine() {
+        guard let docID = state.docID, let personalAccount, personalAccount == SharedContainer.signedInAccount,
+              let book = DatabaseAutomations.shared.rulesBook else { return }
+        let value = mine
+        Task { try? await book.keep(docID, value) }
+    }
+
+    /// The view a database opens on: the last one, else the first saved.
+    static func openingView(canEdit: Bool, shared: [DBView], mine: DatabasePersonal, properties: [DBProperty]) -> (DBView, UUID?) {
+        if let last = mine.last, canEdit || !last.asEditor {
+            // A saved view left as it was follows changes made to it since.
+            if !last.edited, let now = ((canEdit ? shared : []) + mine.views).first(where: { $0.id == last.savedID }) {
+                return (now.droppingMissing(properties), now.id)
+            }
+            return (last.current.droppingMissing(properties), last.savedID)
+        }
+        let first = firstView(canEdit: canEdit, shared: shared, personal: mine.views)
+        return (first ?? DBView(name: "All rows"), first?.id)
     }
 }
 

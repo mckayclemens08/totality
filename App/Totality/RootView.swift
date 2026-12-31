@@ -3896,6 +3896,8 @@ struct RootView: View {
                     }
                     groups?.docHosts[.list] = TasksGroupDocHost()
                     if groups?.debugListHistory == nil { groups?.debugListHistory = try? TasksSample.packingHistory() }
+                    groups?.docHosts[.database] = DatabaseGroupDocHost()
+                    if groups?.debugDatabaseHistory == nil { groups?.debugDatabaseHistory = try? DatabaseSample.gardenHistory() }
                     groups?.applyDebugDocs(state: (requestedDebugLaunch?.state ?? launch.state).rawValue, page: page)
                 }
             }

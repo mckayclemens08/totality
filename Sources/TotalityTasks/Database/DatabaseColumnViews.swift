@@ -101,6 +101,10 @@ extension DatabaseDocView {
         if [.select, .person, .checkbox, .text].contains(property.kind) {
             Button("Group by this", systemImage: "square.stack") { current.groupBy = property.id }
         }
+        // Only your own table: nobody else loses the column.
+        if !isTitle {
+            Button("Hide", systemImage: "eye.slash") { setHidden(hiddenColumns.union([property.id.uuidString])) }
+        }
     }
 }
 
