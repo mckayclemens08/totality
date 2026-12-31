@@ -190,6 +190,8 @@ public struct CalendarEvent: Identifiable, Codable, Sendable, Hashable {
     /// People invited by email. All three are optional, so events saved by older versions still read,
     /// and older versions read these.
     var guests: [EventGuest]?
+    /// Whether anyone else is on it, so a change Ask makes can say they won't be told.
+    public var hasGuests: Bool { !(guests ?? []).isEmpty }
     /// Who sent the invitation: the person's own address for guests they invited.
     var organizer: String?
     var inviteSequence: Int?

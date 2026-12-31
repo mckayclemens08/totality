@@ -826,17 +826,21 @@ public final class AIModel {
             return
         }
         proposal.body = body
+        proposal.metadata["failed"] = nil
         approving.insert(proposal.id)
         defer { approving.remove(proposal.id) }
         do {
             let execution = try await perform(proposal, editedBody: body, bridge: bridge)
             if proposal.kind.isReversible {
                 let applied = AIPlan.Applied(stepID: proposal.id, result: execution.result, undo: execution.undo)
-                await complete(AIPlan(steps: [proposal], followUps: []), applied: [applied], messageID: messageID)
+                var plan = AIPlan(steps: [proposal], followUps: [])
+                plan.applied = [applied]
+                await complete(plan, messageID: messageID)
                 return
             }
             let resultText = execution.result
             proposal.status = .approved
+            proposal.metadata["result"] = resultText
             if let currentIndex = messages.firstIndex(where: { $0.id == messageID }) {
                 messages[currentIndex].proposal = proposal
                 await persistMessages()
@@ -844,6 +848,11 @@ public final class AIModel {
             await updateActivity(id: proposal.id, result: resultText, outcome: .ok)
         } catch {
             notice = error.localizedDescription
+            proposal.metadata["failed"] = error.localizedDescription
+            if let currentIndex = messages.firstIndex(where: { $0.id == messageID }), messages[currentIndex].proposal != nil {
+                messages[currentIndex].proposal = proposal
+                await persistMessages()
+            }
         }
     }
 
@@ -1136,12 +1145,17 @@ public final class AIModel {
 
     /// Applies every reversible step of a plan together. If one fails, the ones already applied are
     /// put back, so a plan changes everything or nothing.
+    /// Runs the steps that can be undone, or, after some failed, only those again. One that fails leaves
+    /// the others done and says which it was.
     public func approvePlan(messageID: UUID) async {
         guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
-              var plan = messages[index].plan, plan.status == .pending, plan.isValid,
-              !approving.contains(messageID) else { return }
-        guard plan.steps.allSatisfy({ mayApprove($0) }) else {
-            notice = plan.steps.allSatisfy({ grantedProposeModules.contains($0.module) })
+              var plan = messages[index].plan, plan.isValid, !approving.contains(messageID) else { return }
+        let failedIDs = Set((plan.failed ?? []).map(\.stepID))
+        let retrying = !failedIDs.isEmpty && (plan.status == .applied || plan.status == .failed)
+        guard plan.status == .pending || retrying else { return }
+        let steps = retrying ? plan.steps.filter { failedIDs.contains($0.id) } : plan.steps
+        guard steps.allSatisfy({ mayApprove($0) }) else {
+            notice = steps.allSatisfy({ grantedProposeModules.contains($0.module) })
                 ? "Ask can’t read something this came from anymore. Turn it back on in Access, or ask again."
                 : "Allow proposals for each module in this plan before approving it."
             return
@@ -1152,37 +1166,69 @@ public final class AIModel {
         }
         approving.insert(messageID)
         defer { approving.remove(messageID) }
+        undoTasks[messageID]?.cancel()
+        undoTasks[messageID] = nil
         var applied: [AIPlan.Applied] = []
-        for step in plan.steps {
+        var failed: [AIPlan.Applied] = []
+        for step in steps {
+            guard !closed, !Task.isCancelled, steps.allSatisfy({ mayApprove($0) }) else {
+                // Access taken back part way: this yes no longer stands, so what it did goes back.
+                let failures = await reverse(applied, in: plan, bridge: bridge)
+                plan.status = plan.applied.isEmpty ? .failed : .applied
+                plan.undoUntil = nil
+                plan.failed = nil
+                plan.followUps = []
+                plan.receipt = failures.isEmpty
+                    ? "\(plan.applied.isEmpty ? "Nothing was changed." : "Nothing more was changed.") Access changed during the plan."
+                    : "Couldn’t undo: \(names(failures, in: plan)). Access changed during the plan."
+                await save(plan, messageID: messageID)
+                for step in steps { await updateActivity(id: step.id, result: failures.contains(step.id) ? "Couldn’t undo" : "Not applied", outcome: failures.contains(step.id) ? .info : .declined) }
+                return
+            }
             do {
-                guard !closed, !Task.isCancelled, plan.steps.allSatisfy({ mayApprove($0) }) else {
-                    throw AISourceBridgeError.failed("Access changed during the plan.")
-                }
                 let execution = try await perform(step, editedBody: nil, bridge: bridge)
                 applied.append(AIPlan.Applied(stepID: step.id, result: execution.result, undo: execution.undo))
             } catch {
-                let failures = await reverse(applied, in: plan, bridge: bridge)
-                plan.status = .failed
-                plan.followUps = []
-                plan.receipt = failures.isEmpty
-                    ? "Nothing was changed. \(error.localizedDescription)"
-                    : "Couldn’t undo: \(plan.steps.filter { failures.contains($0.id) }.map(\.body).joined(separator: ", ")). \(error.localizedDescription)"
-                await save(plan, messageID: messageID)
-                for step in plan.steps { await updateActivity(id: step.id, result: failures.contains(step.id) ? "Couldn’t undo" : "Not applied", outcome: failures.contains(step.id) ? .info : .declined) }
-                return
+                failed.append(AIPlan.Applied(stepID: step.id, result: error.localizedDescription, undo: nil))
             }
         }
-        await complete(plan, applied: applied, messageID: messageID)
+        let stillOpen = plan.undoUntil.map { clock() <= $0 } ?? false
+        if !stillOpen { for i in plan.applied.indices { plan.applied[i].settled = true } }
+        plan.applied += applied
+        plan.failed = failed.isEmpty ? nil : failed
+        for item in failed { await updateActivity(id: item.stepID, result: "Not applied", outcome: .declined) }
+        if applied.isEmpty, !(stillOpen && plan.canUndo) {
+            plan.status = plan.applied.isEmpty ? .failed : .applied
+            plan.undoUntil = nil
+            plan.receipt = receipt(for: plan)
+            await save(plan, messageID: messageID)
+            if plan.status == .applied { await offerFollowUps(messageID: messageID) }
+        } else {
+            await complete(plan, messageID: messageID, new: applied)
+        }
     }
 
-    private func complete(_ original: AIPlan, applied: [AIPlan.Applied], messageID: UUID) async {
+    private func names(_ ids: Set<UUID>, in plan: AIPlan) -> String {
+        plan.steps.filter { ids.contains($0.id) }.map(\.body).joined(separator: ", ")
+    }
+
+    private func receipt(for plan: AIPlan) -> String {
+        let done = plan.applied.count
+        let lead = done == 0 ? "Nothing was changed." : done == 1 ? "1 change applied" : "\(done) changes applied"
+        let problems = (plan.failed ?? []).compactMap { item in
+            plan.steps.first { $0.id == item.stepID }.map { "Couldn’t do “\($0.body)”: \(item.result)" }
+        }
+        guard !problems.isEmpty else { return lead }
+        return ([done == 0 ? lead : lead + "."] + problems).joined(separator: " ")
+    }
+
+    private func complete(_ original: AIPlan, messageID: UUID, new: [AIPlan.Applied]? = nil) async {
         var plan = original
-        plan.applied = applied
         plan.status = .applied
         plan.undoUntil = clock().addingTimeInterval(AIPlan.undoWindow)
-        plan.receipt = applied.count == 1 ? "1 change applied" : "\(applied.count) changes applied"
+        plan.receipt = receipt(for: plan)
         await save(plan, messageID: messageID)
-        for item in applied { await updateActivity(id: item.stepID, result: item.result, outcome: .ok) }
+        for item in new ?? plan.applied { await updateActivity(id: item.stepID, result: item.result, outcome: .ok) }
         undoTasks[messageID]?.cancel()
         undoTasks[messageID] = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(AIPlan.undoWindow))
@@ -1201,12 +1247,15 @@ public final class AIModel {
         defer { approving.remove(messageID) }
         undoTasks[messageID]?.cancel()
         undoTasks[messageID] = nil
-        let failures = await reverse(plan.applied, in: plan, bridge: bridge)
+        let settled = plan.applied.contains { $0.settled == true }
+        let failures = await reverse(plan.applied.filter { $0.settled != true }, in: plan, bridge: bridge)
         plan.status = .undone
+        plan.failed = nil
         plan.undoUntil = nil
         let dropped = plan.followUps.count
         plan.followUps = []
-        plan.receipt = (failures.isEmpty ? "Undone. Nothing from this plan is left." : "Couldn’t undo: \(plan.steps.filter { failures.contains($0.id) }.map(\.body).joined(separator: ", ")).")
+        plan.receipt = (!failures.isEmpty ? "Couldn’t undo: \(names(failures, in: plan))."
+                        : settled ? "Undone. Earlier changes stay." : "Undone. Nothing from this plan is left.")
             + (dropped > 0 ? " The \(dropped == 1 ? "message wasn't" : "messages weren't") drafted." : "")
         await save(plan, messageID: messageID)
         for step in plan.steps { await updateActivity(id: step.id, result: failures.contains(step.id) ? "Couldn’t undo" : "Undone", outcome: failures.contains(step.id) ? .info : .declined) }
@@ -1225,7 +1274,13 @@ public final class AIModel {
     func finishUndoWindow(messageID: UUID) async {
         undoTasks[messageID] = nil
         guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
-              var plan = messages[index].plan, plan.status == .applied, plan.undoUntil != nil else { return }
+              let waiting = messages[index].plan, waiting.status == .applied, waiting.undoUntil != nil else { return }
+        await offerFollowUps(messageID: messageID)
+    }
+
+    private func offerFollowUps(messageID: UUID) async {
+        guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
+              var plan = messages[index].plan else { return }
         let followUps = plan.followUps.filter { mayApprove($0) && $0.isValid(body: $0.body) }
         let conversation = messages[index].conversationID
         plan.undoUntil = nil
@@ -1258,6 +1313,13 @@ public final class AIModel {
             } catch { failures.insert(item.stepID) }
         }
         return failures
+    }
+
+    /// What a new time for an event runs into, when Ask may read the calendar.
+    public func overlapNote(for action: AIProposedAction) -> String? {
+        guard action.status == .pending, [.moveCalendarEvent, .createCalendarEvent].contains(action.kind),
+              grants[.calendar]?.read == true, let grant = grants[.calendar] else { return nil }
+        return bridge?.overlapping(action, access: AIReadAccess(grant: grant, mailGrant: grants[.mail]))
     }
 
     private func save(_ plan: AIPlan, messageID: UUID) async {

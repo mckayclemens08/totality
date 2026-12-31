@@ -260,31 +260,25 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
     /// The approve button's words.
     public var approveLabel: String {
         switch self {
-        case .replyEmail, .newEmail: "Approve and send"
-        case .sendMessage: "Approve and send"
-        case .deleteCalendarEvent: "Delete event"
-        case .createTask: "Approve task"
+        case .replyEmail, .newEmail, .sendMessage, .sendPhotos: "Send"
+        case .deleteCalendarEvent: "Delete"
+        case .createTask, .createCalendarEvent: "Add"
         case .completeTask: "Mark done"
         case .rescheduleTask: "Reschedule"
-        case .createCalendarEvent: "Add event"
-        case .moveCalendarEvent: "Move event"
-        case .saveReaderNote: "Save note"
-        case .scheduleReview: "Approve schedule"
-        case .watchReply: "Approve follow-up"
+        case .moveCalendarEvent, .moveTasks: "Move"
+        case .saveReaderNote, .saveBookmark, .logFood, .setHealthGoal: "Save"
+        case .scheduleReview: "Schedule"
+        case .watchReply: "Watch"
         case .setAlarm: "Set alarm"
-        case .startTimer: "Start timer"
+        case .startTimer: "Start"
         case .queueTrack: "Play next"
-        case .draftPost: "Approve and post"
-        case .findGroupTime, .requestGroupUpdate, .askGroupSources: "Review in Groups"
-        case .saveBookmark: "Save bookmark"
-        case .moveTasks: "Move tasks"
-        case .shareDoc: "Share doc"
-        case .sendPhotos: "Send photos"
-        case .replyPost: "Post reply"
-        case .playNow: "Play now"
-        case .toggleAlarm: "Change alarm"
+        case .draftPost: "Post"
+        case .findGroupTime, .requestGroupUpdate, .askGroupSources: "Review"
+        case .shareDoc: "Share"
+        case .replyPost: "Reply"
+        case .playNow: "Play"
+        case .toggleAlarm: "Change"
         case .callPerson: "Call"
-        case .logFood, .setHealthGoal: "Save to Health"
         }
     }
 }
@@ -392,13 +386,39 @@ public struct AIProposedAction: Codable, Sendable, Equatable, Identifiable {
     /// What approving means for other people, said before anything leaves the iPhone.
     public var consequence: String? {
         switch kind {
-        case .deleteCalendarEvent: "Deletes when you approve. This can't be undone here."
+        case .deleteCalendarEvent:
+            metadata["guests"] == "1" ? "Guests won't be told. This can't be undone here." : "Deletes when you approve. This can't be undone here."
+        case .moveCalendarEvent where metadata["guests"] == "1": "Guests won't be told."
         case .shareDoc: "Your private copy moves to Recently deleted in Reader. Lowering access later does not erase copies \(recipientOrTarget ?? "they") already received."
         case .sendPhotos: "Photos are encrypted on this iPhone before upload. A sent photo can't be unsent here."
         case .replyPost: metadata["public"] == "1" ? "Public replies are not encrypted, and anyone can read them." : "Sends when you approve. It can't be unsent."
         case .callPerson: "Standard phone calls are not end-to-end encrypted."
         default: kind.isOutward ? "Sends when you approve. It can't be unsent." : nil
         }
+    }
+
+    /// What the card is for and who it reaches, said first.
+    public var heading: String {
+        let who = recipientOrTarget ?? ""
+        switch kind {
+        case .replyEmail, .newEmail: return "Mail to \(who.isEmpty ? recipientEmail : who)"
+        case .sendMessage where !who.isEmpty: return "Message to \(who)"
+        case .sendPhotos where !who.isEmpty: return "Send \(body) to \(who)"
+        case .callPerson where !who.isEmpty: return "Call \(who)"
+        case .replyPost where !who.isEmpty: return "Reply to \(who)"
+        case .shareDoc where !who.isEmpty: return "Share with \(who)"
+        default: return title.hasSuffix("?") ? String(title.dropLast()) : title
+        }
+    }
+
+    /// Why the last yes didn't go through. The card stays, to try again or turn down.
+    public var failure: String? { status == .pending ? metadata["failed"] : nil }
+
+    /// What the sending module said became of it, such as "Sent" or "Waiting in the Outbox".
+    public var outcome: String? {
+        guard status == .approved, let result = metadata["result"] else { return nil }
+        let words = result.replacingOccurrences(of: "Approved · ", with: "")
+        return words.prefix(1).uppercased() + words.dropFirst()
     }
 
     /// Why Ask proposed this: the person's own request and the items it resolved against.
@@ -434,6 +454,8 @@ public struct AIPlan: Codable, Sendable, Equatable {
         public let stepID: UUID
         public let result: String
         public let undo: [String: String]?
+        /// Applied before a Try again that came after its Undo time ran out, so Undo leaves it.
+        var settled: Bool? = nil
     }
 
     public enum Status: String, Codable, Sendable {
@@ -446,6 +468,11 @@ public struct AIPlan: Codable, Sendable, Equatable {
     public var applied: [Applied]
     public var undoUntil: Date?
     public var receipt: String?
+    /// Steps that didn't happen, with why. Try again runs only these.
+    public var failed: [Applied]?
+
+    /// Whether Undo has anything to put back.
+    public var canUndo: Bool { applied.contains { $0.settled != true && $0.undo != nil } }
 
     public init(steps: [AIProposedAction], followUps: [AIProposedAction]) {
         self.steps = steps

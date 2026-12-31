@@ -467,29 +467,34 @@ public struct AIHomeView: View {
         let theme = Theme.current
         let isEditing = editingProposalID == messageID
         let moduleName = model.grants[proposal.module]?.name ?? proposal.module.rawValue.capitalized
-        let label = Text("Proposed · \(moduleName)")
+        let label = Text(proposal.heading)
             .font(Typeface.tileLabel)
-            .tracking(Typeface.tileLabelTracking)
-            .textCase(.uppercase)
             .foregroundStyle(theme.textSecondary.color)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
         return VStack(alignment: .leading, spacing: Space.s2) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Space.s2) {
-                    label.fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 0)
-                    GlassChip(statusBadge(proposal.status))
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    label
-                    GlassChip(statusBadge(proposal.status), wraps: true)
+            if proposal.status == .pending {
+                label
+            } else {
+                let badge = proposal.outcome ?? statusBadge(proposal.status)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.s2) {
+                        label.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 0)
+                        GlassChip(badge)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        label
+                        GlassChip(badge, wraps: true)
+                    }
                 }
             }
             if isEditing {
                 WritingBox("Edit proposal", text: $editedBody, height: Space.s8 + Space.s6)
                 PlainEditorBar(text: $editedBody, mentions: false)
-            } else {
-                Text(proposal.kind == .callPerson ? "Call \(proposal.recipientOrTarget ?? "")" : proposal.body)
+            } else if proposal.kind != .callPerson, proposal.kind != .sendPhotos {
+                Text(proposal.body)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -508,42 +513,31 @@ public struct AIHomeView: View {
             if proposal.kind == .sendPhotos, model.grantedReadModules.contains(.photos) {
                 photoPicks(messageID: messageID, proposal: proposal)
             }
-            HStack(spacing: Space.s2) {
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    if proposal.kind != .callPerson { Text(proposal.title) }
-                    if proposal.kind == .replyPost { Text("Not a new post") }
-                    if let mailbox = proposal.metadata["mailbox"] {
-                        Text("From \(mailbox)")
-                    }
-                    if proposal.kind == .scheduleReview, let subject = proposal.metadata["subject"] {
-                        Text(subject)
-                    }
-                    if proposal.kind == .replyEmail || proposal.kind == .newEmail {
-                        let subject = proposal.metadata["subject"] ?? proposal.subtitle ?? "Reply"
-                        Text("To \(proposal.recipientEmail) · \(subject)")
-                    } else if proposal.kind == .callPerson {
-                        Text([proposal.body, proposal.subtitle].compactMap { $0 }.joined(separator: " · "))
-                    } else if let recipient = proposal.recipientOrTarget, recipient != moduleName {
-                        Text("To \(recipient)" + (proposal.subtitle.map { " · \($0)" } ?? ""))
-                    } else if let subtitle = proposal.subtitle {
-                        Text(subtitle)
-                    }
+            VStack(alignment: .leading, spacing: Space.s1) {
+                if proposal.kind == .replyPost { Text("Not a new post") }
+                if let mailbox = proposal.metadata["mailbox"] {
+                    Text("From \(mailbox)")
                 }
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if proposal.status == .pending, proposal.kind.isEditable {
-                    HeaderPill(isEditing ? "Cancel edit" : "Edit") {
-                        if isEditing {
-                            editingProposalID = nil
-                        } else {
-                            editedBody = proposal.body
-                            editingProposalID = messageID
-                        }
-                    }
+                if proposal.kind == .scheduleReview, let subject = proposal.metadata["subject"] {
+                    Text(subject)
                 }
+                if proposal.kind == .replyEmail || proposal.kind == .newEmail {
+                    let subject = proposal.metadata["subject"] ?? proposal.subtitle ?? "Reply"
+                    Text("To \(proposal.recipientEmail) · \(subject)")
+                } else if proposal.kind == .callPerson {
+                    Text([proposal.body, proposal.subtitle].compactMap { $0 }.joined(separator: " · "))
+                } else if [.sendMessage, .sendPhotos, .replyPost, .shareDoc].contains(proposal.kind) {
+                    if let subtitle = proposal.subtitle { Text(subtitle) }
+                } else if let recipient = proposal.recipientOrTarget, recipient != moduleName {
+                    Text("To \(recipient)" + (proposal.subtitle.map { " · \($0)" } ?? ""))
+                } else if let subtitle = proposal.subtitle {
+                    Text(subtitle)
+                }
+                if let overlap = model.overlapNote(for: proposal) { Text(overlap) }
             }
+            .font(Typeface.caption)
+            .foregroundStyle(theme.textSecondary.color)
+            .fixedSize(horizontal: false, vertical: true)
             if let reason = proposal.reason {
                 Text(reason)
                     .font(Typeface.caption)
@@ -556,12 +550,18 @@ public struct AIHomeView: View {
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let failure = proposal.failure {
+                Label(failure, systemImage: "exclamationmark.triangle")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if proposal.status == .pending {
-                let actions = dynamicTypeSize.isAccessibilitySize || proposal.kind.requiresExplicitSendWarning
+                let actions = dynamicTypeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(spacing: Space.s2))
                     : AnyLayout(HStackLayout(spacing: Space.s2))
                 actions {
-                    HeaderPill(proposal.kind.approveLabel, isProminent: true, expands: true) {
+                    HeaderPill(proposal.failure == nil ? proposal.kind.approveLabel : "Try again", isProminent: true, expands: true) {
                         let overrideBody = isEditing ? editedBody : nil
                         editingProposalID = nil
                         Task {
@@ -569,10 +569,22 @@ public struct AIHomeView: View {
                             await model.approve(messageID: messageID, editedBody: overrideBody)
                         }
                     }
-                    HeaderPill("Decline", expands: true) {
+                    if proposal.kind.isEditable {
+                        HeaderPill(isEditing ? "Cancel" : "Edit", expands: true) {
+                            if isEditing {
+                                editingProposalID = nil
+                            } else {
+                                editedBody = proposal.body
+                                editingProposalID = messageID
+                            }
+                        }
+                        .accessibilityLabel(isEditing ? "Cancel edit" : "Edit")
+                    }
+                    HeaderPill("No", expands: true) {
                         editingProposalID = nil
                         Task { await model.decline(messageID: messageID) }
                     }
+                    .accessibilityLabel("No, don’t do it")
                 }
             }
         }
@@ -612,14 +624,15 @@ public struct AIHomeView: View {
                     .textCase(.uppercase)
                     .foregroundStyle(theme.textSecondary.color)
                 Spacer(minLength: 0)
-                GlassChip(planBadge(plan.status))
+                GlassChip(plan.status == .applied && plan.failed?.isEmpty == false ? "Partly done" : planBadge(plan.status))
             }
             ForEach(plan.steps) { step in
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text("\(model.grants[step.module]?.name ?? step.module.rawValue.capitalized) · \(step.body)")
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
-                    if let detail = step.subtitle {
+                    ForEach([step.subtitle, plan.status == .pending ? model.overlapNote(for: step) : nil,
+                             plan.status == .pending ? step.consequence : nil].compactMap { $0 }, id: \.self) { detail in
                         Text(detail)
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
@@ -651,16 +664,16 @@ public struct AIHomeView: View {
                 let actions = dynamicTypeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(spacing: Space.s2)) : AnyLayout(HStackLayout(spacing: Space.s2))
                 actions {
-                    HeaderPill("Approve reversible steps", isProminent: true, expands: true) {
+                    HeaderPill(plan.steps.count == 1 ? "Do it" : "Do all \(plan.steps.count)", isProminent: true, expands: true) {
                         Task {
                             guard canUse() else { return }
                             await model.approvePlan(messageID: messageID)
                         }
                     }
-                    HeaderPill("Decline", expands: true) { Task { await model.declinePlan(messageID: messageID) } }
+                    HeaderPill("No", expands: true) { Task { await model.declinePlan(messageID: messageID) } }
                 }
             case .applied:
-                if let until = plan.undoUntil {
+                if let until = plan.undoUntil, plan.canUndo {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         let left = Int(until.timeIntervalSince(context.date).rounded(.up))
                         if left > 0 {
@@ -672,6 +685,14 @@ public struct AIHomeView: View {
                 }
             default:
                 EmptyView()
+            }
+            if plan.failed?.isEmpty == false, plan.status == .applied || plan.status == .failed {
+                HeaderPill("Try again", systemImage: "arrow.clockwise", expands: true) {
+                    Task {
+                        guard canUse() else { return }
+                        await model.approvePlan(messageID: messageID)
+                    }
+                }
             }
         }
         .padding(Space.s4)
