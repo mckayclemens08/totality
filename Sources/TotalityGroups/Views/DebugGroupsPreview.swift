@@ -174,7 +174,8 @@ public enum DebugGroupsPreview {
             guard let body = try? post.1.encoded() else { return nil }
             return .post(id: "forum\(index)", sender: post.0, date: .now.addingTimeInterval(Double(index - 100) * 60), body: body)
         }
-        return SharedRoomHistory(events: events, members: talkingGroup.members.map { SharedRoomMember(username: $0.username, level: $0.role.rawValue) },
+        let levels = Dictionary(uniqueKeysWithValues: talkingGroup.members.map { ($0.username, $0.role.rawValue) })
+        return SharedRoomHistory(events: [.roles(levels)] + events, members: talkingGroup.members.map { SharedRoomMember(username: $0.username, level: $0.role.rawValue) },
                                  isEncrypted: true)
     }
 

@@ -3807,7 +3807,8 @@ struct RootView: View {
     private func applyDebugState(_ launch: DebugScreenLaunch) {
         // After the sample below, every time it's applied.
         defer {
-            if launch.module == .groups, let page = launch.scrollPosition {
+            if launch.module == .groups {
+                let page = launch.scrollPosition ?? "group"
                 if page == "gchat" {
                     messages.managedChats["sample-gchat"] = "#general"
                     messages.earlierRooms["sample-gchat"] = "sample-earlier"
