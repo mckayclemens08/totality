@@ -44,6 +44,8 @@ public final class WebTab: Identifiable {
     /// Where this tab is, for a tab that hasn't made its page yet.
     public var address: URL?
     public var savedTitle = ""
+    /// A small picture of the page, for the tab grid. Private tabs never have one.
+    public var preview: Data?
 
     public init(id: UUID = UUID(), isPrivate: Bool = false) {
         self.id = id
@@ -117,6 +119,8 @@ public final class WebModel {
     @ObservationIgnored private var blockingStarted = false
     @ObservationIgnored private var searching: Task<Void, Never>?
     private var settings = WebSettings()
+    /// The day the blocking list in use was made. Nil while there's none.
+    public private(set) var blockingListDate: Date?
     /// Who things are kept for. Nil for anyone else, and then nothing is.
     private var account: String?
     @ObservationIgnored private var dataStore: WKWebsiteDataStore?
@@ -215,12 +219,22 @@ public final class WebModel {
     public var keepsNothing: Bool { vault != nil && isLoaded && account == nil }
 
     private func startBlocking() {
-        guard let blocker, !blockingStarted else { return }
+        guard let blocker else { return }
+        let first = !blockingStarted
         blockingStarted = true
         Task { [weak self] in
-            await blocker.prepare()
-            for tab in self?.tabs ?? [] { tab.page?.rules = blocker.rules }
+            if first {
+                await blocker.prepare()
+                self?.use(blocker)
+            }
+            // The list in use stays in force while a newer one is fetched and compiled.
+            if await blocker.refresh() { self?.use(blocker) }
         }
+    }
+
+    private func use(_ blocker: WebBlocker) {
+        blockingListDate = blocker.listDate
+        for tab in tabs { tab.page?.rules = blocker.rules }
     }
 
     private func restoreTabs(_ saved: WebSavedTabs) {
@@ -229,6 +243,7 @@ public final class WebModel {
             let restored = WebTab(id: tab.id)
             restored.address = tab.url
             restored.savedTitle = tab.title
+            restored.preview = tab.preview
             restored.showing = .page
             return restored
         }
@@ -269,6 +284,13 @@ public final class WebModel {
         tabsChanged()
     }
 
+    /// Goes to an open tab from the start page, dropping the blank tab that was showing it.
+    public func resume(_ tab: WebTab) {
+        let blank = current
+        select(tab)
+        if blank.id != tab.id, blank.showing == .start, blank.page == nil, !blank.isPrivate { close(blank) }
+    }
+
     public func select(_ tab: WebTab) {
         currentID = tab.id
         wakeCurrent()
@@ -304,7 +326,7 @@ public final class WebModel {
     var savedTabs: WebSavedTabs {
         let kept = tabs.filter { !$0.isPrivate && $0.showing == .page }.compactMap { tab -> WebSavedTabs.Tab? in
             guard let url = tab.page?.url ?? tab.address else { return nil }
-            return WebSavedTabs.Tab(id: tab.id, url: url, title: tab.title)
+            return WebSavedTabs.Tab(id: tab.id, url: url, title: tab.title, preview: tab.preview)
         }
         return WebSavedTabs(tabs: kept, current: kept.contains { $0.id == currentID } ? currentID : nil)
     }
@@ -599,7 +621,10 @@ public final class WebModel {
             .map { SearchHit(module: .web, itemID: $0.url.absoluteString, title: $0.title.isEmpty ? ($0.url.host() ?? $0.url.absoluteString) : $0.title, detail: $0.url.host(), date: $0.updatedAt) }
     }
 
-    @ObservationIgnored private var visiting: UUID?
+    private var visiting: UUID?
+
+    /// The tab on screen was opened by a link from another part of the app, and closes on Done.
+    public var isFromLink: Bool { visiting == currentID }
 
     /// Going somewhere else in a tab opened for one page makes it the person's own.
     private func keepTab() {
@@ -664,6 +689,11 @@ public final class WebModel {
         page.onVisit = { [weak self, weak tab] url, title in
             guard let self, let tab else { return }
             self.visited(url, title: title, in: tab)
+        }
+        page.onPreview = tab.isPrivate ? nil : { [weak self, weak tab] data in
+            guard let self, let tab, self.tabs.contains(where: { $0 === tab }) else { return }
+            tab.preview = data
+            self.tabsChanged()
         }
         page.onNewTab = { [weak self, weak tab] configuration, _ in
             guard let self, let tab else { return nil }
@@ -783,4 +813,59 @@ public final class WebModel {
         let tab = current
         return tab.showing == .page ? tab.page?.canGoForward == true : tab.page?.url != nil
     }
+
+    #if DEBUG
+    /// Invented pages and bookmarks for photographs. Nothing is fetched, and with no account nothing is kept.
+    public func applyDebugState(_ screen: String?, state: String) {
+        guard state == "sample" || state == "normal" else { return }
+        let date = now()
+        bookmarks = [("Avalanche forecast", "https://utahavalanchecenter.org"), ("Forest Service roads", "https://fs.usda.gov")]
+            .compactMap { title, address in
+                URL(string: address).map { WebBookmark(id: UUID(), title: title, url: $0, updatedAt: date) }
+            }
+        tabs = ["Canyon forecast", "Lake Blanche", "Cabin rentals", "REI, fuel"].map { title in
+            let tab = WebTab()
+            tab.savedTitle = title
+            tab.address = URL(string: "https://example.com")
+            tab.showing = .page
+            return tab
+        }
+        let blank = WebTab(isPrivate: false)
+        tabs.append(blank)
+        currentID = blank.id
+        switch screen {
+        case "web-results":
+            var search = WebSearchState()
+            search.query = "naomi peak trail"
+            search.results = [
+                ("Naomi Peak National Recreation Trail", "fs.usda.gov", "6 miles there and back to the highest point in the Bear River Range."),
+                ("Naomi Peak in winter", "canyonpost.example", "What changes once the road closes at the gate."),
+            ].compactMap { title, site, about in
+                URL(string: "https://\(site)").map { WebResult(title: title, url: $0, site: site, snippet: about) }
+            }
+            blank.search = search
+            blank.showing = .results
+        case "page", "page-http":
+            let isPlain = screen == "page-http"
+            let tab = WebTab(isPrivate: isPlain)
+            tabs.append(tab)
+            currentID = tab.id
+            let body = isPlain ? "<h2>Old trail maps</h2><p>Scans from 1954 to 1971.</p>"
+                : "<h1>Naomi Peak trail</h1><p>The trail starts at Tony Grove and climbs 1,900 feet to 9,979 feet.</p>"
+            let page = page(for: tab)
+            page.webView.loadHTMLString(
+                "<meta name=viewport content='width=device-width'><body style='font:18px Georgia;padding:24px'>\(body)</body>",
+                baseURL: URL(string: isPlain ? "http://oldtrails.example" : "https://fs.usda.gov"))
+            tab.showing = .page
+            if isPlain {
+                visiting = tab.id
+                page.leaving = URL(string: "maps://?q=trail")
+            }
+        case "tabs":
+            requestedPanel = .tabs
+        default:
+            break
+        }
+    }
+    #endif
 }

@@ -51,6 +51,7 @@ struct RankedSection: View {
                 }
             case .ready where settingsOnly:
                 if let settings = model.ranked { settingsCard(settings) }
+                GroupTotalsSetting(model: model)
             case .ready:
                 let season = model.seasonSummary()
                 HStack(spacing: Space.s2) {
@@ -65,6 +66,7 @@ struct RankedSection: View {
                 }
                 .itemCard()
                 if let settings = model.ranked { settingsCard(settings) }
+                GroupTotalsSetting(model: model)
             }
             if !settingsOnly { SectionLabel("Timed climbs") }
             let climbs = model.timedClimbs
@@ -79,6 +81,7 @@ struct RankedSection: View {
             }
         }
         .task { if model.ranked == nil { await load() } else { state = .ready } }
+        .task { await model.loadHikingGroups() }
         .sheet(isPresented: $reviewing) {
             TurnOnRankedSheet(settings: model.ranked ?? RankedSettings(), units: model.units) { turnedOn in
                 reviewing = false
@@ -323,14 +326,17 @@ struct TurnOnRankedSheet: View {
 /// A trail's "Fastest up" board (screens 19–22): this season or all-time, Everyone or Following.
 struct TrailBoardView: View {
     static let scopes: [BoardScope] = [.everyone, .following]
+    /// A pill: one of the server's boards, or a group's.
+    enum Pick: Hashable { case everyone, following, group(String) }
     let model: HikingModel
     let trail: Trail
     let onClose: () -> Void
     @State private var allTime = false
-    @State private var scope = BoardScope.everyone
+    @State private var pick = Pick.everyone
     @State private var state = Phase.loading
     @State private var flagging: BoardEntry?
     @State private var showsSettings = false
+    @State private var showsRules = false
 
     enum Phase: Equatable { case loading, ready([BoardEntry]), failed }
 
@@ -341,7 +347,7 @@ struct TrailBoardView: View {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     ScreenTitle(trail.name, subtitle: "Fastest up · Board results are not encrypted")
                     FilterPills(["This season", "All-time"], selection: Binding(get: { allTime ? "All-time" : "This season" }, set: { allTime = $0 == "All-time" })) { $0 }
-                    FilterPills(Self.scopes, selection: $scope) { $0.label }
+                    FilterPills(picks, selection: $pick) { label($0) }
                     switch state {
                     case .loading:
                         StateBanner("Loading times…", systemImage: "clock")
@@ -366,12 +372,28 @@ struct TrailBoardView: View {
                     if let notice = model.notice {
                         StateBanner(notice, systemImage: "info.circle").onTapGesture { model.notice = nil }
                     }
+                    ForEach(model.sharingGroups) { group in
+                        if let totals = model.totals(of: group) {
+                            VStack(alignment: .leading, spacing: Space.s1) {
+                                Text("\(group.name) this \(Season.name(model.now()))")
+                                    .font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                                Text("\(model.units.distance(totals.miles * HikingModel.metresPerMile)), \(model.units.climb(totals.feet / HikingModel.feetPerMetre))")
+                                    .font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .itemCard()
+                        }
+                    }
                     Text("\(trail.name) climb · season ends \(Season.ends(model.now()))")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                     Text("Times appear one day later. Hike dates are hidden.")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
+                    Button("Rules") { showsRules = true }
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.accent.color)
+                        .sheet(isPresented: $showsRules) { RankedRules { showsRules = false } }
                     if let url = TimedClimb.webBoard(trail) {
                         Link("Board on the website", destination: url)
                             .font(Typeface.caption)
@@ -387,7 +409,14 @@ struct TrailBoardView: View {
             .sheet(isPresented: $showsSettings, onDismiss: { Task { await load() } }) {
                 RankedSettingsSheet(model: model) { showsSettings = false }
             }
-            .task(id: "\(allTime)-\(scope.rawValue)") { await load() }
+            .task(id: "\(allTime)-\(pick)") { await load() }
+            .task { await model.loadHikingGroups() }
+            #if DEBUG
+            .task { if model.debugPage == "rankset" { showsSettings = true } }
+            #endif
+            .onChange(of: model.hikingGroups) { _, _ in
+                if case .group = pick { Task { await load() } }
+            }
             .sheet(item: $flagging) { entry in
                 RankedChoiceSheet(title: "Review flag",
                                   subject: "\(entry.name) · \(HikeUnits.clock(TimeInterval(entry.seconds)))",
@@ -404,7 +433,25 @@ struct TrailBoardView: View {
 
     private func load() async {
         state = .loading
-        do { state = .ready(try await model.board(for: trail, allTime: allTime, scope: scope)) } catch { state = .failed }
+        do {
+            if case .group(let room) = pick {
+                state = .ready(try await model.board(for: trail, allTime: allTime, scope: .group, groupOptedIn: model.onBoard(in: room)))
+            } else {
+                state = .ready(try await model.board(for: trail, allTime: allTime, scope: pick == .following ? .following : .everyone))
+            }
+        } catch { state = .failed }
+    }
+
+    private var picks: [Pick] {
+        Self.scopes.map { $0 == .following ? .following : .everyone } + model.sharingGroups.map { .group($0.room) }
+    }
+
+    private func label(_ pick: Pick) -> String {
+        switch pick {
+        case .everyone: BoardScope.everyone.label
+        case .following: BoardScope.following.label
+        case .group(let room): model.sharingGroups.first { $0.room == room }?.name ?? BoardScope.group.label
+        }
     }
 
     private func row(_ entry: BoardEntry) -> some View {
@@ -429,6 +476,93 @@ struct TrailBoardView: View {
         .contextMenu {
             if !entry.mine { Button("Flag this time", systemImage: "flag", role: .destructive) { flagging = entry } }
         }
+    }
+}
+
+/// How times and points count.
+private struct RankedRules: View {
+    let onClose: () -> Void
+    static let rules = [
+        ("Times", "A trail’s climb, from its lowest point to its highest. A gap, a pause or an unlikely speed keeps a time off."),
+        ("Points", "1 for each kilometre and 1 for each 10 metres climbed. Hard trails count one and a half times, very hard twice."),
+        ("New trails", "A trail new this season adds a quarter. A repeat counts half."),
+        ("Seasons", "Each calendar quarter, in UTC. Ridge starts at 50 points, Alpine at 150, Summit at 300."),
+    ]
+
+    var body: some View {
+        let theme = Theme.current
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: Space.s2) {
+                    ForEach(Self.rules, id: \.0) { title, detail in
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            Text(title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                            Text(detail).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .itemCard()
+                    }
+                }
+                .padding(Space.s4)
+            }
+            .background(Backdrop())
+            .sheetHeader("Rules", onClose: onClose)
+        }
+    }
+}
+
+/// "Show my miles in group totals": one switch, or with several groups a page with one each. Off until turned on.
+private struct GroupTotalsSetting: View {
+    static let title = "Show my miles in group totals"
+    let model: HikingModel
+    @State private var choosing = false
+
+    var body: some View {
+        if let only = model.hikingGroups.first, model.hikingGroups.count == 1 {
+            GroupTotalsToggle(model: model, group: only, title: Self.title)
+                .itemCard()
+        } else if model.hikingGroups.count > 1 {
+            let count = model.hikingGroups.filter { model.sharesTotals(with: $0) }.count
+            Button { choosing = true } label: {
+                SettingsRow(Self.title, detail: count == 0 ? "Off" : count == 1 ? "1 group" : "\(count) groups")
+            }
+            .buttonStyle(SoftPress())
+            .itemCard()
+            .sheet(isPresented: $choosing) {
+                NavigationStack {
+                    ScrollView {
+                        VStack(spacing: Space.s3) {
+                            ForEach(model.hikingGroups) { GroupTotalsToggle(model: model, group: $0, title: $0.name) }
+                        }
+                        .itemCard()
+                        .padding(Space.s4)
+                    }
+                    .background(Backdrop())
+                    .sheetHeader("Group totals", onClose: { choosing = false })
+                }
+            }
+        }
+    }
+}
+
+private struct GroupTotalsToggle: View {
+    let model: HikingModel
+    let group: HikingGroup
+    let title: String
+    @State private var working = false
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { model.sharesTotals(with: group) }, set: { on in
+            working = true
+            Task {
+                await model.setSharesTotals(on, with: group.room)
+                working = false
+            }
+        })) {
+            Text(title).font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color)
+        }
+        .toggleStyle(GlassToggleStyle())
+        .disabled(working)
     }
 }
 

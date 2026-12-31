@@ -357,6 +357,8 @@ struct ReviewTripView: View {
     @State private var start: Date
     @State private var progress: TripProgress?
     @State private var working = false
+    /// The group whose calendar gets the event; nil is just yours.
+    @State private var group: String?
 
     init(model: HikingModel, template: TripTemplate, onDone: @escaping () -> Void, onEdit: @escaping () -> Void) {
         self.model = model
@@ -409,6 +411,7 @@ struct ReviewTripView: View {
         }
         .padding(.top, Space.s2)
         .background(Backdrop())
+        .task { await model.loadHikingGroups() }
     }
 
     private var review: some View {
@@ -422,6 +425,25 @@ struct ReviewTripView: View {
                         .font(Typeface.body)
                         .padding(Space.s4)
                     Divider()
+                    SettingsRow("Ends " + plan.end.formatted(.dateTime.weekday(.wide).hour().minute()), systemImage: "clock", hasChevron: false)
+                    if let trail = template.trailName {
+                        Divider()
+                        SettingsRow(trail, detail: template.trailMetres.map { model.units.distance($0) }, systemImage: "map", hasChevron: false)
+                    }
+                    Divider()
+                    let groups = model.hikingGroups.filter(\.canAddEvents)
+                    if !groups.isEmpty {
+                        Menu {
+                            Picker("With", selection: $group) {
+                                Text("Just me").tag(String?.none)
+                                ForEach(groups) { Text($0.name).tag(String?.some($0.room)) }
+                            }
+                        } label: {
+                            SettingsRow("With " + (groups.first { $0.room == group }?.name ?? "just me"), systemImage: "person.2")
+                        }
+                        .buttonStyle(SoftPress())
+                        Divider()
+                    }
                     Button { onEdit() } label: {
                         SettingsRow(things == 1 ? "Packing, 1 thing" : "Packing, \(things) things",
                                     detail: things == 0 ? nil : ListFormatter.localizedString(byJoining: template.packing)
@@ -490,7 +512,7 @@ struct ReviewTripView: View {
         Task {
             // A copy of a past hike is kept only now, so its tasks have something to point back to.
             if !model.templates.contains(where: { $0.id == template.id }) { await model.saveTemplate(template) }
-            progress = await model.createTrip(plan, after: earlier)
+            progress = await model.createTrip(plan, after: earlier, with: group)
             working = false
         }
     }

@@ -56,6 +56,8 @@ public struct WebSavedTabs: Codable, Equatable, Sendable {
         public let id: UUID
         public let url: URL
         public let title: String
+        /// A small picture of the page, sealed with the rest. Older saves have none.
+        public var preview: Data?
     }
 
     public var tabs: [Tab] = []

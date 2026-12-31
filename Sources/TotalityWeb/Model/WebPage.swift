@@ -97,6 +97,10 @@ public final class WebPage: NSObject {
     @ObservationIgnored private var isFollowing = false
     /// That page, until it arrives. A link that turns out to be a download never does.
     @ObservationIgnored private var followed: WKNavigation?
+    /// A tapped link to another site, being loaded again by us so it can't open that site's app.
+    @ObservationIgnored private var keptHere: URL?
+    /// A small picture of a page that finished loading. Never taken in a private tab.
+    @ObservationIgnored var onPreview: ((Data) -> Void)?
     /// A tap on a page asked for a new tab. Returns its web view, which has to use this configuration.
     @ObservationIgnored var onNewTab: ((WKWebViewConfiguration, URLRequest) -> WKWebView?)?
     /// The person chose to open a link in a new tab, and whether that tab is private.
@@ -107,9 +111,14 @@ public final class WebPage: NSObject {
     @ObservationIgnored var isUnblocked: (String) -> Bool = { _ in false }
     /// Ads and trackers to stop. Set once WebKit has compiled them.
     @ObservationIgnored var rules: WKContentRuleList? {
-        didSet { applyRules(for: url) }
+        didSet {
+            guard rules !== oldValue else { return }
+            if rulesOn { webView.configuration.userContentController.removeAllContentRuleLists() }
+            rulesOn = false
+            applyRules(for: url)
+        }
     }
-    @ObservationIgnored private var rulesOn = false
+    private var rulesOn = false
     var blockingIsOn: Bool { rulesOn }
     /// Asks phones' sites for the full version on the next load.
     public var wantsDesktopSite = false
@@ -296,6 +305,23 @@ public final class WebPage: NSObject {
         return bare(target) == bare(current)
     }
 
+    /// The app a link would open. The names are ours: a page only chooses which kind of link it is.
+    static func appName(for url: URL) -> String {
+        switch url.scheme?.lowercased() {
+        case "maps": "Maps"
+        case "tel": "Phone"
+        case "sms": "Messages"
+        case "mailto": "Mail"
+        case "facetime", "facetime-audio": "FaceTime"
+        default: "another app"
+        }
+    }
+
+    /// The real site of the page on screen, for the header. Never anything a page wrote.
+    var siteName: String {
+        url?.host(percentEncoded: true)?.replacing(/^www\./, with: "") ?? "Web page"
+    }
+
     private var site: String {
         committedURL?.host()?.replacing(/^www\./, with: "") ?? "This page"
     }
@@ -320,9 +346,23 @@ extension WebPage: WKNavigationDelegate {
             if action.navigationType == .linkActivated, !["file", "ftp"].contains(scheme) { leaving = target }
             return .cancel
         }
+        let tapped = action.navigationType == .linkActivated && !action.shouldPerformDownload
+        // A tap on a link to another site can make iOS open that site's app. A load we ask for can't.
+        if tapped, ["http", "https"].contains(scheme), action.request.httpMethod == "GET", target.host() != committedURL?.host() {
+            if action.targetFrame == nil, let onOpenInTab {
+                onOpenInTab(target, false)
+                return .cancel
+            }
+            if action.targetFrame?.isMainFrame == true {
+                keptHere = target
+                webView.load(action.request)
+                return .cancel
+            }
+        }
         if action.targetFrame?.isMainFrame == true {
             applyRules(for: target)
-            isFollowing = action.navigationType == .linkActivated && !action.shouldPerformDownload && !Self.samePage(target, committedURL)
+            isFollowing = (tapped || keptHere == target) && !Self.samePage(target, committedURL)
+            keptHere = nil
         }
         return action.shouldPerformDownload ? .download : .allow
     }
@@ -365,6 +405,23 @@ extension WebPage: WKNavigationDelegate {
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         refresh()
         if let url = webView.url { onVisit?(url, webView.title ?? "") }
+        takePreview()
+    }
+
+    private func takePreview() {
+        guard !isPrivate, onPreview != nil, webView.bounds.width > 0 else { return }
+        let configuration = WKSnapshotConfiguration()
+        configuration.snapshotWidth = 240
+        configuration.afterScreenUpdates = false
+        webView.takeSnapshot(with: configuration) { [weak self] image, _ in
+            #if os(iOS)
+            let data = image?.jpegData(compressionQuality: 0.6)
+            #else
+            let data = image?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?
+                .representation(using: .jpeg, properties: [.compressionFactor: 0.6])
+            #endif
+            if let data { self?.onPreview?(data) }
+        }
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
