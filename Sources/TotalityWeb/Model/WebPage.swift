@@ -82,6 +82,8 @@ public final class WebPage: NSObject {
     public private(set) var url: URL?
     public private(set) var progress = 0.0
     public private(set) var isLoading = false
+    /// The page is held back until the blocking list is ready.
+    public private(set) var isWaiting = false
     public private(set) var canGoBack = false
     public private(set) var canGoForward = false
     /// False when any part of the page came over plain HTTP.
@@ -375,7 +377,11 @@ extension WebPage: WKNavigationDelegate {
         _ webView: WKWebView, decidePolicyFor action: WKNavigationAction, preferences: WKWebpagePreferences
     ) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
         preferences.preferredContentMode = wantsDesktopSite ? .desktop : .recommended
-        if rules == nil, action.targetFrame?.isMainFrame == true, let ready = await rulesBeforeLoading?() { rules = ready }
+        if rules == nil, action.targetFrame?.isMainFrame == true, let rulesBeforeLoading {
+            isWaiting = true
+            defer { isWaiting = false }
+            if let ready = await rulesBeforeLoading() { rules = ready }
+        }
         return (policy(for: action), preferences)
     }
 

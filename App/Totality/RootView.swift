@@ -768,6 +768,12 @@ struct RootView: View {
         }
         .onAppear { AppRefresh.shared.removed = [] }
         .modifier(WidgetFollower(tasks: tasks, messages: messages, groups: groups, hiking: hiking))
+        // The browser's blocking list is made ready once the app has been open and quiet for a while.
+        .task(id: web.map { ObjectIdentifier($0) }) {
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled, scenePhase == .active else { return }
+            web?.prepareBlockingAhead()
+        }
         // The share sheet lists the channels these groups have, for this account only.
         .onChange(of: groups?.groups, initial: true) { _, groups in
             if let groups { ShareSetup.writeDirectory(groups) }

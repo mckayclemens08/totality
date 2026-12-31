@@ -44,6 +44,23 @@ import WebKit
         }
     }
 
+    @Test("A second launch compiles nothing, and saving power or heat puts the first compile off")
+    func compilesOnce() async throws {
+        try await withStore { store, _ in
+            let first = WebBlocker(store: store)
+            let model = WebModel(client: nil, blocker: first)
+            #expect(model.prepareBlockingAhead(isLowPower: true, heat: .nominal) == nil)
+            #expect(model.prepareBlockingAhead(isLowPower: false, heat: .serious) == nil)
+            #expect(first.compileCount == 0 && first.rules == nil)
+            await model.prepareBlockingAhead(isLowPower: false, heat: .nominal)?.value
+            #expect(first.rules != nil && first.compileCount == 1)
+
+            let second = WebBlocker(store: store)
+            await second.prepare()
+            #expect(second.rules != nil && second.compileCount == 0)
+        }
+    }
+
     @Test("On a first run with no server, the first page waits for the list in the app")
     func firstPageIsBlocked() async throws {
         try await withStore { store, _ in

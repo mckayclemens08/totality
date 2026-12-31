@@ -265,10 +265,22 @@ public final class WebModel {
         }
     }
 
+    /// Gets the list ready before the first page asks for it, once the app is open and quiet. Not while the
+    /// phone is saving power or running hot: then it waits for that first page. WebKit keeps what it has
+    /// compiled, so a later launch only looks it up.
+    @discardableResult
+    public func prepareBlockingAhead(
+        isLowPower: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled,
+        heat: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
+    ) -> Task<Void, Never>? {
+        guard let blocker, !isLowPower, heat == .nominal || heat == .fair else { return nil }
+        return preparing(blocker)
+    }
+
     @discardableResult
     private func preparing(_ blocker: WebBlocker) -> Task<Void, Never> {
         if let blockingReady { return blockingReady }
-        let ready = Task { [weak self] in
+        let ready = Task(priority: .utility) { [weak self] in
             await blocker.prepare()
             self?.use(blocker)
         }

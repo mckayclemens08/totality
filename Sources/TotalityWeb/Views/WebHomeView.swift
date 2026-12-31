@@ -471,11 +471,12 @@ public struct WebHomeView: View {
 
     @ViewBuilder private var progress: some View {
         let theme = Theme.current
-        if let page, page.isLoading {
+        if let page, page.isLoading || page.isWaiting {
             GeometryReader { proxy in
                 Rectangle()
                     .fill(theme.accent.color)
-                    .frame(width: proxy.size.width * page.progress)
+                    // A short start while the page waits for the blocking list.
+                    .frame(width: proxy.size.width * max(page.progress, 0.1))
             }
             .frame(height: Space.hairline * 2)
             .accessibilityHidden(true)
@@ -498,6 +499,9 @@ public struct WebHomeView: View {
                     )
                 } else {
                     WebPageHost(page: page).id(page.webView.hashValue)
+                        .overlay(alignment: .top) {
+                            if page.isWaiting { LoadingCard("Web", status: "Loading").padding(Space.s4) }
+                        }
                 }
             }
         }
