@@ -14,6 +14,7 @@ struct GroupMembersView: View {
     @State private var inviting = false
     @Environment(\.peopleFaces) private var faces
     @Environment(\.personCard) private var card
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var viewing: GroupMember?
     @State private var picking: GroupMember?
     @State private var giving: Giving?
@@ -254,13 +255,20 @@ struct GroupMembersView: View {
                     if let note {
                         Text(note).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     }
+                    // Large text leaves no room beside the name, so the role goes under it.
+                    if typeSize.isAccessibilitySize {
+                        Text(model.isComingByLink(member, in: current) ? GroupRole.member.name : member.roleName)
+                            .font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                    }
                 }
                 Spacer(minLength: Space.s2)
                 if changing == member.id {
                     ProgressView()
                 } else {
-                    Text(model.isComingByLink(member, in: current) ? GroupRole.member.name : member.roleName)
-                        .font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                    if !typeSize.isAccessibilitySize {
+                        Text(model.isComingByLink(member, in: current) ? GroupRole.member.name : member.roleName)
+                            .font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                    }
                 }
             }
             .multilineTextAlignment(.leading)
