@@ -212,6 +212,10 @@ public enum DebugGroupsPreview {
             }
         }
         model.agentBoards[room] = board
+        if pageState != "empty" {
+            model.agentGrants = [AgentGrant(group: room, groupName: talkingGroup.name, since: now)]
+            model.availabilitySharing[room] = AvailabilitySharing(focus: false)
+        }
         return model
     }
 

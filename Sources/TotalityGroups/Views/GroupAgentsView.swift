@@ -36,7 +36,7 @@ struct GroupAgentsView: View {
         let updates = model.updateJobs(in: group)
         // Your own searches with everyone's answer in: the invite waits for your approval.
         let ready = jobs.filter { $0.author == model.ownUsername && $0.invited == nil && $0.isOpen(at: Date())
-            && model.opening(for: $0) != nil }
+            && model.waitingOn($0).isEmpty && model.declinedIn($0).isEmpty && !model.openings(for: $0).isEmpty }
         let others = jobs.filter { job in !ready.contains { $0.id == job.id } }
         let on = model.askOn.contains(group.room)
         VStack(alignment: .leading, spacing: Space.s4) {
@@ -131,9 +131,8 @@ struct GroupAgentsView: View {
     private func readyCard(_ job: AgentJob) -> some View {
         let theme = Theme.current
         let best = model.openings(for: job, limit: 1).first
-        let slot = model.opening(for: job)
         return VStack(alignment: .leading, spacing: Space.s3) {
-            Text(slot.map { "\(job.title), \(AgentText.short($0.start))" } ?? job.title).font(Typeface.headline)
+            Text(best.map { "\(job.title), \(AgentText.short($0.slot.start))" } ?? job.title).font(Typeface.headline)
             if let best {
                 Text("Works for \(best.free) of \(best.total) people")
                     .font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
@@ -261,7 +260,8 @@ struct AgentDraft: Equatable {
 
 enum AgentText {
     static func short(_ date: Date) -> String {
-        date.formatted(.dateTime.weekday(.wide).hour())
+        date.formatted(Calendar.current.component(.minute, from: date) == 0
+                       ? .dateTime.weekday(.wide).hour() : .dateTime.weekday(.wide).hour().minute())
     }
 
     static func window(_ window: DateInterval) -> String {
@@ -582,7 +582,8 @@ struct AgentJobSheet: View {
                 Button { chosenSlot = opening.slot } label: {
                     HStack(spacing: Space.s3) {
                         VStack(alignment: .leading, spacing: Space.s1) {
-                            Text(opening.slot.start.formatted(.dateTime.weekday(.abbreviated).hour().minute()))
+                            Text(opening.slot.start.formatted(Calendar.current.component(.minute, from: opening.slot.start) == 0
+                                ? .dateTime.weekday(.abbreviated).hour() : .dateTime.weekday(.abbreviated).hour().minute()))
                                 .font(Typeface.headline)
                             Text("\(opening.free) of \(opening.total) free")
                                 .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)

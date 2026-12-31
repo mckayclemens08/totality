@@ -219,8 +219,8 @@ public struct AIActivityView: View {
     }
 
     private func activityRow(_ entry: AIActivityEntry, theme: Theme) -> some View {
-        let time = entry.date.formatted(date: Calendar.current.isDateInToday(entry.date) ? .omitted : .abbreviated,
-                                        time: Calendar.current.isDateInToday(entry.date) ? .shortened : .omitted)
+        let time = Calendar.current.isDateInToday(entry.date) ? entry.date.formatted(date: .omitted, time: .shortened)
+            : Calendar.current.isDateInYesterday(entry.date) ? "Yesterday" : entry.date.formatted(date: .abbreviated, time: .omitted)
         return VStack(alignment: .leading, spacing: Space.s1) {
             Text(AISecretRedactor.redact(entry.what))
                 .font(Typeface.body)

@@ -76,7 +76,9 @@ struct GroupAvailabilityView: View {
                     let own = person.member.username == model.ownUsername
                     let hours = AvailabilityHours.cells(person.status, ownBusy: own && sharing?.calendar == true ? ownBusy : nil, now: now)
                     HStack(spacing: Space.s3) {
-                        Text(personName(person.member.username, faces)).font(Typeface.body).lineLimit(1)
+                        // First names, so the hours get the room. VoiceOver reads the whole name.
+                        Text(personName(person.member.username, faces).split(separator: " ").first.map(String.init) ?? person.member.username)
+                            .font(Typeface.body).lineLimit(1)
                             .frame(width: 80, alignment: .leading)
                         if person.status == .hidden {
                             Text("Not sharing").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
