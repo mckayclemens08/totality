@@ -56,6 +56,12 @@ public final class HikingModel {
     /// Lets the app ask Health to reread the local activity list.
     @ObservationIgnored public var onHikesChanged: (() -> Void)?
     public private(set) var here: GeoPoint?
+    /// When the list of trails on screen was fetched.
+    public private(set) var nearbyFetchedAt: Date?
+    #if DEBUG
+    /// Which approved screen `-show hiking -at` opens, over invented data.
+    public var debugPage: String?
+    #endif
     public private(set) var recording: Recording?
     /// An unfinished hike recovered from the sealed draft written while walking (GAP-75).
     public private(set) var recoverableRecording: RecordingDraft?
@@ -109,6 +115,9 @@ public final class HikingModel {
     public static let draftSavePoints = 5
     public static let draftSaveInterval: TimeInterval = 20
 
+    /// How long without a fix before the recording screen says the signal is gone.
+    public static let signalLostAfter: TimeInterval = 30
+
     /// How long Undo stays after a delete.
     public static let undoSeconds: Double = 5
     /// How much of each end of a route is left off a shared picture.
@@ -148,6 +157,7 @@ public final class HikingModel {
         if let cached = await log.nearby() {
             nearby = cached.trails
             here = cached.around
+            nearbyFetchedAt = cached.fetchedAt
             nearbyState = .ready
         }
         if recording == nil, recoverableRecording == nil {
@@ -170,23 +180,29 @@ public final class HikingModel {
             nearbyState = location.access == .denied ? .noLocation : .locationUnavailable
             return
         }
-        if !force, let cached = await log.nearby(), cached.isFresh(at: now(), near: found) {
-            nearby = cached.trails
-            here = found
-            nearbyState = .ready
+        // A pull asks again only for the area already on screen. Going back to one already kept asks nothing.
+        let sameArea = self.here.map { $0.rough.distance(to: found.rough) < NearbyTrails.areaRadius } ?? false
+        if !force || !sameArea, let cached = await log.nearby(around: found), cached.isFresh(at: now(), near: found) {
+            show(cached.trails, around: found, fetchedAt: cached.fetchedAt)
             return
         }
         do {
             let list = try await trails.trails(near: found)
-            nearby = list
-            here = found
-            nearbyState = .ready
-            try? await log.keep(NearbyTrails(around: found.rough, fetchedAt: now(), trails: list))
+            let fetched = now()
+            show(list, around: found, fetchedAt: fetched)
+            try? await log.keep(NearbyTrails(around: found.rough, fetchedAt: fetched, trails: list))
         } catch HikingError.offline {
             nearbyState = .offline
         } catch {
             nearbyState = error.isStop ? .idle : .failed
         }
+    }
+
+    private func show(_ list: [Trail], around: GeoPoint, fetchedAt: Date) {
+        nearby = list
+        here = around
+        nearbyFetchedAt = fetchedAt
+        nearbyState = .ready
     }
 
     public func pull() async {
@@ -208,7 +224,7 @@ public final class HikingModel {
         guard let profile = try? await elevation.profile(of: trail) else { return }
         if let index = nearby.firstIndex(where: { $0.id == trail.id }) {
             nearby[index].profile = profile
-            if let here { try? await log?.keep(NearbyTrails(around: here.rough, fetchedAt: now(), trails: nearby)) }
+            if let here { try? await log?.keep(NearbyTrails(around: here.rough, fetchedAt: nearbyFetchedAt ?? now(), trails: nearby)) }
         }
         if let index = saved.firstIndex(where: { $0.id == trail.id }) {
             saved[index].profile = profile
@@ -309,7 +325,7 @@ public final class HikingModel {
     public func finishRecoveredRecording() async -> Hike? {
         guard let draft = recoverableRecording, let log else { return nil }
         recoverableRecording = nil
-        draftSaveTask?.cancel()
+        await draftSaveTask?.value
         let segments = draft.kept.map { GeoLine.thinned($0, spacing: TrackBuilder.spacing) }
         guard !segments.isEmpty else {
             try? await log.clearDraft()
@@ -345,27 +361,22 @@ public final class HikingModel {
     }
     #endif
 
+    #if DEBUG
+    /// Invented trails and a walk in progress, in memory only.
+    func setDebug(nearby list: [Trail], recording walk: Recording?, at date: Date) {
+        show(list, around: list.first?.lines.first?.first ?? GeoPoint(latitude: 40.63, longitude: -111.72), fetchedAt: date)
+        recording = walk
+    }
+    #endif
+
     public func discardRecoveredRecording() {
         recoverableRecording = nil
-        draftSaveTask?.cancel()
-        guard let log else { return }
-        Task { try? await log.clearDraft() }
+        dropDraft()
     }
 
     func flushDraftSave() async {
-        guard let current = recording, let log else { return }
-        let draft = RecordingDraft(
-            startedAt: current.startedAt,
-            updatedAt: now(),
-            trail: current.trail,
-            segments: current.track.segments,
-            movingSeconds: current.track.movingSeconds,
-            isPaused: current.track.isPaused,
-            includeOnBoards: current.includeOnBoards
-        )
-        pointsSinceDraftSave = 0
-        lastDraftSave = draft.updatedAt
-        try? await log.saveDraft(draft)
+        scheduleDraftSave()
+        await draftSaveTask?.value
     }
 
     private func scheduleDraftSave(at time: Date? = nil) {
@@ -382,9 +393,19 @@ public final class HikingModel {
         )
         pointsSinceDraftSave = 0
         lastDraftSave = stamp
-        draftSaveTask?.cancel()
+        let earlier = draftSaveTask
         draftSaveTask = Task {
+            await earlier?.value
             try? await log.saveDraft(draft)
+        }
+    }
+
+    private func dropDraft() {
+        guard let log else { return }
+        let earlier = draftSaveTask
+        draftSaveTask = Task {
+            await earlier?.value
+            try? await log.clearDraft()
         }
     }
 
@@ -393,8 +414,8 @@ public final class HikingModel {
     public func finish() async -> Hike? {
         guard let current = recording, let log else { return nil }
         location?.stop()
-        draftSaveTask?.cancel()
         recording = nil
+        await draftSaveTask?.value
         let segments = current.track.kept.map { GeoLine.thinned($0, spacing: TrackBuilder.spacing) }
         guard !segments.isEmpty else {
             try? await log.clearDraft()
@@ -442,9 +463,8 @@ public final class HikingModel {
 
     public func discard() {
         location?.stop()
-        draftSaveTask?.cancel()
         recording = nil
-        if let log { Task { try? await log.clearDraft() } }
+        dropDraft()
     }
 
     // MARK: Hikes
@@ -543,7 +563,7 @@ public final class HikingModel {
         onHikesChanged = nil
         cancelImports()
         location?.stop()
-        draftSaveTask?.cancel()
+        await draftSaveTask?.value
         recording = nil
         recoverableRecording = nil
         await finishPendingDelete()

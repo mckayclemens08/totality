@@ -120,6 +120,8 @@ struct GPXImportView: View {
 struct GPXExportView: View {
     let model: HikingModel
     let hike: Hike
+    /// A public trail has no times and no home to hide, so it has no choices to make.
+    var isTrail = false
     let onClose: () -> Void
     @State private var options = GPXExport.Options()
     @State private var file: URL?
@@ -135,7 +137,7 @@ struct GPXExportView: View {
                         Text("\(GPXExport.pointCount(of: hike, options: options)) points")
                             .font(Typeface.caption).monospacedDigit().foregroundStyle(theme.textSecondary.color)
                     }
-                    HikingCard {
+                    if !isTrail { HikingCard {
                         Toggle(isOn: $options.includeTimeAndElevation) {
                             VStack(alignment: .leading, spacing: Space.s1 / 2) {
                                 Text("Include time and elevation").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
@@ -150,8 +152,8 @@ struct GPXExportView: View {
                             }
                         }
                         .tint(theme.accent.color)
-                    }
-                    ExportWarning("GPX file", extra: "Anyone who gets it can see where you walked.")
+                    } }
+                    ExportWarning("GPX file", extra: isTrail ? "Anyone who gets it can see the route." : "Anyone who gets it can see where you walked.")
                     if let error {
                         Text(error.detail).font(Typeface.caption).foregroundStyle(theme.danger.color)
                     }
@@ -164,7 +166,9 @@ struct GPXExportView: View {
             .background(Backdrop())
             .sheetHeader("Export GPX", close: "Cancel", onClose: onClose)
         }
-        .task(id: options) { make() }
+        .task(id: options) {
+            if isTrail, options.includeTimeAndElevation { options.includeTimeAndElevation = false } else { make() }
+        }
         .onDisappear { remove() }
     }
 

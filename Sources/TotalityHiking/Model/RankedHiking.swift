@@ -56,6 +56,10 @@ public struct TimedClimb: Codable, Hashable, Sendable {
 struct NearbyTrailFilter {
     var difficulty: Difficulty?
     var timedOnly = false
+    var shortOnly = false
+    var offlineOnly = false
+    /// Under 5 miles.
+    static let shortMetres = 8_046.7
 
     struct Match: Identifiable {
         let trail: Trail
@@ -66,7 +70,9 @@ struct NearbyTrailFilter {
     func matches(_ nearby: [Trail], saved: [Trail]) -> [Match] {
         nearby.compactMap { trail in
             let kept = saved.first { $0.id == trail.id }
+            guard !offlineOnly || kept != nil else { return nil }
             var known = kept ?? trail
+            guard !shortOnly || known.metres < Self.shortMetres else { return nil }
             if known.profile == nil, trail.profile != nil {
                 known = trail
                 known.groupID = kept?.groupID ?? trail.groupID
