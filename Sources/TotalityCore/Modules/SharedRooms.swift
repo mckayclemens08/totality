@@ -282,6 +282,10 @@ public protocol SharedRooms: AnyObject {
     func historyForAccessCheck(of room: String) async throws -> SharedRoomHistory
     /// Sends a module message into the room, encrypted on this device.
     func post(_ body: String, to room: String) async throws
+    /// Puts bytes this device already sealed on the server, and says where. Never call it with anything readable.
+    func storeSealed(_ bytes: Data) async throws -> String
+    /// Brings back what `storeSealed` put there, still sealed. Refuses an address that isn't Totality's own.
+    func fetchSealed(_ location: String) async throws -> Data
     /// Handles of the people you have one-to-one chats with, for picking someone to share with.
     func chatPartners() async -> [String]
     /// Sends a plain chat message to someone, in your encrypted chat with them.
@@ -290,6 +294,8 @@ public protocol SharedRooms: AnyObject {
 
 public extension SharedRooms {
     func localMembership(in room: String, for username: String) -> Bool? { nil }
+    func storeSealed(_ bytes: Data) async throws -> String { throw SharedRoomError.failed("Photos can't be sent here.") }
+    func fetchSealed(_ location: String) async throws -> Data { throw SharedRoomError.failed("Photos can't be opened here.") }
 
     func historyForAccessCheck(of room: String) async throws -> SharedRoomHistory {
         try await history(of: room)

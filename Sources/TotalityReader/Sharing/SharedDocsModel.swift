@@ -16,7 +16,13 @@ public final class SharedDocsModel {
     public private(set) var phase = Phase.idle
     @ObservationIgnored var roomsChanged: (@MainActor () -> Void)?
     public private(set) var docs: [SharedDocState] = [] {
-        didSet { if docs.map(\.room) != oldValue.map(\.room) { roomsChanged?() } }
+        didSet {
+            let now = docs.map(\.room)
+            guard now != oldValue.map(\.room) else { return }
+            // A doc this person left, lost or signed out of takes its opened photos with it.
+            photoCache = photoCache.filter { now.contains($0.key) }
+            roomsChanged?()
+        }
     }
     /// How many posts have arrived in each shared doc's room, so an open doc reads them at once.
     public private(set) var arrivals: [String: Int] = [:]
@@ -37,6 +43,11 @@ public final class SharedDocsModel {
     /// Docs created on this device, seeded locally so the sharer never depends on reading their own
     /// initial posts back from the room.
     @ObservationIgnored private var seeded: [String: SharedDocState] = [:]
+    /// Photos opened on this device, by room. In memory only.
+    @ObservationIgnored var photoCache: [String: [UUID: NotePhoto]] = [:]
+    @ObservationIgnored var photoRooms: (any SharedRooms)? { rooms }
+    /// Docs whose missing photos the person has been told about, before leaving or stopping goes ahead without them.
+    @ObservationIgnored var toldOfMissingPhotos: Set<String> = []
     /// Used when polling non-seeded reloads if tests want zero pause.
     @ObservationIgnored public var confirmPause = Duration.milliseconds(500)
     @ObservationIgnored public var confirmAttempts = 20
@@ -218,16 +229,18 @@ public final class SharedDocsModel {
 
     private func sendSnapshot(of state: SharedDocState, rooms: any SharedRooms) async throws -> Bool {
         guard let id = state.docID else { return false }
-        return try await sendSnapshot(docID: id, title: state.title, titleRev: state.titleRev, blocks: state.visibleBlocks, to: state.room, rooms: rooms)
+        return try await sendSnapshot(docID: id, title: state.title, titleRev: state.titleRev, blocks: state.visibleBlocks, photos: state.shownPhotos, to: state.room, rooms: rooms)
     }
 
     /// The whole doc as one post or more. Matrix hands someone invited later the room's key only from the
     /// next post on, never the earlier ones, so this is what lets them read it without waiting for an answer.
     private func sendSnapshot(
-        docID: UUID, title: String, titleRev: Int, blocks: [SharedBlock], to room: String, rooms: any SharedRooms
+        docID: UUID, title: String, titleRev: Int, blocks: [SharedBlock], photos: [SharedDocPhoto], to room: String, rooms: any SharedRooms
     ) async throws -> Bool {
         let first = SharedDocPost(kind: .snapshot, docID: docID, title: title, titleRev: titleRev)
         guard let posts = try SharedDocPost.chunked(blocks, first: first, rest: .snapshot) else { return false }
+        // First, so they're known by the time the words that show them arrive.
+        for post in try SharedDocPhoto.posts(photos, docID: docID) { try await rooms.post(try post.encoded(), to: room) }
         for post in posts { try await rooms.post(post, to: room) }
         return true
     }
@@ -319,6 +332,11 @@ public final class SharedDocsModel {
     /// Makes the doc's room with all invitees, posts the doc, and immediately seeds live collaborative
     /// state locally so the sharer's device never waits on or depends on reading its own posts back.
     public func share(title: String, text: String, with people: [String: SharedRole]) async -> String? {
+        await share(title: title, text: text, photos: [], with: people)
+    }
+
+    /// `photos` are the note's own. Only those its words still show go.
+    func share(title: String, text: String, photos: [NotePhoto], with people: [String: SharedRole]) async -> String? {
         guard let rooms else { return nil }
         if own == nil { own = await rooms.ownUsername }
         let docID = UUID()
@@ -330,12 +348,18 @@ public final class SharedDocsModel {
             return nil
         }
         let invitees = people.filter { $0.key != own && $0.value != .owner }
+        let shown = PhotoReferences.ids(in: text)
+        let going = photos.filter { shown.contains($0.id) }
         do {
+            // Sent before there's a room, so a photo that won't go leaves nothing half shared.
+            let sent = try await seal(going, through: rooms)
+            let photoPosts = try SharedDocPhoto.posts(sent, docID: docID).map { try $0.encoded() }
             // Invite at room creation so the room's first posts encrypt for every invitee immediately
             // and handle-only shares go through in one server round-trip.
             let room = try await rooms.create(inviting: invitees)
             do {
-                for post in posts { try await rooms.post(post, to: room) }
+                // The doc's first post starts it, then its photos, then the rest of its words.
+                for post in Array(posts.prefix(1)) + photoPosts + Array(posts.dropFirst()) { try await rooms.post(post, to: room) }
             } catch {
                 // Leave the empty room if the initial doc posts failed, so no "Waiting" stub lingers.
                 try? await rooms.leave(room)
@@ -343,10 +367,11 @@ public final class SharedDocsModel {
             }
             if let me = own {
                 let state = SharedDocState.seeded(
-                    room: room, docID: docID, title: trimmedTitle, blocks: blocks, owner: me, invitees: invitees
+                    room: room, docID: docID, title: trimmedTitle, blocks: blocks, owner: me, invitees: invitees, photos: sent
                 )
                 seeded[room] = state
                 if let index = docs.firstIndex(where: { $0.room == room }) { docs[index] = state } else { docs.append(state) }
+                photoCache[room] = Dictionary(going.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             }
             if phase == .idle || phase == .loading { phase = .ready }
             return room
@@ -449,6 +474,11 @@ public final class SharedDocsModel {
     /// editor's new base, or nil when nothing was posted. It holds only what the editor shows: someone else's
     /// change that arrived meanwhile isn't in it, or the next save would take that change back out.
     public func save(_ room: String, base: [SharedBlock], text: String) async -> [SharedBlock]? {
+        await save(room, base: base, text: text, photos: [])
+    }
+
+    /// `photos` are ones added since, which go before the words that show them.
+    func save(_ room: String, base: [SharedBlock], text: String, photos: [NotePhoto]) async -> [SharedBlock]? {
         guard let state = doc(room) else { return nil }
         guard canEdit(room) else {
             notice = "You can view this doc. Ask its owner if you'd like to edit it."
@@ -461,7 +491,18 @@ public final class SharedDocsModel {
             notice = "One paragraph is too long to share. Break it into shorter paragraphs."
             return nil
         }
+        let shown = PhotoReferences.ids(in: changes.map(\.text).joined(separator: "\n"))
+        let added = photos.filter { shown.contains($0.id) && state.photos[$0.id] == nil }
+        // One put back, as by undo, is said again for anyone who joined while it was out.
+        let before = PhotoReferences.ids(in: state.text)
+        let back = state.photos.values.filter { shown.contains($0.id) && !before.contains($0.id) }
         let done = await perform(room) { rooms in
+            let sent = try await self.seal(added, through: rooms)
+            for post in try SharedDocPhoto.posts(sent + back, docID: state.docID) {
+                try await rooms.post(try post.encoded(), to: room)
+                if let sender = self.own { self.applyLocally(post, room: room, sender: sender) }
+            }
+            for photo in added { self.photoCache[room, default: [:]][photo.id] = photo }
             for post in posts { try await rooms.post(post, to: room) }
             if let sender = self.own {
                 self.applyLocally(SharedDocPost(kind: .blocks, docID: state.docID, blocks: changes), room: room, sender: sender)

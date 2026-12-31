@@ -29,6 +29,9 @@ final class FakeServer {
     var failNextRooms = false
     var chats: [String: [String]] = [:]
     var sentMessages: [(from: String, to: String, text: String)] = []
+    /// Bytes put up sealed, as the server holds them, and whether it takes or gives any right now.
+    var media: [String: Data] = [:]
+    var refusesMedia = false
     private var count = 0
     var clock = Date(timeIntervalSince1970: 1_795_000_000)
     /// Room version 12, as Totality's server makes: the creator outranks everyone without being listed in
@@ -218,6 +221,18 @@ final class FakeRooms: SharedRooms {
         server.rooms[id]!.readers[eventID] = Set(room.joined).union(room.invited.keys)
         server.sentAtRead[eventID] = server.reads[me + id, default: 0]
         server.rooms[id]!.events.append(.post(id: eventID, sender: me, date: server.tick(), body: body))
+    }
+
+    func storeSealed(_ bytes: Data) async throws -> String {
+        guard !server.refusesMedia else { throw SharedRoomError.failed("No connection") }
+        let place = server.nextID("mxc://test/")
+        server.media[place] = bytes
+        return place
+    }
+
+    func fetchSealed(_ location: String) async throws -> Data {
+        guard !server.refusesMedia, let bytes = server.media[location] else { throw SharedRoomError.failed("No connection") }
+        return bytes
     }
 
     func chatPartners() async -> [String] { server.chats[me] ?? [] }

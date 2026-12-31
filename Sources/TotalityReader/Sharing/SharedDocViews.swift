@@ -190,8 +190,7 @@ struct ShareDocSheet: View {
     var body: some View {
         ShareWithSheet(
             title: "Share", people: shared.people,
-            privacy: "End-to-end encrypted. Only the people you pick can read it; the server sees who it's shared with, not what it says."
-                + (isNew ? " Images in your Reader don't go with it yet." : ""),
+            privacy: "End-to-end encrypted. Only the people you pick can read it; the server sees who it's shared with, not what it says.",
             partners: { await shared.chatPartners() }, onCancel: { onDone(nil) }
         ) { invitees in
             switch target {
@@ -203,8 +202,6 @@ struct ShareDocSheet: View {
             }
         }
     }
-
-    private var isNew: Bool { if case .item = target { true } else { false } }
 }
 
 extension SharedDocsModel {
@@ -246,7 +243,8 @@ struct SharedPeopleSheet: View {
             Button("Leave", role: .destructive) { Task { if await shared.leave(room) { onDone(); onGone() } } }
             Button("Save to my Reader and leave") {
                 Task {
-                    if let doc { await model.keepPrivateCopy(title: doc.title, text: doc.text) }
+                    // Leaving is for good, so it waits for the copy.
+                    if let doc { guard await model.keepBeforeLeaving(doc) else { onDone(); return } }
                     if await shared.leave(room) { onDone(); onGone() }
                 }
             }
@@ -259,7 +257,8 @@ struct SharedPeopleSheet: View {
                     // Saved to Reader first when readable, so a failure part way can never lose the doc.
                     // Incomplete/unreadable rooms still stop sharing cleanly so owners aren't stuck with them.
                     if let doc, doc.isComplete {
-                        guard await model.keepPrivateCopy(title: doc.title, text: doc.text) != nil else { return }
+                        // Closed, so the screen behind can say why nothing changed.
+                        guard await model.keepBeforeLeaving(doc) else { onDone(); return }
                     }
                     if await shared.stopSharing(room) != nil {
                         onDone()

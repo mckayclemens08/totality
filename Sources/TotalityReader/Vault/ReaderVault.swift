@@ -61,8 +61,8 @@ struct NotePhoto: Codable, Sendable {
     let data: Data
     let isPNG: Bool
 
-    init(data: Data, isPNG: Bool) {
-        id = UUID()
+    init(id: UUID = UUID(), data: Data, isPNG: Bool) {
+        self.id = id
         self.data = data
         self.isPNG = isPNG
     }
@@ -545,6 +545,9 @@ public actor ReaderVault {
                     newerBody: body
                 ).body
             }
+            // The other version stays whole in the history, its name included. A history that won't open never
+            // stops what was typed from being saved.
+            try? keepVersion(of: current, text: remoteText, named: "\(current.updatedAt.timeIntervalSince1970)")
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             let mergedTitle = !trimmed.isEmpty && trimmed != "Untitled" ? title : current.title
             let saved = try saveNote(id, title: mergedTitle, body: mergedBody, mime: mime, photos: photos)
@@ -926,6 +929,8 @@ public actor ReaderVault {
                     ?? (try body.map { try ContentCipher.open($0, key: rootKey.objectKey(for: id, purpose: .content), objectID: id) } ?? Data())
                 let liveText = String(decoding: (try? self.body(of: id)) ?? Data(), as: UTF8.self)
                 let trashedBody = try NoteBody.open(trashedData)
+                try keepVersion(of: trashedItem, text: trashedBody.text, named: "trash:\(trashedItem.updatedAt.timeIntervalSince1970)")
+                try keepVersion(of: liveItem, text: liveText, named: "live:\(liveItem.updatedAt.timeIntervalSince1970)")
                 let merged = MarkdownMerge.twoWay(
                     olderTitle: trashedItem.title,
                     olderBody: trashedBody.text,
@@ -1341,34 +1346,12 @@ extension ReaderVault: SyncArea {
         if !same, lock == nil,
            (mine.kind == .note || mine.kind == .journal),
            mine.mime == MarkdownText.mime, theirs.mime == MarkdownText.mime {
-            let olderItem = keepMine ? theirs : mine
-            let newerItem = keepMine ? mine : theirs
-            let olderBody = try NoteBody.open((keepMine ? theirsFile : mineFile).whole())
-            var newerBody = try NoteBody.open((keepMine ? mineFile : theirsFile).whole())
-            let merged = MarkdownMerge.twoWay(
-                olderTitle: olderItem.title, olderBody: olderBody.text,
-                newerTitle: newerItem.title, newerBody: newerBody.text
-            )
-            newerBody.text = merged.body
-            newerBody.addPhotos(olderBody.photos)
-            let mergedData = try newerBody.encoded()
-            var updated = newerItem
-            updated.title = merged.title
-            updated.byteCount = merged.body.utf8.count
-            updated.updatedAt = max(mine.updatedAt, theirs.updatedAt).addingTimeInterval(0.001)
-            updated.listenPosition = max(mine.listenPosition, theirs.listenPosition)
-            let id = local.id
-            let sealedMeta = try ContentCipher.seal(
-                JSONEncoder().encode(updated),
-                key: rootKey.objectKey(for: id, purpose: .metadata),
-                objectID: id
-            )
-            let sealedBody = try ContentCipher.seal(
-                mergedData,
-                key: rootKey.objectKey(for: id, purpose: .content),
-                objectID: id
-            )
-            return .keepMerged(SealedObject(id: id, kind: .note, meta: sealedMeta, body: sealedBody))
+            // One that can't be put together, such as when both sides' photos are too much for one doc, falls
+            // through to a copy of its own.
+            if let merged = try? mergedNote(
+                older: (keepMine ? theirs : mine, keepMine ? theirsFile : mineFile, (keepMine ? remote : local).hash),
+                newer: (keepMine ? mine : theirs, keepMine ? mineFile : theirsFile, (keepMine ? local : remote).hash)
+            ) { return .keepMerged(merged) }
         }
         if !same {
             // Named for the version it preserves, so retries can't double it even if this device changes again.
@@ -1382,6 +1365,40 @@ extension ReaderVault: SyncArea {
             )
         }
         return keepMine ? .keepLocal : .keepRemote
+    }
+
+    /// Two versions of a note as one. Both also stay whole in its history, so a line or a name the merge
+    /// settled differently is still there. Throws when either can't be kept.
+    private func mergedNote(
+        older: (item: ReaderItem, file: ReaderFile, hash: String), newer: (item: ReaderItem, file: ReaderFile, hash: String)
+    ) throws -> SealedObject {
+        // Only one article draft fits in a doc.
+        if let one = older.item.article, let other = newer.item.article, one != other { throw ReaderError.tooLargeToShow }
+        let olderBody = try NoteBody.open(older.file.whole())
+        var body = try NoteBody.open(newer.file.whole())
+        let newerText = body.text
+        let merged = MarkdownMerge.twoWay(
+            olderTitle: older.item.title, olderBody: olderBody.text, newerTitle: newer.item.title, newerBody: newerText
+        )
+        body.text = merged.body
+        body.addPhotos(olderBody.photos)
+        let mergedData = try body.encoded()
+        var updated = newer.item
+        updated.title = merged.title
+        updated.byteCount = merged.body.utf8.count
+        updated.updatedAt = max(older.item.updatedAt, newer.item.updatedAt).addingTimeInterval(0.001)
+        updated.listenPosition = max(older.item.listenPosition, newer.item.listenPosition)
+        updated.article = newer.item.article ?? older.item.article
+        updated.wordTarget = newer.item.wordTarget ?? older.item.wordTarget
+        updated.keptOriginalID = newer.item.keptOriginalID ?? older.item.keptOriginalID
+        let id = updated.id
+        let meta = try ContentCipher.seal(
+            JSONEncoder().encode(updated), key: rootKey.objectKey(for: id, purpose: .metadata), objectID: id
+        )
+        let sealed = try ContentCipher.seal(mergedData, key: rootKey.objectKey(for: id, purpose: .content), objectID: id)
+        try keepVersion(of: older.item, text: olderBody.text, named: older.hash)
+        try keepVersion(of: newer.item, text: newerText, named: newer.hash)
+        return SealedObject(id: id, kind: .note, meta: meta, body: sealed)
     }
 
     private func openedItem(_ meta: Data, id: UUID) throws -> ReaderItem {
@@ -1410,12 +1427,20 @@ extension ReaderVault: SyncArea {
         } else {
             ReaderItem(
                 id: id, kind: item.kind, title: "\(item.displayTitle) (conflict copy)", collection: nil,
-                mime: item.mime, byteCount: item.byteCount, createdAt: now, updatedAt: now, listenPosition: 0,
-                folderID: item.folderID
+                mime: item.mime, byteCount: item.byteCount, createdAt: now, updatedAt: now, listenPosition: item.listenPosition,
+                folderID: item.folderID, wordTarget: item.wordTarget, article: item.article
             )
         }
+        try writeCopiedFile(file, id: id)
+        var marked = copy
+        // Journal copies stay private to the journal and aren't offered for review.
+        if marked.journal == nil { marked.conflict = conflict }
+        try writeMeta(marked)
+    }
+
+    /// An item's bytes put under another ID, sealed again with that ID's own key.
+    private func writeCopiedFile(_ file: ReaderFile, id: UUID) throws {
         if file.isPieces, let files {
-            // Sealed again under the copy's own ID and key, a piece at a time.
             let part = try files.location(of: importingName(id))
             do {
                 try file.reseal(to: part, key: piecesKey(id), objectID: id)
@@ -1425,15 +1450,22 @@ extension ReaderVault: SyncArea {
                 throw error
             }
         } else {
-            try writeBody(try file.whole(), id: copy.id)
+            let data = try file.whole()
+            try writeBody(data, id: id)
+            try store.delete(piecesName(id))
+            digests[id] = nil
         }
-        var marked = copy
-        // Journal copies stay private to the journal and aren't offered for review.
-        if marked.journal == nil { marked.conflict = conflict }
-        try writeMeta(marked)
     }
 
-    /// Uses the copy's version (title, words and photos) in the original doc, so links to it keep working.
+    /// The whole stored body, a note's photos included, which `file(of:)` leaves out.
+    private func storedFile(_ id: UUID) throws -> ReaderFile {
+        if let files, try hasPieces(id) {
+            return ReaderFile(pieces: try piecesReader(try files.location(of: piecesName(id)), id: id, keep: 0))
+        }
+        return ReaderFile(data: try openedBody(id))
+    }
+
+    /// Uses the copy's version (title, words and photos, or the whole file, with its place) in the original, so links to it keep working.
     /// The original's replaced version and the copy both go to Trash, where they can be restored.
     /// Returns everything moved to Trash.
     @discardableResult
@@ -1441,14 +1473,18 @@ extension ReaderVault: SyncArea {
         let copy = try item(copyID)
         guard let conflict = copy.conflict else { throw ReaderError.notFound }
         let original = try item(conflict.original)
-        guard copy.kind == .note, original.kind == .note else { throw ReaderError.notANote }
+        guard copy.kind == original.kind, copy.kind == .note || copy.kind == .file else { throw ReaderError.notANote }
+        // Read through before anything moves, so a damaged copy never takes the original's place.
+        let chosen = try storedFile(copyID)
+        try chosen.verify()
         let now = Date()
         let replaced = ReaderItem(
-            id: UUID(), kind: .note, title: "\(original.displayTitle) (replaced version)", collection: nil,
-            mime: original.mime, byteCount: original.byteCount, createdAt: now, updatedAt: now, listenPosition: 0,
-            folderID: original.folderID
+            id: UUID(), kind: original.kind, title: "\(original.displayTitle) (replaced version)", collection: nil,
+            mime: original.mime, byteCount: original.byteCount, createdAt: now, updatedAt: now,
+            listenPosition: original.listenPosition, folderID: original.folderID, wordTarget: original.wordTarget,
+            article: original.article
         )
-        try writeBody(try openedBody(original.id), id: replaced.id)
+        try writeCopiedFile(try storedFile(original.id), id: replaced.id)
         try writeMeta(replaced)
         var trashed = try delete(replaced.id)
         var updated = original
@@ -1457,7 +1493,10 @@ extension ReaderVault: SyncArea {
         updated.mime = copy.mime
         updated.byteCount = copy.byteCount
         updated.updatedAt = now
-        try writeBody(try openedBody(copyID), id: original.id)
+        updated.listenPosition = copy.listenPosition
+        updated.article = copy.article ?? original.article
+        updated.wordTarget = copy.wordTarget ?? original.wordTarget
+        try writeCopiedFile(chosen, id: original.id)
         try writeMeta(updated)
         trashed += try delete(copyID)
         return trashed
@@ -1539,6 +1578,31 @@ extension ReaderVault: SyncArea {
             id: UUID(), savedAt: now, title: note.title,
             words: DocVersions.words(String(decoding: data, as: UTF8.self)), byteCount: data.count, author: "You"
         )
+        try add(version, data: data, to: existing, of: id, now: now)
+        return version
+    }
+
+    /// Keeps one side of an automatic merge in the doc's history. `name` stands for that side, and is keyed so
+    /// the server can't tell which upload it came from. A retry of the same merge adds nothing.
+    private func keepVersion(of item: ReaderItem, text: String, named name: String) throws {
+        // An emptied note still counts when it has a name of its own.
+        guard item.kind == .note, !text.isEmpty || !["", "Untitled"].contains(item.title) else { return }
+        let data = Data(text.utf8)
+        let existing = try versions(of: item.id)
+        let versionID = rootKey.derivedID(from: "reader-merged:\(item.id.uuidString.lowercased()):\(name)")
+        let isKept = existing.contains {
+            $0.id == versionID || ($0.title == item.title && $0.byteCount == data.count && (try? versionBody($0.id)) == data)
+        }
+        guard !isKept else { return }
+        // Dated when it was set aside, so a long time offline doesn't make it the first to be thinned.
+        let now = Date()
+        try add(
+            DocVersion(id: versionID, savedAt: now, title: item.title, words: DocVersions.words(text), byteCount: data.count, author: "You"),
+            data: data, to: existing, of: item.id, now: now
+        )
+    }
+
+    private func add(_ version: DocVersion, data: Data, to existing: [DocVersion], of id: UUID, now: Date) throws {
         // The text & persisted sync meta go first, so a crash can't leave the list naming a missing version.
         let key = rootKey.objectKey(for: version.id, purpose: .docVersion)
         try store.write(try ContentCipher.seal(data, key: key, objectID: version.id), as: versionName(version.id))
@@ -1556,7 +1620,6 @@ extension ReaderVault: SyncArea {
             try store.delete(versionName(gone.id))
             try store.delete(versionMetaName(gone.id))
         }
-        return version
     }
 
     /// One version's text. Only a version on the doc's own list opens.

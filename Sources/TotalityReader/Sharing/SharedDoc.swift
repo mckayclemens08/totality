@@ -55,6 +55,8 @@ public struct SharedDocPost: Codable, Sendable, Equatable {
     public var blocks: [SharedBlock]?
     /// Which part of a copy this is, when it takes more than one post.
     public var copy: CopyPart?
+    /// Where the photos the doc's words name are kept, and their keys.
+    public var photos: [SharedDocPhoto]?
 
     public init(kind: Kind, docID: UUID? = nil, title: String? = nil, titleRev: Int? = nil, blocks: [SharedBlock]? = nil) {
         v = Self.version
@@ -119,6 +121,8 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
     public private(set) var title = ""
     public private(set) var titleRev = 0
     public private(set) var blocks: [UUID: SharedBlock] = [:]
+    /// The first word on where a photo is stands, so nobody can swap one for another.
+    public private(set) var photos: [UUID: SharedDocPhoto] = [:]
     /// Who last changed each block, and when, from the room.
     public private(set) var editors: [UUID: (String, Date)] = [:]
     public private(set) var members: [SharedRoomMember] = []
@@ -145,7 +149,7 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
     }
 
     public static func == (a: SharedDocState, b: SharedDocState) -> Bool {
-        a.room == b.room && a.docID == b.docID && a.title == b.title && a.titleRev == b.titleRev && a.blocks == b.blocks
+        a.room == b.room && a.docID == b.docID && a.title == b.title && a.titleRev == b.titleRev && a.blocks == b.blocks && a.photos == b.photos
             && a.members == b.members && a.isComplete == b.isComplete && a.isClosed == b.isClosed
             && a.waitingForCopy == b.waitingForCopy && a.unreadable == b.unreadable && a.refused == b.refused
             && a.editors.mapValues(\.0) == b.editors.mapValues(\.0) && a.lastChange == b.lastChange
@@ -170,13 +174,14 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
     /// depends on reading its own initial posts back from the room.
     public static func seeded(
         room: String, docID: UUID, title: String, blocks: [SharedBlock], owner: String,
-        invitees: [String: SharedRole], date: Date = Date(), isEncrypted: Bool = true
+        invitees: [String: SharedRole], date: Date = Date(), isEncrypted: Bool = true, photos: [SharedDocPhoto] = []
     ) -> SharedDocState {
         var state = SharedDocState(room: room, isEncrypted: isEncrypted)
         state.docID = docID
         state.title = String(title.prefix(SharedDocPost.titleLimit))
         state.titleRev = 1
         state.blocks = Dictionary(uniqueKeysWithValues: blocks.map { ($0.id, $0) })
+        state.take(photos)
         state.roles = [owner: SharedRole.owner.rawValue]
         var list = [SharedRoomMember(username: owner, role: .owner)]
         for (person, role) in invitees.sorted(by: { $0.key < $1.key }) {
@@ -226,6 +231,9 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
             isComplete = true
         case .blocks:
             guard role.canEdit, matches(post.docID) else { return false }
+            take(post.photos ?? [])
+            // Only saying where photos are isn't an edit.
+            if post.photos != nil, post.blocks?.isEmpty != false { return true }
             take(post.blocks ?? [], sender: sender, date: date, strict: false)
         case .title:
             guard role.canEdit, matches(post.docID) else { return false }
@@ -254,6 +262,17 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
     /// A post for another doc can't change this one. Before the ID is known, any is taken.
     private func matches(_ id: UUID?) -> Bool {
         docID == nil || id == nil || id == docID
+    }
+
+    private mutating func take(_ incoming: [SharedDocPhoto]) {
+        for photo in incoming where photos[photo.id] == nil && photo.isSound { photos[photo.id] = photo }
+    }
+
+    /// The photos that show. One taken out of the doc isn't handed to people who join later.
+    var shownPhotos: [SharedDocPhoto] { photos(shownBy: text) }
+
+    func photos(shownBy text: String) -> [SharedDocPhoto] {
+        PhotoReferences.ids(in: text).compactMap { photos[$0] }.sorted { $0.id.uuidString < $1.id.uuidString }
     }
 
     private mutating func take(title incoming: String?, rev: Int, strict: Bool) {
