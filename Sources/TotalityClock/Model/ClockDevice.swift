@@ -82,6 +82,12 @@ public struct ClockAlarm: Codable, Hashable, Identifiable, Sendable {
 
     public var repeats: Bool { !weekdays.isEmpty }
 
+    /// Whether an edit changed anything from what was saved. A dated alarm saved in another time zone reads
+    /// its hour from the date here, which alone is no change.
+    public func isEdited(from saved: ClockAlarm, in calendar: Calendar) -> Bool {
+        self != saved.date.map { saved.retimed(to: $0, in: calendar) } ?? saved
+    }
+
     /// The alarm at another time. It stays on or off as it was.
     public func retimed(to time: Date, in calendar: Calendar) -> ClockAlarm {
         var result = self
@@ -142,6 +148,23 @@ public struct SleepSchedule: Codable, Hashable, Sendable {
     public static let wakeID = UUID(uuidString: "C10C0000-0000-4000-8000-00000000BED0")!
 }
 
+/// Where a running count started on this iPhone's own steady clock, which counts through sleep and never
+/// moves when the date or time is changed. It means nothing after a restart, which `boot` tells.
+public struct ClockAnchor: Codable, Hashable, Sendable {
+    public var boot: String
+    /// The steady clock's reading at the start.
+    public var ticks: TimeInterval
+    /// The wall-clock start it belongs to.
+    public var start: Date
+
+    /// Where the start really is on today's wall clock, if the clock was changed since. Nil when it holds.
+    public func corrected(boot: String, ticks now: TimeInterval, wall: Date, start current: Date) -> Date? {
+        guard self.boot == boot, start == current else { return nil }
+        let expected = wall.addingTimeInterval(-(now - ticks))
+        return abs(expected.timeIntervalSince(current)) > 2 ? expected : nil
+    }
+}
+
 /// A timer that's running or paused. It's a start time and a length, so it keeps counting with the app
 /// closed.
 public struct RunningTimer: Codable, Hashable, Identifiable, Sendable {
@@ -153,6 +176,8 @@ public struct RunningTimer: Codable, Hashable, Identifiable, Sendable {
     /// Time counted before `startedAt`.
     public var banked: TimeInterval
     public var sound: ClockSound
+    /// Kept so a change of clocks doesn't change what's left.
+    public var anchor: ClockAnchor?
 
     public init(id: UUID = UUID(), label: String, seconds: Int, startedAt: Date?, banked: TimeInterval = 0, sound: ClockSound = .standard) {
         self.id = id
@@ -204,6 +229,8 @@ public struct ClockDevice: Codable, Equatable, Sendable {
     public var timers: [RunningTimer]
     public var sounds: [OwnSound]
     public var updatedAt: Date
+    /// The stopwatch's anchor on this iPhone. The stopwatch itself syncs; this never does.
+    public var stopwatchAnchor: ClockAnchor?
     /// The iPhone these on and off switches were set on. A backup put on another iPhone carries this
     /// record with it, and that's how it's known. Nil in records kept before this.
     public var hardwareID: String?

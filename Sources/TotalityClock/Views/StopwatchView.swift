@@ -5,31 +5,45 @@ import TotalityUI
 /// so it keeps counting with the app closed, and the laps sync.
 struct StopwatchView: View {
     let model: ClockModel
+    let onBack: () -> Void
 
     var body: some View {
         let watch = model.stopwatch
-        ScrollView {
-            VStack(spacing: Space.s5) {
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !watch.isRunning)) { context in
-                    let now = watch.isRunning ? context.date : model.now
-                    Dial(elapsed: watch.elapsed(at: now), lap: watch.laps.isEmpty ? nil : watch.currentLap(at: now))
-                }
-                HStack(spacing: Space.s4) {
-                    if watch.isRunning {
-                        ClockButton(title: "Lap", systemImage: "flag") { Task { await model.lap() } }
-                        ClockButton(title: "Stop", systemImage: "pause.fill", isProminent: true) { Task { await model.stopStopwatch() } }
-                    } else {
-                        ClockButton(title: "Reset", systemImage: "arrow.counterclockwise") { Task { await model.resetStopwatch() } }
-                            .disabled(watch.isReset)
-                            .opacity(watch.isReset ? Motion.pressOpacity : 1)
-                        ClockButton(title: watch.isReset ? "Start" : "Resume", systemImage: "play.fill", isProminent: true) {
-                            Task { await model.startStopwatch() }
+        let theme = Theme.current
+        VStack(spacing: 0) {
+            ModuleHeader("Stopwatch", backTitle: "Back", onBack: onBack) { EmptyView() }
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+            ScrollView {
+                VStack(spacing: Space.s4) {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !watch.isRunning)) { context in
+                        let now = watch.isRunning && !model.isSample ? context.date : model.now
+                        Text(ClockMath.duration(watch.elapsed(at: now), hundredths: true))
+                            .font(Typeface.heroNumber)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.4)
+                            .foregroundStyle(theme.textPrimary.color)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, Space.s5)
+                    }
+                    HStack(spacing: Space.s3) {
+                        if watch.isRunning {
+                            ClockButton(title: "Lap") { Task { await model.lap() } }
+                            ClockButton(title: "Stop", isProminent: true) { Task { await model.stopStopwatch() } }
+                        } else {
+                            ClockButton(title: "Reset") { Task { await model.resetStopwatch() } }
+                                .disabled(watch.isReset)
+                                .opacity(watch.isReset ? Motion.pressOpacity : 1)
+                            ClockButton(title: watch.isReset ? "Start" : "Resume", isProminent: true) {
+                                Task { await model.startStopwatch() }
+                            }
                         }
                     }
+                    if !watch.laps.isEmpty { laps(watch) }
                 }
-                if !watch.laps.isEmpty { laps(watch) }
+                .padding(Space.s4)
             }
-            .padding(Space.s4)
         }
     }
 
@@ -37,12 +51,14 @@ struct StopwatchView: View {
         let theme = Theme.current
         let fastest = watch.fastestLap
         let slowest = watch.slowestLap
-        return VStack(spacing: Space.s2) {
-            SectionLabel("Laps")
-            VStack(spacing: 0) {
-                ForEach(Array(watch.laps.enumerated().reversed()), id: \.offset) { index, lap in
+        let shown = Array(watch.laps.enumerated().reversed())
+        return GlassGroup {
+            LazyVStack(spacing: 0) {
+                ForEach(shown, id: \.offset) { index, lap in
+                    if index != shown.first?.offset { Divider() }
                     HStack(spacing: Space.s2) {
                         Text("Lap \(index + 1)")
+                            .font(Typeface.tileRow)
                             .foregroundStyle(theme.textPrimary.color)
                         if index == fastest {
                             Text("Fastest").font(Typeface.micro).foregroundStyle(theme.success.color)
@@ -51,44 +67,14 @@ struct StopwatchView: View {
                         }
                         Spacer()
                         Text(ClockMath.duration(lap, hundredths: true))
+                            .font(Typeface.tileDetail)
                             .monospacedDigit()
-                            .foregroundStyle(theme.textPrimary.color)
+                            .foregroundStyle(theme.textSecondary.color)
                     }
-                    .font(Typeface.body)
-                    .padding(.vertical, Space.s2)
+                    .padding(.vertical, Space.s3)
                     .accessibilityElement(children: .combine)
                 }
             }
-            .itemCard()
         }
-    }
-}
-
-/// The running time in a raised round face, with the current lap under it.
-private struct Dial: View {
-    let elapsed: TimeInterval
-    let lap: TimeInterval?
-
-    var body: some View {
-        let theme = Theme.current
-        let side = Space.s8 * 4
-        VStack(spacing: Space.s1) {
-            Text(ClockMath.duration(elapsed, hundredths: true))
-                .font(Typeface.number)
-                .monospacedDigit()
-                .foregroundStyle(theme.textPrimary.color)
-                .minimumScaleFactor(0.6)
-                .lineLimit(1)
-            if let lap {
-                Text("Lap \(ClockMath.duration(lap, hundredths: true))")
-                    .font(Typeface.callout)
-                    .monospacedDigit()
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-        }
-        .padding(Space.s4)
-        .frame(width: side, height: side)
-        .neumorphic(.raised, in: Circle())
-        .accessibilityElement(children: .combine)
     }
 }

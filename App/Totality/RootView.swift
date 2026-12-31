@@ -3912,7 +3912,7 @@ struct RootView: View {
             health?.applyDebugSample()
             music?.applyDebugSample()
             news?.applyDebugSample()
-            clock?.applyDebugSample()
+            clock?.applyDebugSample(at: launch.module == .clock ? launch.scrollPosition : nil)
             groups?.applyDebugSample()
             // Light up the clay unread dot on the bell in sample mode (matches approved mockup).
             DebugSampleAssets.activityUnreadOverride = 2
@@ -3923,6 +3923,7 @@ struct RootView: View {
             case .calendar: calendar?.skipsAutomaticLoad = true; calendar?.applyEmptyReadyState()
             case .mail: mail.current.applyDebugMailboxState(.ready)
             case .messages: messages.skipsAutomaticLoad = true; messages.applyEmptyReadyState()
+            case .clock: clock?.applyDebugState("empty")
             default: break
             }
         case .failed:
@@ -3947,6 +3948,7 @@ struct RootView: View {
                 messages.skipsAutomaticLoad = true
                 messages.applySavedChats(messagesSnapshot?.chats ?? [], archived: ChatPlacement.archived(accountDefaults))
                 messages.markRefreshFailed()
+            case .clock: clock?.applyDebugState("failed")
             default: break
             }
         case .loading:
@@ -3956,6 +3958,7 @@ struct RootView: View {
             case .calendar: calendar?.skipsAutomaticLoad = true
             case .mail: mail.current.applyDebugMailboxState(.loading(nil))
             case .messages: messages.skipsAutomaticLoad = true
+            case .clock: clock?.applyDebugState("loading")
             default: break
             }
         }

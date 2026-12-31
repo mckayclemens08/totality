@@ -2,46 +2,26 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// The Clock overview and its full alarm, city, timer and stopwatch screens.
+/// The Clock: one page of alarms, timers, focus, cities, bedtime and the stopwatch, with its editors.
 public struct ClockHomeView: View {
     private let model: ClockModel
-    private let onClose: (() -> Void)?
-    @State private var tab: ClockModel.Tab?
+    @State private var sheet: ClockSheet?
     @State private var row: ClockModel.RowRequest?
-    @State private var newTimer = false
-    @State private var newAlarm: ClockAlarm?
-    @State private var openBedtime = false
+    @State private var section: ClockModel.Tab?
+    @State private var showsStopwatch = false
     @Environment(\.scenePhase) private var scenePhase
 
     public init(model: ClockModel, onClose: (() -> Void)? = nil) {
         self.model = model
-        self.onClose = onClose
     }
 
     public var body: some View {
         VStack(spacing: 0) {
-            header
-            switch model.phase {
-            case .loading:
-                LoadingCard("Clock", status: "Opening the Clock")
-                    .statePage()
-            case .failed:
-                ProblemCard(
-                    "The Clock couldn't open", systemImage: "exclamationmark.triangle",
-                    detail: "Its records on this iPhone couldn't be read. Sign in, then open the Clock again."
-                )
-                .statePage()
-            case .ready:
-                Group {
-                    switch tab {
-                    case .world: WorldClockView(model: model, requestedRow: row?.tab == .world ? row : nil)
-                    case .alarms: AlarmsView(model: model, requestedRow: row?.tab == .alarms ? row : nil, bedtime: $openBedtime)
-                    case .timers: TimersView(model: model, requestedRow: row?.tab == .timers ? row : nil)
-                    case .stopwatch: StopwatchView(model: model)
-                    case nil: ClockOverview(model: model) { tab = $0 }
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            if showsStopwatch, model.phase == .ready {
+                StopwatchView(model: model) { showsStopwatch = false }
+            } else {
+                header
+                page.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }
         .background(Backdrop())
@@ -54,37 +34,47 @@ public struct ClockHomeView: View {
                 model.refreshFocus()
             } catch {}
         }
+        // Five seconds to take a delete back.
+        .task(id: model.deletedAlarm?.id) {
+            guard model.deletedAlarm != nil, !model.isSample else { return }
+            do {
+                try await Task.sleep(for: .seconds(5))
+                model.forgetDeleted()
+            } catch {}
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let alarm = model.deletedAlarm {
+                UndoBar(alarm.label.isEmpty ? "Deleted alarm" : "Deleted \u{201C}\(alarm.label)\u{201D}") {
+                    Task { await model.undoDelete() }
+                }
+                .padding(Space.s4)
+            }
+        }
         .onAppear(perform: takeRequest)
         .onHomeShortcut(.newTimer, ready: model.phase == .ready) {
-            tab = .timers
-            newTimer = true
+            showsStopwatch = false
+            sheet = .timer(nil)
         }
         .onHomeShortcut(.newAlarm, ready: model.phase == .ready) {
-            tab = .alarms
-            newAlarm = ClockAlarm(hour: 7, minute: 0)
+            showsStopwatch = false
+            sheet = .newAlarm
         }
-        .sheet(item: $newAlarm) { alarm in
-            AlarmEditor(model: model, alarm: alarm, isNew: true) { newAlarm = nil }
-        }
+        .sheet(item: $sheet, content: content)
         .onChange(of: model.requestedTab) { takeRequest() }
         .onChange(of: model.requestedRow) { takeRequest() }
         .onChange(of: model.requestedSection) { takeRequest() }
         .onChange(of: model.phase) { takeRequest() }
-        .onChange(of: tab) { if row?.tab != tab { row = nil } }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 model.refreshFocus()
-                Task { await model.refreshAccess() }
-            }
-        }
-        .sheet(isPresented: $newTimer) {
-            LengthSheet(title: "New timer", action: "Start") { seconds, label in
-                newTimer = false
-                if let seconds {
-                    tab = .timers
-                    Task { await model.startTimer(seconds: seconds, label: label) }
+                Task {
+                    await model.holdToClockChanges()
+                    await model.refreshAccess()
                 }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemClockDidChange).receive(on: DispatchQueue.main)) { _ in
+            Task { await model.holdToClockChanges() }
         }
         .alert("Clock", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK", role: .cancel) { model.notice = nil }
@@ -93,48 +83,125 @@ public struct ClockHomeView: View {
         }
     }
 
-    private func takeRequest() {
-        if let requested = model.requestedTab {
-            tab = requested
-            row = nil
-            model.requestedTab = nil
-        }
-        if model.phase == .ready, let section = model.takeRequestedSection() {
-            if section == "bedtime" {
-                tab = .alarms
-                row = nil
-                openBedtime = true
-            } else if section == "focus" {
-                tab = nil
-                row = nil
-            }
-        }
-        if model.phase == .ready, let requested = model.requestedRow {
-            tab = requested.tab
-            row = model.takeRequestedRow()
-        }
-    }
-
     private var header: some View {
-        VStack(spacing: Space.s3) {
-            ModuleHeader("Clock", backTitle: tab == nil ? "Home" : "Clock", onBack: backAction) {
-                if tab != nil {
-                    AskTotalityButton(context: AIAskContext(module: .clock))
-                } else if model.phase == .ready {
-                    HeaderButton("New timer", systemImage: "plus") { newTimer = true }
+        HStack(spacing: Space.s2) {
+            ScreenTitle("Clock")
+            if model.phase == .ready {
+                HeaderMenu("Add", systemImage: "plus") {
+                    Button("Alarm", systemImage: "alarm") { sheet = .newAlarm }
+                    Button("Timer", systemImage: "timer") { sheet = .timer(nil) }
+                    Button("City", systemImage: "globe") { sheet = .city }
                 }
-            }
-            if model.phase == .ready, let selected = tab {
-                ClockTabs(selection: Binding(get: { tab ?? selected }, set: { tab = $0 }))
             }
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
-        .padding(.bottom, tab == nil ? 0 : Space.s2)
     }
 
-    private var backAction: (() -> Void)? {
-        if tab != nil { return { tab = nil } }
-        return onClose
+    @ViewBuilder private var page: some View {
+        switch model.phase {
+        case .loading:
+            // The saved page is a moment away, so nothing spins in its place.
+            Color.clear.accessibilityLabel("Opening the Clock")
+        case .failed:
+            ProblemCard(
+                "The Clock couldn't open", systemImage: "exclamationmark.triangle",
+                detail: "Its records on this iPhone couldn't be read. Sign in, then open the Clock again."
+            ) {
+                HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.load() } }
+            }
+            .statePage()
+        case .ready:
+            ClockOverview(model: model, requestedRow: row, section: section, open: { sheet = $0 }) {
+                showsStopwatch = true
+            }
+        }
+    }
+
+    @ViewBuilder private func content(_ sheet: ClockSheet) -> some View {
+        switch sheet {
+        case .newAlarm:
+            AlarmEditor(model: model, alarm: ClockAlarm(hour: 7, minute: 0), isNew: true) { self.sheet = nil }
+        case .alarm(let alarm, let original):
+            AlarmEditor(model: model, alarm: alarm, isNew: false, changedFrom: original) { self.sheet = nil }
+        case .timer(let preset):
+            TimerSheet(model: model, preset: preset) { self.sheet = nil }
+        case .newPreset:
+            TimerSheet(model: model, preset: nil, keeps: true) { self.sheet = nil }
+        case .bedtime:
+            BedtimeSheet(model: model, sleep: model.device.sleep) { self.sheet = nil }
+        case .city:
+            CityPicker { choice in
+                self.sheet = nil
+                if let choice { Task { await model.addCity(choice) } }
+            }
+        }
+    }
+
+    private func takeRequest() {
+        if let requested = model.requestedTab {
+            showsStopwatch = requested == .stopwatch
+            section = requested
+            row = nil
+            model.requestedTab = nil
+        }
+        guard model.phase == .ready else { return }
+        if let requested = model.takeRequestedSection() {
+            showsStopwatch = false
+            row = nil
+            section = nil
+            if requested == "bedtime" { sheet = .bedtime }
+        }
+        if model.requestedRow != nil {
+            showsStopwatch = false
+            row = model.takeRequestedRow()
+        }
+        #if DEBUG
+        takeDebugRoute()
+        #endif
+    }
+
+    #if DEBUG
+    private func takeDebugRoute() {
+        guard let route = model.debugRoute else { return }
+        model.debugRoute = nil
+        let first = model.device.alarms.first { !$0.label.isEmpty }
+        switch route {
+        case "alarm": if let first { sheet = .alarm(first, changedFrom: nil) }
+        case "unsaved":
+            if let first {
+                var original = first
+                original.hour = 7
+                original.minute = 0
+                sheet = .alarm(first, changedFrom: original)
+            }
+        case "preset": sheet = .timer(model.items.shownPresets.first)
+        case "bed": sheet = .bedtime
+        case "stopwatch": showsStopwatch = true
+        default: break
+        }
+    }
+    #endif
+}
+
+/// What the Clock's front page can open.
+enum ClockSheet: Identifiable {
+    case newAlarm
+    /// `changedFrom` is what was saved, when the alarm arrives already changed (the sample screen).
+    case alarm(ClockAlarm, changedFrom: ClockAlarm?)
+    case timer(TimerPreset?)
+    case newPreset
+    case bedtime
+    case city
+
+    var id: String {
+        switch self {
+        case .newAlarm: "new-alarm"
+        case .alarm(let alarm, _): "alarm-\(alarm.id)"
+        case .timer(let preset): "timer-\(preset?.id.uuidString ?? "new")"
+        case .newPreset: "preset"
+        case .bedtime: "bedtime"
+        case .city: "city"
+        }
     }
 }

@@ -20,6 +20,11 @@ struct FocusSession: Codable, Equatable {
 
     init() {}
 
+    #if DEBUG
+    /// A ready session partway through a round, for the sample screens.
+    static func sample(number: Int) -> Self { Self(number: number) }
+    #endif
+
     var duration: TimeInterval { phase == .focus ? TimeInterval(Self.focusMinutes * 60) : Self.breakSeconds }
 
     nonisolated static func remaining(_ session: Self, at now: Date) -> TimeInterval {
