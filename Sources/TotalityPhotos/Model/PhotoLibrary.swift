@@ -95,14 +95,14 @@ public actor PhotoLibrary {
     private var sending: Set<UUID> = []
 
     /// Looks at a new picture on this device, for search.
-    private let labeler: @Sendable (Data) -> [String]?
+    private let labeler: @Sendable (Data) async -> [String]?
 
     public init(
         account: String, rootKey: ContentRootKey, cache: FileBlobStore, rows: any PhotoRows, store: any SealedStore,
         clock: @escaping @Sendable () -> Date = { Date() },
-        labeler: (@Sendable (Data) -> [String]?)? = nil
+        labeler: (@Sendable (Data) async -> [String]?)? = nil
     ) {
-        self.labeler = labeler ?? { PictureLabels.read($0) }
+        self.labeler = labeler ?? { await PictureLabels.read($0) }
         self.account = account
         sealer = PhotoSealer(rootKey: rootKey)
         self.cache = cache
@@ -214,7 +214,7 @@ public actor PhotoLibrary {
     // MARK: Adding
 
     /// Seals a photo and keeps it on the device, ready to upload. Returns it as it'll show.
-    public func add(_ data: Data) throws -> PhotoItem {
+    public func add(_ data: Data) async throws -> PhotoItem {
         try checkOpen()
         let prepared = try PhotoImport.prepare(data)
         let id = UUID()
@@ -223,7 +223,8 @@ public actor PhotoLibrary {
             id: id, owner: account, original: UUID(), thumbnail: UUID(), added: added, taken: prepared.taken,
             width: prepared.width, height: prepared.height, type: prepared.type, byteCount: data.count
         )
-        details.labels = labeler(prepared.thumbnail)
+        details.labels = await labeler(prepared.thumbnail)
+        try checkOpen()
         let name = id.uuidString.lowercased()
         do {
             try cache.write(try sealer.seal(data, .original, of: id), as: "\(name).waiting-original")
@@ -355,7 +356,8 @@ public actor PhotoLibrary {
         )
         details.media = .video
         details.duration = prepared.duration
-        details.labels = labeler(prepared.thumbnail)
+        details.labels = await labeler(prepared.thumbnail)
+        try checkOpen()
         let name = id.uuidString.lowercased()
         do {
             try sealer.sealMovie(file, to: cache.location(of: "\(name).waiting-video"), of: id)
@@ -392,7 +394,8 @@ public actor PhotoLibrary {
         details.motion = UUID()
         details.motionByteCount = motionBytes
         details.duration = duration
-        details.labels = labeler(prepared.thumbnail)
+        details.labels = await labeler(prepared.thumbnail)
+        try checkOpen()
         let name = id.uuidString.lowercased()
         do {
             try cache.write(try sealer.seal(still, .original, of: id), as: "\(name).waiting-original")

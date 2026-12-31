@@ -418,11 +418,11 @@ public final class PhotosModel {
 
     /// Looks at the pictures that haven't been looked at, such as ones added before search could see into
     /// them. Run only on charge. Each result is sealed and saved with its photo, like a caption.
-    func labelRest(labeler: @Sendable @escaping (Data) -> [String]? = PictureLabels.read) async {
+    func labelRest(labeler: @Sendable @escaping (Data) async -> [String]? = PictureLabels.read) async {
         guard let library else { return }
         for item in items where item.details.labels == nil && item.details.trashed == nil && !item.isWaiting {
             guard !Task.isCancelled, let thumbnail = try? await library.thumbnail(of: item),
-                  let labels = await Task.detached(priority: .utility, operation: { labeler(thumbnail) }).value
+                  let labels = await Task.detached(priority: .utility, operation: { await labeler(thumbnail) }).value
             else { continue }
             await change(item) { $0.labels = labels }
         }
