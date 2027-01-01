@@ -139,8 +139,11 @@ public protocol AccountService: Sendable {
     /// Reads and saves the sign-in-linked Home grid layout per device kind (no recovery key needed).
     func fetchHomeLayout(deviceKind: String) async throws -> SyncedHomeLayout?
     func saveHomeLayout(_ layout: SyncedHomeLayout, deviceKind: String) async throws
+    /// Registers the public reset key through a temporary sign-in for this owner.
+    func enrollReset(owner: String, key: String, password: String, code: String) async throws -> Bool
     /// Decision A9 (X43): re-authenticates with the current password, updates the password, and optionally
     /// signs out every other session (default true). Passwords are never stored or logged.
+    func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool, code: String) async throws
     func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool) async throws
     /// Decision B9: signs out every other device/session without ending the current one.
     func signOutOtherDevices() async throws
@@ -164,6 +167,10 @@ public protocol AccountService: Sendable {
 }
 
 public extension AccountService {
+    func enrollReset(owner: String, key: String, password: String, code: String) async throws -> Bool { throw AccountError.failed }
+    func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool, code: String) async throws {
+        try await changePassword(currentPassword: currentPassword, newPassword: newPassword, signOutOthers: signOutOthers)
+    }
     func listDevices() async throws -> [AccountDevice] { [] }
     func removeDevice(id: UUID) async throws { throw AccountError.failed }
     func revokeDevice(id: UUID, binding: UUID, finish: Bool) async throws { throw AccountError.failed }
@@ -292,22 +299,47 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
         try await client.auth.setSession(accessToken: session.accessToken, refreshToken: session.refreshToken)
     }
 
-    public func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool) async throws {
+    private func provePassword(_ password: String, code: String, on side: SupabaseClient) async throws -> Session {
+        guard let raw = await currentUsername(), let name = Username(raw) else { throw AccountError.wrongPassword }
+        let checked = try await side.auth.signIn(email: name.address, password: password, captchaToken: await botCheck())
+        do {
+            guard try await client.auth.session.user.id == checked.user.id else { throw AccountError.signInEnded }
+            let factors = checked.user.confirmedFactors
+            if factors.isEmpty { return checked }
+            guard !code.isEmpty else { throw AccountError.codeNeeded }
+            return try await verify(code, on: side, factors: factors).session
+        } catch {
+            try? await side.auth.signOut(scope: .local)
+            throw error
+        }
+    }
+
+    public func enrollReset(owner: String, key: String, password: String, code: String) async throws -> Bool {
         try await mapErrors {
-            guard let raw = await currentUsername(), let name = Username(raw) else {
-                throw AccountError.wrongPassword
-            }
-            // Decision A9: require fresh re-authentication with the current password before changing it.
-            // Passwords go only to the account server over HTTPS and are never stored or logged.
             let side = sideClient()
-            let checked = try await side.auth.signIn(email: name.address, password: currentPassword, captchaToken: await botCheck())
-            if checked.user.confirmedFactors.isEmpty {
-                try await adopt(checked)
-            } else {
-                // With two-factor on, a password-only session can't change the password. This device's own,
-                // which gave a code, can.
+            let session = try await provePassword(password, code: code, on: side)
+            do {
+                guard UUID(uuidString: owner) == session.user.id else { throw AccountError.signInEnded }
+                let match: Bool = try await side.rpc("set_password_reset_key", params: ["p_owner": owner, "p_key": key]).execute().value
                 try? await side.auth.signOut(scope: .local)
+                return match
+            } catch {
+                try? await side.auth.signOut(scope: .local)
+                throw error
             }
+        }
+    }
+
+    public func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool) async throws {
+        try await changePassword(currentPassword: currentPassword, newPassword: newPassword, signOutOthers: signOutOthers, code: "")
+    }
+
+    public func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool, code: String) async throws {
+        try await mapErrors {
+            let checked = try await provePassword(currentPassword, code: code, on: sideClient())
+            guard try await client.auth.session.user.id == checked.user.id else { throw AccountError.signInEnded }
+            try await adopt(checked)
+            try await registerDevice()
             _ = try await client.auth.update(user: UserAttributes(password: newPassword))
             if signOutOthers {
                 do {

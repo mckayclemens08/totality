@@ -36,3 +36,5 @@ end $$;
 revoke all on function private.social_post_keep_version() from public, anon, authenticated;
 create trigger social_post_keep_version after update on public.social_posts
   for each row execute function private.social_post_keep_version();
+
+select gate.guard_tables();

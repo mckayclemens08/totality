@@ -13,7 +13,10 @@ const person = async (backedUp = true) => {
   if (backedUp) await as(db, u, (q) => q('insert into public.key_backups (owner_id, key_id, backup) values ($1, $2, $3)', [u.id, randomBytes(16).toString('hex'), '{}']))
   return { ...u, name: `reset_${n}` }
 }
-const setKey = (s, key) => as(db, s, async (q) => (await q('select public.set_password_reset_key($1, $2) as r', [s?.id ?? null, key]))[0].r)
+const proof = (method, age = 0) => ({ method, timestamp: Math.floor(Date.now()/1000) - age })
+const setKey = (s, key) => as(db, s && { ...s, claims: {
+  amr: [proof('password'), ...(s.claims?.aal === 'aal2' ? [proof('totp')] : [])], ...s.claims
+} },  async (q) => (await q('select public.set_password_reset_key($1, $2) as r', [s?.id ?? null, key]))[0].r)
 const service = async (sql, params) => db.transaction(async (tx) => {
   await tx.exec('set local role service_role')
   return (await tx.query(sql, params)).rows[0]?.r
@@ -140,6 +143,8 @@ test('nobody signed in or out can read the keys or use the reset function\'s ste
   const u = await person(), other = await person()
   await setKey(u, KEY)
   for (const who of [u, other, null]) {
+    await assert.rejects(as(db, who, q => q('select public.password_reset_attempt($1,$2)', [challenge(), challenge()])), /permission denied/)
+    await assert.rejects(as(db, who, q => q('select * from private.reset_attempts')), /permission denied/)
     await assert.rejects(as(db, who, (q) => q('select * from private.password_resets')), /permission denied/)
     await assert.rejects(as(db, who, (q) => q('select public.password_reset_lookup($1)', [u.name])), /permission denied/)
     await assert.rejects(as(db, who, (q) => q('select * from private.password_reset_uses')), /permission denied/)
@@ -154,4 +159,32 @@ test('deleting the account takes the key with it', async () => {
   await setKey(u, KEY)
   await db.query('delete from auth.users where id = $1', [u.id])
   assert.equal((await db.query('select 1 from private.password_resets where owner_id = $1', [u.id])).rows.length, 0)
+})
+
+test('a stolen session cannot enroll a reset key even with a refreshed token or old aal2', async () => {
+  const u = await person()
+  const enroll = (...amr) => setKey({ ...u, claims: { aal: 'aal2', amr } }, OTHER)
+  for (const entry of [proof('password',901),proof('password',-90),proof('token_refresh')])
+    await assert.rejects(enroll(entry), /fresh sign-in/)
+  await assert.rejects(enroll(), /fresh sign-in/)
+  await addFactor(db,u)
+  await assert.rejects(enroll(proof('password'),proof('totp',301)), /fresh sign-in/)
+  assert.equal(await lookup(u.name), null)
+  assert.equal(await enroll(proof('password'),proof('totp')), true)
+  assert.equal(await enroll(), true)
+})
+
+test('rolling reset limits reject the sixth account and twenty-first address attempt', async () => {
+  const account = challenge(), address = challenge()
+  const take = (a,b) => service('select public.password_reset_attempt($1,$2) as r',[a,b])
+  for (let i=0;i<5;i++) assert.equal(await take(account,address), true)
+  assert.equal(await take(account,challenge()), false)
+  for (let i=5;i<20;i++) assert.equal(await take(challenge(),address), true)
+  assert.equal(await take(challenge(),address), false)
+  await db.exec("update private.reset_attempts set created_at=now()-interval '61 minutes'")
+  assert.equal(await take(account,address), true)
+  assert.equal((await db.query('select * from private.reset_attempts')).rows.length,21)
+  await db.exec("update private.reset_attempts set created_at=now()-interval '25 hours'")
+  assert.equal(await take(account,address), true)
+  assert.equal((await db.query('select * from private.reset_attempts')).rows.length,1)
 })

@@ -82,3 +82,14 @@ test('a SELECT policy alone cannot satisfy the mutation rule', async () => {
   await db.exec('create policy remove on public.read_only for delete using (false)')
   assert.equal(await missing(), false)
 })
+
+test('every pending migration independently passes the schema gate', async () => {
+  await newDatabase({ afterMigration: async (db, file) => {
+    if (file >= '20261225000001') assert.deepEqual((await db.query(check)).rows, [], file)
+    // The previous release must still require group names until the paired website migration.
+    if (['20261231000001_group_listings.sql', '20261231000002_private_doc_pages.sql'].includes(file)) {
+      const result = await db.query("select is_nullable from information_schema.columns where table_schema='public' and table_name='published_pages' and column_name='group_name'")
+      assert.equal(result.rows[0].is_nullable, file.endsWith('private_doc_pages.sql') ? 'YES' : 'NO')
+    }
+  } })
+})

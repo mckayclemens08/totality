@@ -9,7 +9,7 @@
 //
 // It's also the timer for account deletion: once an hour it asks the delete-account function to remove the
 // accounts whose seven days are over, if ACCOUNT_DELETION_CRON_SECRET is set (README.md). The database
-// decides who is due; this sends no name and gets back only counts.
+// decides who is due; reports send no identity and alerts carry only counts.
 //
 // It logs nothing. The mail Worker also checks the server from outside, because this can't
 // say anything while the whole machine is off.
@@ -184,10 +184,39 @@ function howLong(ms) {
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 
+/** Fixed Docker destinations only. Require an acknowledgement for exactly this store and identity. */
+export async function privateStep(job, secret, load = fetch) {
+  if (!secret || secret.length < 32) return false
+  const { ownerId: account, mxid, username, step } = job
+  if (!account || !mxid || !username) return false
+  const routes = new Map([
+    ['ownership', ['matrix-guard', '/internal/account-deletion/owned-groups/', 'matrix', 'mxid', mxid, 'GET']],
+    ['matrix_account', ['matrix-guard', '/internal/account-deletion/deactivate/', 'matrix', 'mxid', mxid, 'POST']],
+    ['sealed_files', ['blobs', '/blobs/admin/accounts/', 'blobs', 'account', account]],
+    ['social_media', ['social-media', '/social/media/admin/accounts/', 'social_media', 'account', account]],
+    ['mailbox', ['mail', '/mail/admin/mailboxes/', 'mailbox', 'account', account]],
+    ['profile_and_photo', ['profile', '/profile/admin/cards/', 'profile', 'username', username.toLowerCase()]],
+    ['push_tokens', ['push', '/push/admin/accounts/', 'push_tokens', 'account', account]],
+  ])
+  if (!routes.has(step)) return false
+  const [host, path, store, field, identity, method = 'DELETE'] = routes.get(step)
+  try {
+    const reply = await load(`http://${host}:8080${path}${encodeURIComponent(identity)}`, {
+      method, headers: { Authorization: `Bearer ${secret}` }, redirect: 'error', signal: AbortSignal.timeout(60000),
+    })
+    if (!reply.ok) return false
+    const ack = await reply.json()
+    if (ack.store !== store || ack[field] !== identity) return false
+    return step === 'ownership'
+      ? ack.ok === true && Array.isArray(ack.owned) && ack.owned.length === 0
+      : ack.deleted === true
+  } catch { return false }
+}
+
 /** Calls the account deletion worker once an hour. `say(title, body)` returns true once the owner was told. */
 export class DeletionTimer {
-  constructor({ url, secret, say, load = fetch, clock = Date.now, wait = 3 * MINUTE }) {
-    Object.assign(this, { url, secret, say, load, clock, wait })
+  constructor({ url, secret, privateSecret, say, load = fetch, clock = Date.now, wait = 3 * MINUTE }) {
+    Object.assign(this, { url, secret, privateSecret, say, load, clock, wait })
     this.started = -Infinity
     this.worked = clock()
     this.overdue = 0
@@ -208,18 +237,30 @@ export class DeletionTimer {
   async run() {
     this.started = this.clock()
     try {
-      const reply = await this.load(this.url, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${this.secret}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'run_due' }),
-        // The secret goes to this address and no other.
-        redirect: 'error',
-        signal: AbortSignal.timeout(this.wait),
-      })
-      if (!reply.ok) return
-      const { overdue } = await reply.json()
-      if (!Number.isInteger(overdue) || overdue < 0) return
-      this.overdue = overdue
+      const post = async body => {
+        const reply = await this.load(this.url, {
+          method: 'POST', headers: { Authorization: `Bearer ${this.secret}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(this.wait),
+        })
+        if (!reply.ok) throw new Error('worker unavailable')
+        return reply.json()
+      }
+      for (let count = 0; count < 25; count++) {
+        let { overdue, job } = await post({ action: 'run_due' })
+        if (!Number.isInteger(overdue) || overdue < 0) return
+        this.overdue = overdue
+        if (!job) break
+        const { claim, ownerId, mxid, username } = job
+        const seen = new Set()
+        while (job?.step) {
+          if (!claim || job.claim !== claim || job.ownerId !== ownerId || job.mxid !== mxid ||
+              job.username !== username || seen.has(job.step) || seen.size >= 7) return
+          seen.add(job.step)
+          const ok = await privateStep(job, this.privateSecret, this.load)
+          job = await post({ action: 'report', claim, step: job.step, ok })
+        }
+        if (!job?.failed && !job?.deleted) return
+      }
       this.worked = this.clock()
     } catch {}
   }
@@ -246,7 +287,7 @@ export class DeletionTimer {
 export function deletionTimer(env, say, load = fetch) {
   const { SUPABASE_URL, ACCOUNT_DELETION_CRON_SECRET: secret } = env
   if (!secret || secret.length < 32 || !SUPABASE_URL?.startsWith('https://')) return undefined
-  return new DeletionTimer({ url: `${SUPABASE_URL.replace(/\/$/, '')}/functions/v1/delete-account`, secret, say, load })
+  return new DeletionTimer({ url: `${SUPABASE_URL.replace(/\/$/, '')}/functions/v1/delete-account`, secret, privateSecret: env.ACCOUNT_DELETION_SECRET, say, load })
 }
 
 /** The ways of telling the owner that are set up. Each is tried, and one working is enough. */

@@ -46,7 +46,7 @@ services:
       # Group invite links: shared with the group-invites edge function; receipts persist in the data dir.
       GROUP_INVITE_GUARD_SECRET: ${GROUP_INVITE_GUARD_SECRET:-}
       GROUP_INVITE_GUARD_DATA_DIR: /data
-      # Account deletion (undeployed until configured): internal-only secret shared with delete-account edge function.
+      # Account deletion (undeployed until configured): internal-only secret shared with alerts.
       ACCOUNT_DELETION_SECRET: ${ACCOUNT_DELETION_SECRET:-}
       MATRIX_ADMIN_TOKEN: ${MATRIX_ADMIN_TOKEN:-}
     networks: [default, matrix]
@@ -180,6 +180,7 @@ services:
     environment:
       SUPABASE_URL: ${SUPABASE_URL:?}
       SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:?}
+      DELETION_AND_GROUPS_LIVE: ${DELETION_AND_GROUPS_LIVE:-false}
       ACCOUNT_DELETION_SECRET: ${ACCOUNT_DELETION_SECRET:-}
     command: node /app/profile.mjs
     logging:
@@ -332,6 +333,7 @@ services:
       MAIL_SEND_SECRET: ${MAIL_SEND_SECRET:-}
       # The account deletion timer (alerts/README.md). Off until the secret is set.
       SUPABASE_URL: ${SUPABASE_URL:-}
+      ACCOUNT_DELETION_SECRET: ${ACCOUNT_DELETION_SECRET:-}
       ACCOUNT_DELETION_CRON_SECRET: ${ACCOUNT_DELETION_CRON_SECRET:-}
     command: node /app/alerts.mjs
     logging:

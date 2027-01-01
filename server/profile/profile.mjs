@@ -94,13 +94,13 @@ export const homePage = () => page('Totality', `<h1>Totality</h1>
 <p><a href="/privacy">Privacy policy</a></p>`, { kind: 'doc', indexed: true })
 
 /** What Totality keeps and where. Every line has to be literally true of the code. */
-export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy policy</h1>
+export const privacyPage = (live = false) => page('Totality privacy policy', `<h1>Privacy policy</h1>
 <p class="lead">Updated 31 December 2026, and in effect from the app release that comes with it. This covers the Totality app, the website at app.usetotality.com, and Totality's servers at usetotality.com.</p>
 
 <h2>The short version</h2>
 <ul>
 <li>Your private content (messages, private files, photos, notes, journal, tasks, calendar, health, contacts, hikes, and your own music files) is encrypted on your device before it's uploaded. Totality's servers hold it sealed and can't read it. People you share something with can read it.</li>
-<li>Some things aren't sealed: public posts and profiles, outside email while it passes through, public group listings, pages you publish, and form answers until your phone adds them.</li>
+<li>Some things aren't sealed: public posts and profiles, outside email while it passes through, ${live ? 'public group listings, ' : ''}pages you publish, and form answers until your phone adds them.</li>
 <li>Social posts you share with Everyone are public. They're stored readable on Totality's server, so other people can see them and For You can rank them. Friends and Close-friends posts are end-to-end encrypted.</li>
 <li>There are no ads, no analytics, and no tracking, and nothing is sold or shared for marketing.</li>
 <li>Gmail, iCloud, and the Google services you connect are reached from your device straight to Google or Apple. Totality's servers never see that mail. Anything else from them that syncs, your sign-in included, reaches the servers only sealed, where they can't read it.</li>
@@ -127,8 +127,8 @@ export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy po
 <p>For You is Totality's own ranking. It looks only at public posts from the last 30 days, and only at what happens inside Social: how new a post is, how many likes and comments it has, whether people you follow follow its author, the tags of posts you've liked, and the tags of posts you said Not interested to. It never shows you your own posts or people you've muted, and each post in it says why it's there. Friends and Close-friends posts are never used for ranking.</p>
 <p>To work, For You remembers which posts it has already shown you and which you said Not interested to. That list, the posts you save, and the people you mute are stored on the server unencrypted. Only you can see them in Totality, and nobody else is told.</p>
 
-<h2>Public groups</h2>
-<p>A group you choose to make public has a listing that isn't encrypted: its name, description, picture, number of members, and an invite link if someone adds one. People signed in to Totality can find it. What's said and kept inside the group stays end-to-end encrypted.</p>
+${live ? `<h2>Public groups</h2>
+<p>A group you choose to make public has a listing that isn't encrypted: its name, description, picture, number of members, and an invite link if someone adds one. People signed in to Totality can find it. What's said and kept inside the group stays end-to-end encrypted.</p>` : ''}
 
 <h2>Blocking, muting, and reports</h2>
 <p>Blocking someone in Social or Messages works across Totality: you stop following each other, neither of you sees the other's posts, likes, comments, or follows, their messages don't reach you, mail from their Totality address goes to Spam, and they aren't told. Muting hides someone's posts from your feeds without telling them.</p>
@@ -142,8 +142,8 @@ export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy po
 <h2>Taking your things with you</h2>
 <p>You can save copies from inside the app: Reader documents, hikes, your food diary and workouts, a group, and Ask's activity log. There's no one button that saves everything yet.</p>
 
-<h2>Deleting your account, and contact</h2>
-<p>You can delete your account in the app, under Account. Groups you own need a new owner first. You then have 7 days to cancel. After that, your files, mail, posts, profile, and address are deleted from Totality's servers, and from the backups about a week later. Messages you sent stay, still sealed, in the chats of the people you sent them to. Nobody else can take your username. Reports you made go with your account, and reports about you are kept until the moderator deletes them, but no longer point to you.</p>
+${live ? `<h2>Deleting your account, and contact</h2>
+<p>You can delete your account in the app, under Account. Groups you own need a new owner first. You then have 7 days to cancel. After that, your files, mail, posts, profile, and address are deleted from Totality's servers, and from the backups about a week later. Messages you sent stay, still sealed, in the chats of the people you sent them to. Nobody else can take your username. Reports you made go with your account, and reports about you are kept until the moderator deletes them, but no longer point to you.</p>` : '<h2>Contact</h2>'}
 <p>Deleting, or turning a feature off, doesn't undo what was already sent. Other people keep their copies of messages and mail, and other companies keep what they were sent under their own rules. With any question about privacy, email mckay_clemens@usetotality.com, from Totality Mail or from anywhere else.</p>
 
 <h2>Messages</h2>
@@ -251,8 +251,8 @@ export class Cards {
 /** No sockets in here, so every rule can be tested. `checkSignIn(token)` returns an account or null and
  *  throws if it can't tell. `readProfile(token, account)` returns the row the owner's sign-in can read. */
 export class Profiles {
-  constructor({ checkSignIn, readProfile, readPhoto, cards, deletionSecret = null }) {
-    Object.assign(this, { checkSignIn, readProfile, readPhoto, cards, deletionSecret })
+  constructor({ checkSignIn, readProfile, readPhoto, cards, live = false, deletionSecret = null }) {
+    Object.assign(this, { checkSignIn, readProfile, readPhoto, cards, live, deletionSecret })
   }
 
   deletionAuthorized(authorization) {
@@ -292,7 +292,7 @@ export class Profiles {
       }
     }
 
-    const fixed = { '/': homePage, '/privacy': privacyPage }[path]
+    const fixed = { '/': homePage, '/privacy': () => privacyPage(this.live) }[path]
     if (fixed) {
       if (method !== 'GET' && method !== 'HEAD') return json(405, { error: 'method' })
       return { status: 200, body: Buffer.from(fixed()), type: 'text/html; charset=utf-8', headers: pageHeaders("'none'"), cache: 'public, max-age=300' }
@@ -378,6 +378,7 @@ function liveProfiles() {
       if (!reply.ok) throw new Error('photo unavailable')
       return Buffer.from(await reply.arrayBuffer())
     },
+    live: process.env.DELETION_AND_GROUPS_LIVE === 'true',
     deletionSecret: process.env.ACCOUNT_DELETION_SECRET && process.env.ACCOUNT_DELETION_SECRET.length >= 32
       ? process.env.ACCOUNT_DELETION_SECRET
       : null,

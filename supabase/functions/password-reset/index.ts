@@ -18,6 +18,7 @@ Deno.serve((request) => {
   return handle(request, {
     secret: serviceKey,
     now: Date.now,
+    attempt: async (account, address) => await rpc("password_reset_attempt", { p_account: account, p_address: address }) === true,
     lookup: async (username) => await rpc("password_reset_lookup", { p_username: username }) as { user: string; key: string } | null,
     claim: async (user, key, challenge) => await rpc("password_reset_claim", { p_user: user, p_key: key, p_challenge: challenge }) === true,
     refused: async (user, challenge) => { await rpc("password_reset_refused", { p_user: user, p_challenge: challenge }); },

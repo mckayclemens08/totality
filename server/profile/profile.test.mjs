@@ -172,7 +172,7 @@ test('the homepage and privacy policy are fixed pages anyone can read', async ()
     assert.equal((await ask(profiles, 'POST', path)).status, 405)
   }
   assert.match(text(await ask(profiles, 'GET', '/')), /href="\/privacy"/)
-  const policy = privacyPage()
+  const policy = privacyPage(true)
   // What Google asks a Gmail app to say, and the promises the app's design keeps.
   assert.match(policy, /Limited Use requirements/)
   assert.match(policy, /isn't used for ads/)
@@ -276,4 +276,14 @@ test('the privacy policy does not speak for what Cloudflare records about mail',
   const policy = privacyPage()
   assert.match(policy, /Totality keeps no log of it\. Cloudflare can keep its own record of who sent mail to whom and when\./)
   assert.doesNotMatch(policy, /Neither step keeps a log/)
+})
+
+test('one switch releases public listings and deletion together', async () => {
+  const { profiles } = await make()
+  for (const phrase of ['Public groups', 'public group listings', '7 days to cancel', 'Deleting your account']) {
+    assert.ok(!text(await ask(profiles, 'GET', '/privacy')).includes(phrase))
+    assert.ok(privacyPage(true).includes(phrase))
+  }
+  profiles.live = true
+  assert.equal(text(await ask(profiles, 'GET', '/privacy')), privacyPage(true))
 })

@@ -18,6 +18,7 @@ struct AccountPage: View {
     @State private var editing = false
     @State private var settingUpTwoFactor = false
     @State private var showingRecoveryKey = false
+    @State private var enrollingReset = false
     @State private var openedRecoveryKey = false
     @State private var confirmingSignOut = false
     @State private var showingAppearance = false
@@ -88,6 +89,10 @@ struct AccountPage: View {
         }
         .navigationDestination(isPresented: $settingUpTwoFactor) {
             if let twoFactor = model.twoFactor { TwoFactorScreen(model: twoFactor) }
+        }
+        .sheet(isPresented: $enrollingReset) {
+            ChangePasswordSheet(model: model, enrolling: true) { enrollingReset = false }
+                .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showingRecoveryKey) {
             if let backup = model.backup {
@@ -255,6 +260,15 @@ struct AccountPage: View {
                 }
                 NavigationLink { PasswordAndTwoFactorScreen(model: model) } label: {
                     SettingsRow("Password and two-factor", value: model.twoFactor?.statusLabel, systemImage: "lock", iconColor: theme.plum.color, hasChevron: false)
+                }
+                if model.backup?.offersResetEnrollment == true {
+                    Button {
+                        model.notice = nil
+                        enrollingReset = true
+                    } label: {
+                        SettingsRow("Turn on Forgot password", value: nil, systemImage: "key", iconColor: theme.gold.color)
+                    }
+                    .buttonStyle(.plain)
                 }
                 NavigationLink { DevicesScreen(model: model) } label: {
                     SettingsRow("Devices and browsers", value: deviceCount > 0 ? "\(deviceCount)" : nil, systemImage: "iphone", iconColor: theme.blue.color, hasChevron: false)
@@ -946,6 +960,8 @@ private struct DevicesScreen: View {
 /// Compact Change password bottom sheet matching `chpass-light.jpg` (ACC-08).
 private struct ChangePasswordSheet: View {
     let model: AccountModel
+    var enrolling = false
+    @State private var code = ""
     let onClose: () -> Void
     @State private var current = ""
     @State private var next = ""
@@ -959,27 +975,32 @@ private struct ChangePasswordSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.s4) {
                         if done {
-                            StateBanner("Password updated", systemImage: "checkmark.circle")
+                            StateBanner(enrolling ? "Forgot password is on" : "Password updated", systemImage: "checkmark.circle")
                             HeaderPill("Done", isProminent: true, expands: true, action: onClose)
                         } else {
                             VStack(alignment: .leading, spacing: Space.s2) {
-                                Text("Now")
+                                Text(enrolling ? "Current password" : "Now")
                                     .font(Typeface.caption)
                                     .foregroundStyle(theme.textSecondary.color)
                                     .padding(.leading, Space.s1)
                                 PasswordField(title: "Password", text: $current)
                             }
-                            VStack(alignment: .leading, spacing: Space.s2) {
-                                Text("New")
-                                    .font(Typeface.caption)
-                                    .foregroundStyle(theme.textSecondary.color)
-                                    .padding(.leading, Space.s1)
-                                PasswordField(title: "Password", text: $next, isNew: true)
+                            if !enrolling {
+                                VStack(alignment: .leading, spacing: Space.s2) {
+                                    Text("New")
+                                        .font(Typeface.caption)
+                                        .foregroundStyle(theme.textSecondary.color)
+                                        .padding(.leading, Space.s1)
+                                    PasswordField(title: "Password", text: $next, isNew: true)
+                                }
+                                Toggle("Sign out my other devices", isOn: $signOutOthers)
+                                    .font(Typeface.tileRow.weight(.semibold))
+                                    .itemCard()
+                                AccountDetail(text: "Your messages and files stay open. A password only signs you in.")
                             }
-                            Toggle("Sign out my other devices", isOn: $signOutOthers)
-                                .font(Typeface.tileRow.weight(.semibold))
-                                .itemCard()
-                            AccountDetail(text: "Your messages and files stay open. A password only signs you in.")
+                            if model.needsResetCode {
+                                VerificationField(code: $code, prompt: "Authenticator code", modelBusy: model.isWorking) {}
+                            }
                             if let notice = model.notice {
                                 StateBanner(notice, systemImage: "exclamationmark.circle")
                             }
@@ -988,24 +1009,29 @@ private struct ChangePasswordSheet: View {
                     .padding(Space.s4)
                 }
                 if !done {
-                    AccountButton(title: model.isWorking ? "Changing…" : "Change", isWorking: model.isWorking) {
-                        let cur = current, updated = next, out = signOutOthers
+                    AccountButton(title: enrolling ? "Turn on" : (model.isWorking ? "Changing…" : "Change"), isWorking: model.isWorking) {
+                        let cur = current, updated = next, out = signOutOthers, proof = code
+                        current = ""
+                        code = ""
                         Task {
-                            if await model.changePassword(current: cur, new: updated, confirmation: updated, signOutOthers: out) {
-                                current = ""; next = ""
+                            if enrolling {
+                                done = await model.turnOnForgotPassword(password: cur, code: proof)
+                            } else if await model.changePassword(current: cur, new: updated, confirmation: updated, signOutOthers: out, code: proof) {
+                                next = ""
                                 done = true
                             }
                         }
                     }
-                    .disabled(model.isWorking || current.isEmpty || next.count < AccountModel.minimumPasswordLength)
+                    .disabled(model.isWorking || current.isEmpty || (!enrolling && next.count < AccountModel.minimumPasswordLength)
+                              || (model.needsResetCode && code.count != 6))
                     .padding(.horizontal, Space.s4)
                     .padding(.bottom, Space.s4)
                 }
             }
             .background(Backdrop())
-            .sheetHeader("Change password", onClose: onClose)
+            .sheetHeader(enrolling ? "Turn on Forgot password" : "Change password", onClose: onClose)
         }
-        .onDisappear { current = ""; next = "" }
+        .onDisappear { current = ""; next = ""; code = "" }
     }
 }
 

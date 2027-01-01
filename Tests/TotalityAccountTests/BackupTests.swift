@@ -63,7 +63,10 @@ actor FakeBackupService: KeyBackupService {
     func setFinishThrowsBeforeCommit(_ flag: Bool) { finishThrowsBeforeCommit = flag }
     func setReplaceMatrixWorks(_ works: Bool) { replaceMatrixWorks = works }
     func setResetKey(_ key: String?) { resetKey = key }
-    func setPasswordResetKey(_ key: String, for account: String) async -> Bool? {
+    private var needsProof = false
+    func requireProof() { needsProof = true }
+    func setPasswordResetKey(_ key: String, for account: String) async throws -> Bool? {
+        if needsProof && resetKey == nil { throw ResetProofRequired() }
         guard account == self.account else { return nil }
         if resetKey == nil { resetKey = key }
         return resetKey == key
@@ -591,10 +594,36 @@ actor FakeContentKeys: ContentKeyAccess {
         #expect(model.canResetPassword == true)
     }
 
+    @Test("An older sign-in offers enrollment only until fresh proof registers this backup")
+    func enrollAfterProof() async throws {
+        let (model, service, _) = try setUp(MemoryKeychain())
+        await service.requireProof()
+        await model.load()
+        #expect(model.offersResetEnrollment)
+        #expect(await service.resetKey == nil)
+        do {
+            try await model.enrollReset { _, _ in throw AccountError.wrongPassword }
+            Issue.record("Accepted an incorrect password")
+        } catch AccountError.wrongPassword {}
+        #expect(model.offersResetEnrollment)
+        let recovery = try #require(await model.savedKey())
+        let expected = try PasswordResetKey(recovery).publicKey
+        try await model.enrollReset { owner, key in
+            #expect(owner == "user-1")
+            #expect(key == expected)
+            await service.setResetKey(key)
+            return true
+        }
+        #expect(!model.offersResetEnrollment)
+        #expect(model.canResetPassword == true)
+        await model.accountSignedOut()
+        #expect(!model.offersResetEnrollment)
+    }
+
     @Test("A different reset key already on file is told apart")
     func aStrangeResetKeyIsNoticed() async throws {
         let (model, service, _) = try setUp()
-        _ = await service.setPasswordResetKey(String(repeating: "ab", count: 32), for: "user-1")
+        _ = try await service.setPasswordResetKey(String(repeating: "ab", count: 32), for: "user-1")
         await model.load()
         #expect(model.phase == ready)
         #expect(model.canResetPassword == false)

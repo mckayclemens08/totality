@@ -78,7 +78,7 @@ test('a group page holds the account until it is handed over, up to the very las
 
 test('signed-in people cannot claim jobs or count them', async () => {
   const user = await newPerson()
-  for (const call of ['account_deletion_due_jobs(25)', 'account_deletion_overdue()']) {
+  for (const call of ['account_deletion_due_jobs(25)', 'account_deletion_overdue()', "account_deletion_report(null,'ownership',true)"]) {
     await assert.rejects(as(db, user, (q) => q(`select public.${call}`)), /permission denied/)
   }
 })
@@ -187,4 +187,98 @@ test('a run that died without a word is claimed again once its 15 minutes are ov
   await leaseOver()
   assert.equal(await claimed(user), true)
   await forget()
+})
+
+import { pullDeletion } from '../supabase/functions/delete-account/lib.ts'
+import { DeletionTimer } from '../server/alerts/alerts.mjs'
+
+function pullWorker() {
+  const work = []
+  const handler = createDeleteAccountHandler({
+    workerSecrets: [SECRET],
+    pull: body => pullDeletion(body, {
+      rpc: (name, args = {}) => value('select public.' + name + '(' +
+        Object.keys(args).map((key, i) => key + ' => $' + (i + 1)).join(',') + ')', Object.values(args)),
+      ban: async owner => { work.push(['ban', owner]) },
+      removeBucketFolder: async (bucket, owner) => { work.push([bucket, owner]) },
+    }),
+  })
+  const send = (body, token = SECRET) => handler(new Request('https://local.invalid', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: JSON.stringify(body),
+  }))
+  const take = async () => (await (await send({ action: 'run_due' })).json()).job
+  return { handler, work, send, take }
+}
+
+test('reports cannot select accounts, skip, replay, cross leases or run after expiry', async () => {
+  const person = await newPerson()
+  await request(person)
+  const { send, take, work } = pullWorker()
+  assert.equal(await take(), null)
+  await schedule(person, '-1 minute')
+  assert.equal((await send({ action: 'run_due', ownerId: person.id })).status, 400)
+  const jobs = (await Promise.all([take(), take()])).filter(Boolean)
+  assert.equal(jobs.length, 1)
+  const first = { action: 'report', claim: jobs[0].claim, step: 'ownership', ok: true }
+  assert.equal((await send(first, 'wrong')).status, 401)
+  assert.equal((await send({ ...first, ownerId: crypto.randomUUID() })).status, 400)
+  for (const step of ['ban', 'storage']) assert.equal((await send({ ...first, step })).status, 400)
+  assert.equal((await send({ ...first, step: 'push_tokens' })).status, 409)
+  assert.deepEqual(work, [])
+  assert.equal((await (await send(first)).json()).step, 'matrix_account')
+  assert.equal((await send(first)).status, 409)
+  assert.deepEqual(work, [['ban', person.id]])
+  await leaseOver()
+  const late = { ...first, step: 'matrix_account' }
+  assert.equal((await send(late)).status, 409)
+  const next = await take()
+  assert.notEqual(next.claim, first.claim)
+  assert.equal((await send(first)).status, 409)
+  assert.equal((await send(late)).status, 409)
+  assert.equal(await value('select count(*)::int from auth.users where id=$1', [person.id]), 1)
+  await forget()
+})
+
+test('two alerts timers, a failed mailbox, then a full new claim before final removal', async () => {
+  const person = await newPerson()
+  await request(person)
+  await schedule(person, '-1 day')
+  const { handler, work } = pullWorker()
+  const privateSecret = crypto.randomUUID()
+  const routes = [], reports = []
+  let fail = true
+  const url = 'https://local.invalid/delete-account'
+  const load = async (target, init) => {
+    if (target === url) {
+      const body = JSON.parse(init.body)
+      if (body.action === 'report') reports.push(body)
+      return handler(new Request(url, init))
+    }
+    routes.push([target, init.method, init.headers.Authorization === 'Bearer ' + privateSecret, init.redirect])
+    const { hostname, pathname } = new URL(target)
+    const id = decodeURIComponent(pathname.split('/').pop())
+    if (hostname === 'matrix-guard') return Response.json({ store: 'matrix', mxid: id, ok: true, owned: [], deleted: true })
+    if (hostname === 'profile') return Response.json({ store: 'profile', username: id, deleted: true })
+    if (hostname === 'mail' && fail) return new Response(null, { status: 503 })
+    const store = { mail: 'mailbox', blobs: 'blobs', 'social-media': 'social_media', push: 'push_tokens' }[hostname]
+    return Response.json({ store, account: id, deleted: true })
+  }
+  const timer = () => new DeletionTimer({ url, secret: SECRET, privateSecret, load, say: async () => true }).tick()
+  await Promise.all([timer(), timer()])
+  assert.deepEqual(work, [['ban', person.id]])
+  assert.equal(reports.at(-1).step, 'mailbox')
+  assert.equal(reports.at(-1).ok, false)
+  assert.equal(await value('select count(*)::int from auth.users where id=$1', [person.id]), 1)
+  assert.equal(await value('select count(*)::int from auth.sessions where user_id=$1', [person.id]), 0)
+  fail = false
+  await leaseOver()
+  await timer()
+  assert.deepEqual(await traces(person.id), [])
+  assert.deepEqual(work.map(([step]) => step), ['ban','ban','content','social-media','avatars','profile-backgrounds'])
+  assert.ok(work.every(([,owner]) => owner === person.id))
+  assert.equal(new Set(reports.map(r => r.claim)).size, 2)
+  for (const report of reports) assert.deepEqual(Object.keys(report).sort(), ['action','claim','ok','step'])
+  assert.ok(routes.every(([target,,authenticated,redirect]) => authenticated && redirect === 'error' &&
+    /^http:\/\/(matrix-guard|mail|profile|push|social-media|blobs):8080\//.test(target)))
+  assert.deepEqual(routes.slice(-7).map(([,method]) => method), ['GET','POST', ...Array(5).fill('DELETE')])
 })
