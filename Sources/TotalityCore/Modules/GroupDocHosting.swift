@@ -285,6 +285,8 @@ public struct GroupDocFile: Equatable, Sendable, Identifiable {
 /// so `TotalityGroups` can host group docs and task lists without importing either module.
 public protocol GroupDocHosting: Sendable {
     @MainActor func keepPrivateCopy(title: String, text: String) async -> Bool
+    /// Whether the person has highlights or notes of their own on a doc that's about to be copied to a group.
+    @MainActor func hasMarks(on doc: UUID) async -> Bool
     var docKind: GroupDocKind { get }
 
     /// Builds a preview from a validated doc replay (never stored outside the doc room).
@@ -394,6 +396,7 @@ public extension GroupDocHosting {
     func versions(of place: UUID, room: String, replay: GroupDocReplay) -> [GroupFileVersion] { [] }
 
     @MainActor func keepPrivateCopy(title: String, text: String) async -> Bool { false }
+    @MainActor func hasMarks(on doc: UUID) async -> Bool { false }
     @MainActor
     func fillsPage(room: String, replay: GroupDocReplay) -> Bool { false }
 
@@ -613,6 +616,12 @@ public struct GroupDocReplay: Equatable, Sendable {
                     continue
                 }
                 let msgtype = history.messageTypes[eventID]
+                // Highlights and notes on the words. The module that shows them says who may remove one.
+                if GroupDocMarkKind.isMark(body) {
+                    accepted.insert(eventID)
+                    sanitizedEvents.append(event)
+                    continue
+                }
                 if msgtype == SharedRoomMarker.groupDocComment || msgtype == nil,
                    let change = GroupCommentChange.decode(body) {
                     guard !hasUncoveredGap, change.apply(to: &comments, sender: sender, level: senderLevel) else {
@@ -876,6 +885,10 @@ public struct GroupDocText: Identifiable, Equatable, Sendable {
     public let photos: [GroupDocPhoto]
     /// What can't come along, said before the person taps.
     public let leftOut: [String]
+    /// The doc the words come from, whose marks are the person's own.
+    public var source: UUID?
+    /// Only once they've said so do their marks go where others read them.
+    public var sharesMarks = false
     public init(title: String, text: String, photos: [GroupDocPhoto] = [], leftOut: [String] = []) {
         self.title = title
         self.text = text

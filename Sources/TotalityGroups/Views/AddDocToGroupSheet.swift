@@ -11,6 +11,8 @@ public struct AddDocToGroupSheet: View {
     @State private var adding: Group?
     @State private var added: Group?
     @State private var problem: String?
+    /// The group waiting to hear whether the marks go too.
+    @State private var asking: Group?
 
     public init(model: GroupsModel, writing: GroupDocText, onOpen: @escaping (Group) -> Void) {
         self.model = model
@@ -52,16 +54,25 @@ public struct AddDocToGroupSheet: View {
             .sheetHeader("Add to a group", close: added == nil ? "Cancel" : "Done", isCloseDisabled: adding != nil,
                          onClose: { dismiss() })
         }
+        .asksAboutMarks(isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })) { [asking] share in
+            if let asking { add(to: asking, sharingMarks: share) }
+        }
         .halfSheet()
         .interactiveDismissDisabled(adding != nil)
         .task { if model.groups.isEmpty { await model.load() } }
     }
 
-    private func add(to group: Group) {
+    private func add(to group: Group, sharingMarks: Bool? = nil) {
         guard adding == nil else { return }
         (adding, problem, model.notice) = (group, nil, nil)
         Task {
-            if await model.createDoc(writing, in: group) != nil { added = group }
+            if sharingMarks == nil, await model.asksAboutMarks(writing) {
+                (adding, asking) = (nil, group)
+                return
+            }
+            var going = writing
+            going.sharesMarks = sharingMarks == true
+            if await model.createDoc(going, in: group) != nil { added = group }
             else { problem = model.notice ?? "Couldn’t add it. Try again." }
             adding = nil
         }

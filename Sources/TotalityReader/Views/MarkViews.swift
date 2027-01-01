@@ -79,6 +79,10 @@ struct MarksSheet: View {
     /// Makes the copy with marks, which is then saved from here, over this sheet.
     var copy: (() async -> MarkedCopy?)?
     var tooLarge = false
+    /// Who made each mark, on a doc other people have too.
+    var who: (@MainActor (ReaderMarks.Version) -> String)? = nil
+    var mayRemove: @MainActor (ReaderMarks.Version) -> Bool = { _ in false }
+    var onRemove: ((ReaderMarks.Version) -> Void)? = nil
     @State private var making = false
     @State private var failed = false
     private var copyTitle: String { making ? "Preparing…" : MarkedCopy.title(tooLarge: tooLarge) }
@@ -96,7 +100,15 @@ struct MarksSheet: View {
                     } else {
                         LazyVStack(spacing: 0) {
                             ForEach(marks.listed, id: \.revision) { version in
-                                row(version)
+                                HStack(spacing: Space.s2) {
+                                    row(version)
+                                    if let onRemove, mayRemove(version) {
+                                        Button("Remove mark", systemImage: "trash") { onRemove(version) }
+                                            .labelStyle(.iconOnly)
+                                            .buttonStyle(.plain)
+                                            .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
+                                    }
+                                }
                                 if version.revision != marks.listed.last?.revision { Divider() }
                             }
                         }
@@ -135,7 +147,7 @@ struct MarksSheet: View {
                 Capsule().fill(PDFMarks.ink(version.mark.color).color).frame(width: Space.s1)
                 VStack(alignment: .leading, spacing: Space.hairline) {
                     Text(version.title).font(Typeface.headline).lineLimit(1)
-                    Text(version.detail(replies: marks.replies(to: version.mark.id).count, text: text))
+                    Text(version.detail(replies: marks.replies(to: version.mark.id).count, text: text, who: who?(version)))
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                 }
@@ -209,6 +221,8 @@ struct NoteSheet: View {
     var replies: [ReaderMarks.Version] = []
     let onSave: (ReaderMark) -> Void
     var onDelete: ((ReaderMarks.Version) -> Void)?
+    var who: (@MainActor (ReaderMarks.Version) -> String)? = nil
+    var mayDelete: @MainActor (ReaderMarks.Version) -> Bool = { _ in true }
 
     @State private var words = ""
     @Environment(\.dismiss) private var dismiss
@@ -232,9 +246,15 @@ struct NoteSheet: View {
                     if let thread = draft.thread {
                         ForEach([thread] + replies, id: \.revision) { version in
                             HStack(alignment: .top) {
-                                Text(version.mark.body ?? "")
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                if let onDelete {
+                                VStack(alignment: .leading, spacing: Space.hairline) {
+                                    if let who {
+                                        Text(who(version)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                                    }
+                                    Text(version.mark.body ?? "")
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityElement(children: .combine)
+                                if let onDelete, mayDelete(version) {
                                     Button("Delete note", systemImage: "trash") {
                                         onDelete(version)
                                         if version.revision == thread.revision { dismiss() }

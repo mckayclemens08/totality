@@ -30,37 +30,54 @@ struct WritingMarkSpan: Equatable, Sendable {
 /// Highlights and comments on the writing page: painting them, what choosing words offers, and the list.
 /// They're sealed beside the doc, as marks on a book are, and never written into its words.
 struct WritingMarking: ViewModifier {
-    let item: ReaderItem
-    let model: ReaderModel
+    let source: MarkSource
     let editor: WritingEditorController
     var ask: ((String) -> Void)?
     @Binding var showsMarks: Bool
+
+    init(item: ReaderItem, model: ReaderModel, editor: WritingEditorController, ask: ((String) -> Void)? = nil, showsMarks: Binding<Bool>) {
+        self.init(source: .own(item, model), editor: editor, ask: ask, showsMarks: showsMarks)
+    }
+
+    init(source: MarkSource, editor: WritingEditorController, ask: ((String) -> Void)? = nil, showsMarks: Binding<Bool>) {
+        self.source = source
+        self.editor = editor
+        self.ask = ask
+        _showsMarks = showsMarks
+    }
 
     @State private var session: MarkingSession?
     @State private var opened: ReaderMarks.Version?
 
     func body(content: Content) -> some View {
         content
-            .task(id: item.id) {
-                let id = item.id, model = model
-                let made = MarkingSession { await model.changeMarks(of: id, $0) }
-                made.marks = await model.marks(of: id)
+            .task(id: source.key) {
+                let source = source
+                let made = MarkingSession { await source.change($0) }
+                made.marks = await source.load()
                 session = made
                 offer()
                 paint()
+            }
+            .onChange(of: source.arrived) {
+                let load = source.load
+                Task { session?.marks = await load() }
             }
             .onChange(of: editor.revision) { paint() }
             .onChange(of: editor.phase) { paint() }
             .onChange(of: session?.marks) { paint() }
             .sheet(isPresented: $showsMarks, onDismiss: show) {
-                MarksSheet(marks: session?.marks ?? [], text: editor.text, onOpen: { opened = $0 })
+                MarksSheet(
+                    marks: session?.marks ?? [], text: editor.text, onOpen: { opened = $0 }, who: source.who,
+                    mayRemove: source.mayRemove, onRemove: { version in Task { await session?.erase([version.revision]) } })
             }
             .sheet(item: Binding(get: { session?.draft }, set: { session?.draft = $0 })) { draft in
                 if let session {
                     NoteSheet(
                         draft: draft, replies: draft.thread.map { session.marks.replies(to: $0.mark.id) } ?? [],
                         onSave: { mark in Task { await session.add(mark) } },
-                        onDelete: { version in Task { await session.erase([version.revision]) } })
+                        onDelete: { version in Task { await session.erase([version.revision]) } },
+                        who: source.who, mayDelete: source.mayRemove)
                 }
             }
     }
@@ -82,23 +99,23 @@ struct WritingMarking: ViewModifier {
             if let thread = session?.marks.first(where: { $0.mark.id == id }) { session?.draft = .reply(to: thread) }
         }
         var actions: [BookAction] = [.highlight, .note]
-        if model.taskMaker != nil { actions.append(.addToTasks) }
+        if source.addToTasks != nil { actions.append(.addToTasks) }
         if ask != nil { actions.append(.ask) }
         editor.offer(actions) { action in Task { await chose(action) } }
     }
 
     private func chose(_ action: BookAction) async {
         guard let chosen = await editor.selection(), !chosen.text.isEmpty else {
-            model.notice = "These words can’t be marked."
+            source.cannot()
             return
         }
         switch action {
-        case .addToTasks: model.addToTasks(item, quote: chosen.text)
+        case .addToTasks: source.addToTasks?(chosen.text)
         case .ask: ask?(chosen.text)
         case .highlight, .note:
             let range = NSRange(location: chosen.from, length: chosen.to - chosen.from)
             guard let base = ReaderMark.held(action == .note ? .comment : .highlight, over: range, in: editor.text) else {
-                model.notice = "These words can’t be marked."
+                source.cannot()
                 return
             }
             if action == .note { session?.draft = .note(on: base) } else { await session?.add(base) }

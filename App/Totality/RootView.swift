@@ -255,7 +255,7 @@ struct RootView: View {
     private var documentPage: String? {
         guard let request = requestedDebugLaunch, request.module == .groups,
               request.state != .normal, let page = request.scrollPosition,
-              ["gfile", "comments", "m-comment"].contains(page) else { return nil }
+              ["gfile", "comments", "m-comment", "gmarks"].contains(page) else { return nil }
         return page
     }
     @State private var debugApplied = false
@@ -3961,7 +3961,7 @@ struct RootView: View {
                 let page = launch.scrollPosition ?? "group"
                 if page == "gchat" {
                     messages.managedChats["sample-gchat"] = "#general"
-                    messages.earlierRooms["sample-gchat"] = "sample-earlier"
+                    messages.managedDetails["sample-gchat"] = "Trail Crew"
                     messages.requestedChat = "sample-gchat"
                     bringUp(.messages)
                 } else if DebugGroupsPreview.samplePages.contains(page) {
@@ -5196,6 +5196,7 @@ struct RootView: View {
         model.openChannel = { [messages, weak model] room, name in
             messages.earlierRooms[room] = model?.earlierRoom(behind: room)
             messages.managedChats[room] = name
+            messages.managedDetails[room] = model?.groups.first { $0.channels.contains { $0.room == room } }?.name
             messages.requestedChat = room
             bringUp(.messages)
         }

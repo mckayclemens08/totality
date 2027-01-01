@@ -432,6 +432,7 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
                 case "cite": showsCite = true
                 case "versions": showsVersions = true
                 case "export": showsExport = true
+                case "marks": showsMarks = true
                 case "publish":
                     var sample = ArticleDraft()
                     sample.tags = "winter uintas"

@@ -26,6 +26,25 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
     }
 
     #if DEBUG
+    @MainActor public func hasMarks(on doc: UUID) async -> Bool {
+        guard let model = articles?() else { return false }
+        return await !model.movingMarks(of: doc).isEmpty
+    }
+
+    /// The doc's new posts with the person's marks, if they said so. Otherwise the marks stay theirs, kept
+    /// under the new doc.
+    @MainActor func carrying(
+        _ writing: GroupDocText, _ made: (docID: UUID, payloads: [String])
+    ) async throws -> (docID: UUID, payloads: [String]) {
+        guard let source = writing.source, let model = articles?() else { return made }
+        let marks = await model.movingMarks(of: source)
+        guard writing.sharesMarks else {
+            await model.keepPrivately(marks, on: made.docID)
+            return made
+        }
+        return (made.docID, made.payloads + (try marks.map { try RoomMarkPost.adding($0, to: made.docID) }))
+    }
+
     static func sampleCaret(room: String, state: String?, block: SharedBlock) -> Bool {
         room == "!sample-doc-notes:totality.app" && state == "sample"
             && block.order == 2 && block.text.hasPrefix("Dana is typing here")
@@ -216,6 +235,16 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
         )
     }
 
+    /// The words and photos, then each mark under the name that made it.
+    public func handoverPayloads(room: String, replay: GroupDocReplay) throws -> [String] {
+        let words = try snapshotPayloads(room: room, replay: replay)
+        guard !words.isEmpty else { return [] }
+        let docID = replay.docID ?? SharedDocState.build(room: room, history: replay.sanitizedHistory).docID
+        return words + (try RoomMarkList.read(replay.sanitizedHistory).marks.map {
+            try RoomMarkPost.adding($0.mark, to: docID, by: $0.author)
+        })
+    }
+
     public func export(room: String, replay: GroupDocReplay) -> GroupDocExport? {
         guard !replay.isVoided else { return nil }
         let state = SharedDocState.build(room: room, history: replay.sanitizedHistory)
@@ -259,7 +288,7 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
     ) async throws -> (docID: UUID, payloads: [String]) {
         let shown = PhotoReferences.ids(in: writing.text)
         let going = writing.photos.filter { shown.contains($0.id) }
-        guard !going.isEmpty else { return try initialPayloads(title: writing.title, text: writing.text) }
+        guard !going.isEmpty else { return try await carrying(writing, try initialPayloads(title: writing.title, text: writing.text)) }
         let docID = UUID()
         let title = String(writing.title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SharedDocPost.titleLimit))
         let blocks = DocBlocks.split(writing.text).enumerated().map { SharedBlock(order: Double($0.offset + 1), text: $0.element) }
@@ -267,7 +296,7 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
         for photo in going {
             sent.append(try await SharedDocPhoto.sealed(NotePhoto(id: photo.id, data: photo.data, isPNG: photo.isPNG), store: store))
         }
-        return (docID, try Self.wholeDoc(docID: docID, title: title, titleRev: 1, blocks: blocks, photos: sent))
+        return try await carrying(writing, (docID, try Self.wholeDoc(docID: docID, title: title, titleRev: 1, blocks: blocks, photos: sent)))
     }
 
     /// A doc with photos, as a copy in parts: it reads as not here yet until the last part lands, so nobody sees
@@ -475,6 +504,12 @@ private struct ReaderGroupDocView: View {
     @State private var isCopying = false
     @State private var renaming = false
     @Environment(\.groupDocMenu) private var groupMenu
+    @State private var showsMarks = false
+    /// The room's marks, and what was marked or removed here that the room hasn't shown back yet.
+    @State private var roomMarks: [RoomMark]
+    @State private var sentMarks: [RoomMark] = []
+    @State private var unmarked: Set<UUID> = []
+    @Environment(\.openURL) private var openURL
 
     init(
         room: String,
@@ -500,6 +535,7 @@ private struct ReaderGroupDocView: View {
         _docState = State(initialValue: built)
         _comments = State(initialValue: Self.comments(replay, fileID: fileID))
         _isVoided = State(initialValue: replay.isVoided)
+        _roomMarks = State(initialValue: RoomMarkList.read(replay.sanitizedHistory).marks)
         _title = State(initialValue: built.title)
         _postedTitle = State(initialValue: built.title)
         _titleRev = State(initialValue: built.titleRev)
@@ -512,6 +548,48 @@ private struct ReaderGroupDocView: View {
 
     private static func comments(_ replay: GroupDocReplay, fileID: UUID?) -> [GroupDocComment] {
         fileID.map { id in replay.comments.filter { $0.targetID == id } } ?? replay.comments
+    }
+
+    private var marksShown: [RoomMark] {
+        let there = Set(roomMarks.map(\.mark.id))
+        return (roomMarks + sentMarks.filter { !there.contains($0.mark.id) }).filter { !unmarked.contains($0.mark.id) }
+    }
+
+    private var markShelf: RoomMarkShelf {
+        let id = docState.docID, model = articles
+        return RoomMarkShelf(
+            docID: id ?? UUID(), room: marksShown, own: username, level: accessLevel,
+            post: canComment ? postComment : nil,
+            privateMarks: { () async -> [ReaderMarks.Version] in
+                guard let id, let model else { return [] }
+                return await model.marks(of: id)
+            },
+            changePrivate: { (change: @escaping MarkingSession.Change) async -> [ReaderMarks.Version]? in
+                guard let id, let model else { return nil }
+                return await model.changeMarks(of: id, change)
+            },
+            failed: { errorMessage = $0 })
+    }
+
+    private var markSource: MarkSource {
+        let shelf = markShelf
+        return MarkSource(
+            key: room + (docState.docID?.uuidString ?? "") + "\(accessLevel)", arrived: marksShown.map(\.mark.id),
+            load: {
+                let shelf = markShelf
+                return shelf.versions(await shelf.privateMarks())
+            },
+            change: { change in
+                var shelf = markShelf
+                let before = Set(shelf.room.map(\.mark.id))
+                let result = await shelf.apply(change)
+                let after = Set(shelf.room.map(\.mark.id))
+                sentMarks += shelf.room.filter { !before.contains($0.mark.id) }
+                unmarked.formUnion(before.subtracting(after))
+                return result
+            },
+            cannot: { errorMessage = "These words can’t be marked." },
+            who: { shelf.who($0) }, mayRemove: { shelf.mayRemove($0) })
     }
 
     /// Whether its words can be changed here. A file has none.
@@ -788,26 +866,29 @@ private struct ReaderGroupDocView: View {
                                onSynced: blocks == nil ? nil : { Task { await openPicker() } })
                 }
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Space.s4) {
-                        Text(docState.displayTitle)
-                            .font(Typeface.title)
-                            .foregroundStyle(theme.textPrimary.color)
-                        statusRow
-                        if !visibleAttachments.isEmpty {
-                            attachmentStrip
-                        }
-                        ForEach(visibleProseBlocks) { block in
-                            if let source = SyncedBlockText.referencedRoom(block.text) {
-                                SyncedBlockCard(source: source, docRoom: room, canEditDoc: false, lookup: blocks) { _ in false }
-                            } else {
-                                wordsAndPhotos(block.text)
-                            }
-                        }
-                        privateCopyCard
+                // The same page, which can't be typed in, so words can still be chosen and marked.
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    Text(docState.displayTitle)
+                        .font(Typeface.title)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .padding(.horizontal, Space.s4)
+                        .padding(.top, Space.s3)
+                    statusRow
+                        .padding(.horizontal, Space.s4)
+                    if !visibleAttachments.isEmpty {
+                        attachmentStrip
+                            .padding(.horizontal, Space.s4)
                     }
-                    .padding(Space.s4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    ZStack(alignment: .topLeading) {
+                        if file == nil {
+                            WritingEditorView(controller: editor, webView: editor.webView)
+                                .opacity(editor.phase == .ready ? 1 : 0)
+                                .accessibilityHidden(editor.phase != .ready)
+                            if editor.phase != .ready { documentPreview }
+                        }
+                    }
+                    .frame(maxHeight: .infinity)
+                    privateCopyCard.padding(.horizontal, Space.s4)
                 }
             }
             if let errorMessage {
@@ -854,6 +935,7 @@ private struct ReaderGroupDocView: View {
         .sheet(item: $article) { article in
             if let articles { DocArticleView(article: article, model: articles, webPage: webPage) }
         }
+        .modifier(WritingMarking(source: markSource, editor: editor, showsMarks: $showsMarks))
         .task {
             await openEditorIfNeeded()
         }
@@ -861,8 +943,14 @@ private struct ReaderGroupDocView: View {
             if editingBody, editor.phase == .ready { editor.focus() }
         }
         .onChange(of: offline) { if !offline { Task { await flushAll() } } }
-        .onChange(of: accessLevel) {
-            if accessLevel < 50 { Task { await rescue() } }
+        .onChange(of: accessLevel) { old, new in
+            guard (old >= 50) != (new >= 50) else { return }
+            Task {
+                if new < 50 { await rescue() }
+                // The page is loaded again, to be typed in or not.
+                baseProse = nil
+                await openEditorIfNeeded()
+            }
         }
         .task(id: replay) {
             await take(replay)
@@ -921,7 +1009,7 @@ private struct ReaderGroupDocView: View {
     /// The editor shows a photo from what it was handed.
     private func openPhotos() async {
         for id in docState.photos.keys.sorted(by: { $0.uuidString < $1.uuidString }) { _ = try? await photo(id) }
-        if canEdit, !accessLost, !photos.isEmpty { editor.usePhotos(Array(photos.values)) }
+        if !accessLost, !photos.isEmpty { editor.usePhotos(Array(photos.values)) }
     }
 
     private var documentPreview: some View {
@@ -986,6 +1074,7 @@ private struct ReaderGroupDocView: View {
     @ViewBuilder private var documentActions: some View {
         if !groupName.isEmpty { Text(groupName) }
         if canChange { Button("Rename", systemImage: "pencil") { renaming = true } }
+        if fileID == nil { Button("Marks", systemImage: "highlighter") { showsMarks = true } }
         if canEdit { Button("Synced block", systemImage: "arrow.triangle.2.circlepath") { beginEditing(); Task { await openPicker() } } }
         if let articles {
             Button("Save to my Reader", systemImage: "book") {
@@ -1089,17 +1178,18 @@ private struct ReaderGroupDocView: View {
     }
 
     private func openEditorIfNeeded() async {
-        guard canEdit, docState.isComplete, baseProse == nil, file == nil else { return }
+        guard fileID == nil, !accessLost, !isVoided, docState.isComplete, baseProse == nil, file == nil else { return }
         await editor.start()
-        guard canEdit, !accessLost else { return }
+        guard !accessLost else { return }
         let prose = visibleProseBlocks
-        if let draft = await drafts?.docDrafts()[room], draft.docID == docState.docID {
+        if canEdit, let draft = await drafts?.docDrafts()[room], draft.docID == docState.docID {
             pending = draft
         }
-        guard canEdit, baseProse == nil else { return }
+        guard baseProse == nil else { return }
         let text = pending?.text ?? DocBlocks.join(prose.map(\.text))
         editor.onSynced = { source, index in Task { await openTapped(source, index: index) } }
-        editor.load(text, docs: [], photos: Array(photos.values))
+        editor.onOpen = { openURL($0) }
+        editor.load(text, docs: [], photos: Array(photos.values), readOnly: !canEdit)
         baseProse = pending?.original.flatMap { try? JSONDecoder().decode([SharedBlock].self, from: $0) } ?? prose
         theirChangesWait = pending != nil
         savedRevision = pending == nil ? editor.revision : -1
@@ -1113,6 +1203,7 @@ private struct ReaderGroupDocView: View {
         comments = Self.comments(replay, fileID: fileID)
         fileVersions = ReaderGroupDocHost.history(of: fileID, room: room, replay: replay)
         isVoided = replay.isVoided
+        roomMarks = RoomMarkList.read(replay.sanitizedHistory).marks
         let built = Self.read(replay, room: room, fileID: fileID)
         guard built != docState else { return }
         // A title typed here and not posted yet stays; otherwise the room's wins.
@@ -1120,7 +1211,7 @@ private struct ReaderGroupDocView: View {
         postedTitle = built.title
         titleRev = max(titleRev, built.titleRev)
         docState = built
-        guard canEdit, docState.isComplete else { return }
+        guard fileID == nil, docState.isComplete else { return }
         guard baseProse != nil else { return await openEditorIfNeeded() }
         await editor.flush()
         guard !Task.isCancelled, !isSaving, editor.revision == savedRevision else {

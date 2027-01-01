@@ -56,8 +56,8 @@ extension ReaderMarks.Version {
     }
 
     /// The second line. `text` is the doc or book as it reads now, for marks held to words.
-    func detail(replies: Int, text: String?) -> String {
-        var parts = ["You · just me"]
+    func detail(replies: Int, text: String?, who: String? = nil) -> String {
+        var parts = [who ?? "You · just me"]
         if replies > 0 { parts.append(replies == 1 ? "1 reply" : "\(replies) replies") }
         if let anchor = mark.anchor, let text, anchor.locate(in: text) == nil {
             parts.append("These words are gone")

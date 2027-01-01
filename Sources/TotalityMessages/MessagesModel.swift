@@ -1186,6 +1186,8 @@ public final class MessagesModel {
     public var managedChats: [String: String] = [:] {
         didSet { if managedChats.keys != oldValue.keys { alertRevision += 1 } }
     }
+    /// What such a chat belongs to, by room, to say under its name.
+    public var managedDetails: [String: String] = [:]
     private var requestedAppointmentSource: AppointmentSource?
 
     public func requestAppointmentSource(_ source: AppointmentSource) -> Bool {

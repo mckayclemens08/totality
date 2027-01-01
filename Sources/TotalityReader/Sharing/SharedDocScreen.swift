@@ -28,6 +28,53 @@ struct SharedDocScreen: View {
     @State private var showsComments = false
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @State private var chatShare: ShareRequest?
+    @State private var showsMarks = false
+    @Environment(\.openURL) private var openURL
+
+    private var markShelf: RoomMarkShelf {
+        let state = doc, model = model, shared = shared, room = room
+        let id: UUID? = state?.docID
+        var level = 0
+        if let own = shared.own, let role = state?.role(of: own) {
+            level = role == .owner ? 100 : SharedDocState.commentLevel(role)
+        }
+        var post: (@MainActor (String) async throws -> Void)? = nil
+        if state?.isClosed == false {
+            post = { payload in
+                guard await shared.comment(payload, in: room) else {
+                    throw SharedRoomError.failed("That mark couldn’t be saved. Try again.")
+                }
+            }
+        }
+        let found: [RoomMark] = state?.marks.marks ?? []
+        return RoomMarkShelf(
+            docID: id ?? UUID(), room: found, own: shared.own, level: level, post: post,
+            privateMarks: { () async -> [ReaderMarks.Version] in
+                guard let id else { return [] }
+                return await model.marks(of: id)
+            },
+            changePrivate: { (change: @escaping MarkingSession.Change) async -> [ReaderMarks.Version]? in
+                guard let id else { return nil }
+                return await model.changeMarks(of: id, change)
+            },
+            failed: { shared.notice = $0 })
+    }
+
+    private var markSource: MarkSource {
+        let shelf = markShelf
+        return MarkSource(
+            key: room + (doc?.docID?.uuidString ?? ""), arrived: shelf.room.map(\.mark.id),
+            load: {
+                let shelf = markShelf
+                return shelf.versions(await shelf.privateMarks())
+            },
+            change: { change in
+                var shelf = markShelf
+                return await shelf.apply(change)
+            },
+            cannot: { shared.notice = "These words can’t be marked." },
+            who: { shelf.who($0) }, mayRemove: { shelf.mayRemove($0) })
+    }
 
     private var doc: SharedDocState? { shared.doc(room) }
     private var canEdit: Bool { shared.canEdit(room) }
@@ -43,6 +90,7 @@ struct SharedDocScreen: View {
                     }
                     HeaderMenu("People", systemImage: "person.2") {
                         Button("People", systemImage: "person.2") { showsPeople = true }
+                        Button("Marks", systemImage: "highlighter") { showsMarks = true }
                         if chatSharePresenter != nil, let doc, doc.isComplete, doc.isEncrypted, !doc.isClosed,
                            let me = shared.own, doc.member(me)?.isInvited == false,
                            let item = doc.docID, let link = SharedRoomLink(kind: .doc, room: room, item: item) {
@@ -98,8 +146,13 @@ struct SharedDocScreen: View {
                 if DebugSampleAssets.page == "shared-comments" { showsComments = true }
                 #endif
             }
+            .modifier(WritingMarking(source: markSource, editor: editor, showsMarks: $showsMarks))
+            .onChange(of: canEdit) {
+                // Made an editor, or no longer one: the page is loaded again to match.
+                Task { if base != nil { await open() } }
+            }
             .task(id: editor.revision) {
-                guard base != nil, editor.revision != savedRevision else { return }
+                guard canEdit, base != nil, editor.revision != savedRevision else { return }
                 try? await Task.sleep(for: Self.savePause)
                 guard !Task.isCancelled else { return }
                 // On its own, so typing on doesn't stop a save that's under way.
@@ -120,8 +173,8 @@ struct SharedDocScreen: View {
                 guard !Task.isCancelled else { return }
                 await catchUp()
             }
-            .task(id: PhotosShown(isReady: base != nil, photos: canEdit ? doc?.shownPhotos.map(\.id) ?? [] : [])) {
-                guard base != nil, canEdit, let doc, !doc.shownPhotos.isEmpty else { return }
+            .task(id: PhotosShown(isReady: base != nil, photos: doc?.shownPhotos.map(\.id) ?? [])) {
+                guard base != nil, let doc, !doc.shownPhotos.isEmpty else { return }
                 _ = await shared.photos(in: room, shownBy: doc.text)
                 guard !Task.isCancelled else { return }
                 editor.usePhotos(shared.openedPhotos(in: room))
@@ -200,20 +253,23 @@ struct SharedDocScreen: View {
                 WritingBar(controller: editor)
             }
         } else if let doc {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s3) {
-                    Text(doc.displayTitle)
-                        .font(Typeface.title)
-                        .foregroundStyle(theme.textPrimary.color)
-                    statusLine
-                    ForEach(doc.visibleBlocks) { block in
-                        SharedDocBlockView(block: block, room: room, shared: shared)
+            // The same page, which can't be typed in, so words can still be chosen and marked.
+            VStack(alignment: .leading, spacing: Space.s3) {
+                Text(doc.displayTitle)
+                    .font(Typeface.title)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .padding(.horizontal, Space.s4)
+                    .padding(.top, Space.s4)
+                statusLine
+                    .padding(.horizontal, Space.s4)
+                WritingEditorView(controller: editor, webView: editor.webView)
+                    .overlay {
+                        if base == nil || editor.phase == .starting {
+                            ProgressView()
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
                     }
-                }
-                .padding(Space.s4)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .refreshable { await shared.reload(room) }
         }
     }
 
@@ -229,16 +285,17 @@ struct SharedDocScreen: View {
         guard let doc, doc.isComplete else { return }
         title = doc.title
         postedTitle = doc.title
-        guard canEdit else { return }
+        editor.onOpen = { openURL($0) }
+        editor.onRefresh = { await catchUp() }
         await editor.start()
-        editor.load(doc.text, docs: model.docTitles, photos: shared.openedPhotos(in: room))
+        editor.load(doc.text, docs: model.docTitles, photos: shared.openedPhotos(in: room), readOnly: !canEdit)
         base = doc.visibleBlocks
         savedRevision = editor.revision
     }
 
     /// The page is going away. Words that couldn't be sent are kept, encrypted, as a doc in the Reader.
     private func leave() async {
-        guard base != nil else { return }
+        guard base != nil, canEdit || editor.revision != savedRevision else { return }
         let last = doc
         let titled = await flushAndSave()
         guard editor.revision != savedRevision else {
@@ -287,7 +344,7 @@ struct SharedDocScreen: View {
         let wasComplete = doc?.isComplete == true
         await shared.reload(room)
         guard let doc, doc.isComplete else { return }
-        if !wasComplete || (canEdit && base == nil) {
+        if !wasComplete || base == nil {
             await open()
             return
         }
@@ -296,7 +353,7 @@ struct SharedDocScreen: View {
             title = doc.title
         }
         postedTitle = doc.title
-        guard canEdit, !isSaving, let base else { return }
+        guard !isSaving, let base else { return }
         await editor.flush()
         guard editor.revision == savedRevision, doc.visibleBlocks != base else { return }
         if doc.text != editor.text {
