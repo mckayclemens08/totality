@@ -96,7 +96,7 @@ struct RootView: View {
     /// A file opened during launch, before the restored session can take it.
     @State private var launchGPXURL: URL?
     @State private var launchPostURL: URL?
-    @State private var launchInviteURL: URL?
+    @State private var heldInvite = HeldLink()
     /// A widget's link that arrived while the app was starting, opened once content is ready.
     @State private var launchWidgetLink: WidgetLink?
     @State private var launchDocURL: URL?
@@ -338,7 +338,7 @@ struct RootView: View {
     private var launchAndSignIn: some View {
         ZStack {
             if account?.showsSignInPage == true || (account?.showsSetupWelcome == true && !showingAccount) {
-                if let account { SignInPage(model: account, hasInvite: launchInviteURL != nil).transition(.opacity) }
+                if let account { SignInPage(model: account, hasInvite: heldInvite.url != nil).transition(.opacity) }
             } else {
                 screens
             }
@@ -423,13 +423,9 @@ struct RootView: View {
         .onChange(of: contentSession != nil && !launching) { deliverWidgetLink() }
         .onChange(of: isSignedIn) {
             deliverGPX()
-            if !launching, isSignedIn, let pendingInvite = launchInviteURL {
-                deliverInviteURL(pendingInvite)
-            }
-            if !launching, isSignedIn, let pendingDoc = launchDocURL {
-                deliverDocURL(pendingDoc)
-            }
         }
+        // Not on signing in alone: the account's space is still closed then, and opening it starts Groups afresh.
+        .onChange(of: linksCanOpen) { deliverHeldLinks() }
         .onChange(of: currentHomeSnapshotContent) { _, content in
             guard !launching, let content else { return }
             scheduleHomeSnapshotSave(content)
@@ -912,15 +908,11 @@ struct RootView: View {
             return
         }
         if url.host == InviteLink.host {
-            if launching || !isSignedIn {
-                launchInviteURL = url
-                return
-            }
             deliverInviteURL(url)
             return
         }
         if url.scheme == "totality", url.host == GroupDocLink.host {
-            if launching || !isSignedIn {
+            if !linksCanOpen {
                 launchDocURL = url
                 return
             }
@@ -1146,12 +1138,7 @@ struct RootView: View {
             self.launchPostURL = nil
             openURL(launchPostURL)
         }
-        if isSignedIn, let launchInviteURL {
-            deliverInviteURL(launchInviteURL)
-        }
-        if isSignedIn, let launchDocURL {
-            deliverDocURL(launchDocURL)
-        }
+        deliverHeldLinks()
     }
 
     private func deliverWidgetLink() {
@@ -1190,13 +1177,21 @@ struct RootView: View {
         }
     }
 
+    /// The account's own space is open and built, so what's handed to Groups now stays with it.
+    private var linksCanOpen: Bool { !launching && contentSession != nil && reader != nil }
+
+    private func deliverHeldLinks() {
+        guard linksCanOpen else { return }
+        if let url = heldInvite.take(ready: true) { showInvite(url) }
+        if let launchDocURL { deliverDocURL(launchDocURL) }
+    }
+
     private func deliverInviteURL(_ url: URL) {
-        guard isSignedIn else {
-            launchInviteURL = url
-            return
-        }
+        if let url = heldInvite.open(url, ready: linksCanOpen) { showInvite(url) }
+    }
+
+    private func showInvite(_ url: URL) {
         if groups == nil { groups = makeGroups() }
-        launchInviteURL = nil
         open = nil
         homeGroup = nil
         groups?.incomingInviteURL = url
@@ -5016,7 +5011,7 @@ struct RootView: View {
             #endif
             launchGPXURL = nil
             launchPostURL = nil
-            launchInviteURL = nil
+            heldInvite = HeldLink()
             launchDocURL = nil
             launchWidgetLink = nil
             mail.people = nil
