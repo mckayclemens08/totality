@@ -83,6 +83,9 @@ struct MarksSheet: View {
     var who: (@MainActor (ReaderMarks.Version) -> String)? = nil
     var mayRemove: @MainActor (ReaderMarks.Version) -> Bool = { _ in false }
     var onRemove: ((ReaderMarks.Version) -> Void)? = nil
+    /// Puts back the mark just removed.
+    var onUndo: (() -> Void)? = nil
+    @State private var removed = false
     @State private var making = false
     @State private var failed = false
     private var copyTitle: String { making ? "Preparing…" : MarkedCopy.title(tooLarge: tooLarge) }
@@ -100,20 +103,22 @@ struct MarksSheet: View {
                     } else {
                         LazyVStack(spacing: 0) {
                             ForEach(marks.listed, id: \.revision) { version in
-                                HStack(spacing: Space.s2) {
+                                if onRemove != nil, mayRemove(version) {
+                                    let remove = RowAction("Remove mark", systemImage: "trash", role: .destructive) { self.remove(version) }
                                     row(version)
-                                    if let onRemove, mayRemove(version) {
-                                        Button("Remove mark", systemImage: "trash") { onRemove(version) }
-                                            .labelStyle(.iconOnly)
-                                            .buttonStyle(.plain)
-                                            .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
-                                    }
+                                        .contextMenu { Button("Remove mark", systemImage: "trash", role: .destructive) { self.remove(version) } }
+                                        .swipeInCard(leading: RowAction("Open", systemImage: "arrow.up.forward") { dismiss(); onOpen(version) }, trailing: remove)
+                                } else {
+                                    row(version)
                                 }
                                 if version.revision != marks.listed.last?.revision { Divider() }
                             }
                         }
                         .padding(.horizontal, Space.s4)
                         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Space.s4))
+                    }
+                    if removed, let onUndo {
+                        UndoBar("Mark removed", onUndo: { removed = false; onUndo() }, onDismiss: { removed = false })
                     }
                     if let copy, !marks.isEmpty {
                         HeaderPill(copyTitle, expands: true, primaryText: true) {
@@ -130,11 +135,16 @@ struct MarksSheet: View {
                 }
                 .foregroundStyle(theme.textPrimary.color)
                 .padding(Space.s4)
+                .fitsSheet()
             }
             .sheetHeader("Marks", onClose: { dismiss() })
         }
         .savesMarkedCopy($made)
-        .presentationDetents([.medium, .large])
+    }
+
+    private func remove(_ version: ReaderMarks.Version) {
+        removed = true
+        onRemove?(version)
     }
 
     private func row(_ version: ReaderMarks.Version) -> some View {

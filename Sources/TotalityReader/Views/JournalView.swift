@@ -745,12 +745,7 @@ struct JournalEditor: View {
                         HeaderPill("Try again") { Task { await editor.flush(); await save() } }
                     }.padding(.horizontal, Space.s4)
                 }
-                WritingEditorView(controller: editor, webView: editor.webView)
-                    .overlay {
-                        if savedRevision == nil || editor.phase == .starting {
-                            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                    }
+                WritingSurface(editor: editor, words: savedRevision == nil ? nil : DocWords(text: editor.text))
                 if showsBar { WritingBar(controller: editor) }
             }
         }

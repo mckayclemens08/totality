@@ -255,7 +255,7 @@ struct RootView: View {
     private var documentPage: String? {
         guard let request = requestedDebugLaunch, request.module == .groups,
               request.state != .normal, let page = request.scrollPosition,
-              ["gfile", "comments", "m-comment", "gmarks"].contains(page) else { return nil }
+              ["gfile", "comments", "m-comment", "gmarks", "gread"].contains(page) else { return nil }
         return page
     }
     @State private var debugApplied = false
@@ -4005,7 +4005,7 @@ struct RootView: View {
                             page: page, state: request.state.rawValue, host: ReaderGroupDocHost())
                     }
                 } else {
-                    if ["gfile", "comments", "m-comment"].contains(page) {
+                    if ["gfile", "comments", "m-comment", "gmarks", "gread"].contains(page) {
                         DebugSampleAssets.page = page
                         groups?.docHosts[.reader] = ReaderGroupDocHost()
                     }
@@ -4363,7 +4363,7 @@ struct RootView: View {
             groupModel?.docHosts = content.registry.groupDocHosts
             #if DEBUG
             if let debugLaunch, debugLaunch.module == .groups, let page = debugLaunch.scrollPosition,
-               ["gfile", "comments", "m-comment"].contains(page) {
+               ["gfile", "comments", "m-comment", "gmarks", "gread"].contains(page) {
                 groupModel?.docHosts[.reader] = ReaderGroupDocHost()
             }
             #endif
@@ -5099,6 +5099,7 @@ struct RootView: View {
                 GroupsModel.discardMutes(for: id, defaults: ContentSetup.defaults())
                 messages.discardGroupMutes(for: previous)
                 ContentSetup.removeKeptSongs(for: previous)
+                ReaderWritingPages.signedOut()
             }
             let departingOwner = NotificationHub.shared.owner ?? followedAccount
             #if os(iOS)

@@ -227,6 +227,36 @@ public enum Typeface {
     public static func reading(scale: Double = 1) -> Font {
         Font.custom(serif, size: readingSize * scale, relativeTo: .body)
     }
+    /// The type of a doc's words, on the writing page and in what stands there until it's ready.
+    public enum WritingFace: Sendable {
+        case sans, heading, systemSerif, mono
+    }
+
+    /// A doc's words at an exact size, which has already followed Dynamic Type.
+    public static func writing(_ size: CGFloat, _ face: WritingFace, bold: Bool = false, italic: Bool = false) -> Font {
+        switch face {
+        case .sans: Font.custom(writingName(bold: bold, italic: italic), fixedSize: size)
+        case .heading: Font.custom("GeistSerif-Regular", fixedSize: size)
+        case .systemSerif: italic
+            ? Font.system(size: size, weight: bold ? .bold : .regular, design: .serif).italic()
+            : Font.system(size: size, weight: bold ? .bold : .regular, design: .serif)
+        case .mono: Font.system(size: size, weight: bold ? .bold : .regular, design: .monospaced)
+        }
+    }
+
+    private static func writingName(bold: Bool, italic: Bool) -> String {
+        bold ? "Geist-Bold" : italic ? "Geist-Italic" : "Geist-Regular"
+    }
+
+    /// How tall one line of that type is on its own, as the system draws it.
+    public static func writingLineHeight(_ size: CGFloat, _ face: WritingFace) -> CGFloat {
+        // Geist and Geist Serif stand 1.3 times their size; the system's own faces about 1.2.
+        switch face {
+        case .sans, .heading: size * 1.3
+        case .systemSerif, .mono: size * 1.2
+        }
+    }
+
     /// A section or sheet title: Geist Serif.
     public static let title = Font.custom(serif, size: 24, relativeTo: .title2)
     public static let headline = Font.custom(sans, size: 17, relativeTo: .headline).weight(.medium)

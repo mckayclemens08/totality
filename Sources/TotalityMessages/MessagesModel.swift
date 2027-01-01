@@ -1991,7 +1991,11 @@ public final class ChatModel {
 
     func downloadFile(_ message: ChatMessage) async -> Data? {
         guard message.attachmentName != nil, message.decrypted, message.state == .sent else { return nil }
-        do { return try await channel.downloadFile(message.id) }
+        do {
+            let data = try await channel.downloadFile(message.id)
+            FilePages.note(data, id: message.id)
+            return data
+        }
         catch { notice = MessagesModel.describe(error); return nil }
     }
 
