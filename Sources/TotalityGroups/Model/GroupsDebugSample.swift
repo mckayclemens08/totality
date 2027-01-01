@@ -120,8 +120,8 @@ extension GroupsModel {
         debugDocsPage = page
         debugDocState = state
         debugDocHistory = nil
-        if ["gfile", "comments", "m-comment", "gmarks"].contains(page) {
-            debugDocHistory = page == "gmarks" ? Self.markedNotes() : Self.trailNotes(empty: state == "empty")
+        if ["gfile", "comments", "m-comment", "gmarks", "gread"].contains(page) {
+            debugDocHistory = ["gmarks", "gread"].contains(page) ? Self.markedNotes(readOnly: page == "gread") : Self.trailNotes(empty: state == "empty")
             docsLoadState[room] = .ready(rows)
             return
         }
@@ -146,7 +146,7 @@ extension GroupsModel {
 #if DEBUG
 extension GroupsModel {
     /// The route notes with made-up highlights and a note from two people, in the shape a mark is posted in.
-    static func markedNotes() -> SharedRoomHistory {
+    static func markedNotes(readOnly: Bool = false) -> SharedRoomHistory {
         var history = trailNotes(empty: false)
         let marks: [(String, String, String, String?)] = [
             ("Dana", "highlight", "microspikes on at the bridge", nil),
@@ -162,7 +162,13 @@ extension GroupsModel {
                 .post(id: "mark\(number)", sender: author, date: .now, body: String(decoding: $0, as: UTF8.self))
             }
         }
-        history = SharedRoomHistory(events: history.events + posts, members: history.members, isEncrypted: true)
+        var events = history.events + posts
+        var members = history.members
+        if readOnly {
+            events[0] = .roles(["Dana": 100, "mckay": 0])
+            members = [SharedRoomMember(username: "Dana", role: .owner), SharedRoomMember(username: "mckay", level: 0)]
+        }
+        history = SharedRoomHistory(events: events, members: members, isEncrypted: true)
         return history
     }
 

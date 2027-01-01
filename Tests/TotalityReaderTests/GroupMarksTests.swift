@@ -28,6 +28,13 @@ struct GroupMarksTests {
         #expect(list.marks.map(\.author) == ["dana", "sam"])
     }
 
+    @Test("Someone who joins later reads the earlier marks from the same posts as the words")
+    func joinedLater() throws {
+        let rope = try mark("rope")
+        let list = RoomMarkList.read(history([("dana", try RoomMarkPost.adding(rope, to: doc))], levels: ["owner": 100, "dana": 50, "newcomer": 0]))
+        #expect(list.marks.map(\.mark.id) == [rope.id])
+    }
+
     @Test("Only its maker or someone who may delete takes a mark off, and a reader's post makes none")
     func removal() throws {
         let rope = try mark("rope")

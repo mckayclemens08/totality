@@ -287,6 +287,14 @@ struct ReceivedFile: View {
 
     private var name: String { (message.body as NSString).lastPathComponent }
 
+    /// The card's name: a file that came with no words of its own reads without its extension.
+    private var cardTitle: String {
+        message.body == message.attachmentName ? (name as NSString).deletingPathExtension : message.body
+    }
+
+    /// "PDF, 4 pages". The pages are known once the file has been read here.
+    private var cardDetail: String? { FilePages.detail(name: message.attachmentName ?? name, id: message.id) }
+
     var body: some View {
         VStack(alignment: message.isOwn ? .trailing : .leading, spacing: Space.s1) {
             file
@@ -309,12 +317,26 @@ struct ReceivedFile: View {
         ReceivedFileMenu(name, opensOnTap: true, read: model.outbox?.readerReceiver == nil ? nil : {
             _ = await model.outbox?.openInReader(message, named: name, from: model)
         }, contents: { await model.downloadFile(message) }) { isBusy in
-            HStack(spacing: Space.s2) {
-                if isBusy { ProgressView() } else { Image(systemName: ReadableFile.opens(name) ? "book.closed" : "doc") }
-                Text(verbatim: message.body).font(Typeface.callout).multilineTextAlignment(.leading)
+            HStack(spacing: Space.s3) {
+                Group {
+                    if isBusy { ProgressView() } else { Image(systemName: ReadableFile.opens(name) ? "book.closed" : "doc.text") }
+                }
+                .font(Typeface.headline)
+                .foregroundStyle(Theme.current.bg.color)
+                .frame(width: Metric.headerButton, height: Metric.headerButton)
+                .background(Theme.current.clay.color, in: RoundedRectangle(cornerRadius: Radius.sm))
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.hairline) {
+                    Text(verbatim: cardTitle).font(Typeface.callout.weight(.semibold))
+                    if let cardDetail {
+                        Text(cardDetail).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                    }
+                }
+                .multilineTextAlignment(.leading)
             }
             .foregroundStyle(Theme.current.textPrimary.color)
-            .padding(Space.s4)
+            .padding(Space.s3)
+            .padding(.trailing, Space.s3)
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
         }
         .disabled(message.state != .sent)
@@ -336,5 +358,29 @@ struct ReceivedFile: View {
             )
             if !review(data, sender) { problem = "Calendar isn’t available right now." }
         }
+    }
+}
+
+/// What a file card says under its name. Page counts of the PDFs read since the app opened, held in memory only.
+@MainActor
+enum FilePages {
+    private static var known: [String: Int] = [:]
+
+    static func note(_ data: Data, id: String) {
+        guard data.starts(with: Data("%PDF".utf8)), let provider = CGDataProvider(data: data as CFData),
+              let pages = CGPDFDocument(provider)?.numberOfPages, pages > 0
+        else { return }
+        known[id] = pages
+    }
+
+    static func detail(name: String, id: String) -> String? {
+        let kind = (name as NSString).pathExtension.uppercased()
+        var pages = known[id]
+        #if DEBUG
+        if id == "c2" { pages = 4 }
+        #endif
+        let count = pages.map { $0 == 1 ? "1 page" : "\($0) pages" }
+        let parts = [kind.isEmpty ? nil : kind, count].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 }

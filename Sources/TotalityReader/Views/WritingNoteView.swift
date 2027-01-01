@@ -69,6 +69,8 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
     @State private var startTag: String?
     @FocusState private var renaming: Bool
     @State private var showsTags = false
+    /// How far down the doc opens, for the words that stand in before the page does.
+    @State private var openingScroll = 0.0
     @State private var showsPhotoChooser = false
     @State private var photos: [NotePhoto] = []
     @State private var isInsertingPhotos = false
@@ -113,7 +115,7 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
     private var saveStatus: String {
         if failed { return "Couldn't open doc" }
         if case .failed = editor.phase { return "Editor unavailable" }
-        if saved == nil || editor.phase == .starting { return "Opening doc…" }
+        if saved == nil { return "Opening doc…" }
         if draft == saved { return "Saved" }
         return isSaving ? "Saving…" : "Unsaved changes"
     }
@@ -132,7 +134,7 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
                     title: "This doc didn't open",
                     detail: "It may have been damaged, or it may belong to another key."
                 )
-            } else if case .failed(let reason) = editor.phase {
+            } else if saved == nil, case .failed(let reason) = editor.phase {
                 VStack(spacing: Space.s4) {
                     ReaderMessage(systemImage: "exclamationmark.triangle", title: "The writing page didn't start", detail: reason)
                     Button("Try again") { Task { await editor.retry() } }
@@ -395,14 +397,22 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
             editor.onPlace = { cursor, scroll in
                 model.remember(.doc(scroll: scroll, cursor: cursor), for: item.id)
             }
-            await editor.start()
+            WritingTiming.tap()
+            editor.onTag = { tag in
+                startTag = WikiLinks.tagKey(tag)
+                showsTags = true
+            }
+            // The words don't wait for the page: they're shown as soon as they're read.
+            async let page: Void = editor.start()
             // Coming back from a linked doc keeps the page as it was, with its undo history and place.
             if saved == nil {
                 if case .spot(.doc(let scroll, let cursor)) = await model.opening(of: item) {
                     editor.startPlace = (cursor, scroll)
+                    openingScroll = scroll
                 }
                 await reload()
             }
+            await page
             await model.prepareListening(to: item.id)
         }
         // Listen reads what's saved, so anything just typed has to get there first.
@@ -499,7 +509,8 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
                         .padding(.horizontal, Space.s4)
                 }
             }
-            if saved != nil, !focus {
+            // Tags written in the words are tags there. With the Markdown showing they aren't, so they're listed.
+            if saved != nil, !focus, sourceMode {
                 let tags = WikiLinks.tags(in: editor.text)
                 if !tags.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -549,6 +560,12 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
                 .foregroundStyle(theme.textSecondary.color)
                 .padding(.horizontal, Space.s4)
             }
+            if saved != nil, case .failed(let reason) = editor.phase {
+                ProblemCard("The writing page didn't start", systemImage: "exclamationmark.triangle", detail: reason) {
+                    HeaderPill("Try again") { Task { await editor.retry() } }
+                }
+                .padding(.horizontal, Space.s4)
+            }
             if saveFailed {
                 ProblemCard("Writing hasn’t saved", systemImage: "exclamationmark.circle", detail: "Your draft is still here.") {
                     HeaderPill("Try again") { Task { await editor.flush(); await save() } }
@@ -568,15 +585,11 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
                     onShowOriginal: { model.requestedItem = keptOriginal }
                 )
             }
-            WritingEditorView(controller: editor, webView: editor.webView)
-                .overlay {
-                    if saved == nil || editor.phase == .starting {
-                        ProgressView()
-                            .accessibilityLabel("Opening doc")
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(Backdrop())
-                    }
-                }
+            WritingSurface(
+                editor: editor,
+                words: saved == nil ? nil : DocWords(text: editor.text, settings: settings.wrappedValue, photos: photos, docs: model.docTitles),
+                scroll: openingScroll
+            )
             if let linkedFrom, !focus {
                 LinkedFromCard(value: linkedFrom) { showsBacklinks = true }
                     .padding(.horizontal, Space.s4)
@@ -673,6 +686,7 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
             saved = Draft(title: title, revision: editor.revision - (unsaved == nil ? 0 : 1))
             savedText = unsaved == nil ? opened.text : unsaved?.base
             version = unsaved?.version ?? opened.item.updatedAt
+            WritingTiming.mark("loaded")
             saveFailed = unsaved != nil
             await loadReferences(sendToPage: true)
         } catch {

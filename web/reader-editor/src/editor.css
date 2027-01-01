@@ -17,8 +17,9 @@ body {
   margin: 0 auto;
   padding: 0 var(--tl-gutter);
 }
+/* Geist, which the app hands to the page as bytes once it's up: the page loads nothing itself. */
 .cm-editor {
-  font-family: -apple-system, system-ui, sans-serif;
+  font-family: TLGeist, -apple-system, system-ui, sans-serif;
   font-size: calc(var(--tl-body-scale) * 1em);
   background: transparent;
 }
@@ -70,6 +71,11 @@ body {
 .cm-tl-h2 { font-size: calc(var(--tl-h2) * 1em); padding-top: var(--tl-h2-space) !important; }
 .cm-tl-h3 { font-size: calc(var(--tl-h3) * 1em); padding-top: var(--tl-h3-space) !important; }
 .cm-tl-h4 { font-size: calc(var(--tl-h4) * 1em); }
+/* The two large headings are Geist Serif, which has one weight. */
+html:not(.tl-serif):not(.tl-source) .cm-tl-h1,
+html:not(.tl-serif):not(.tl-source) .cm-tl-h2 { font-family: TLGeistSerif, ui-serif, serif; font-weight: 400; }
+html:not(.tl-serif):not(.tl-source) .cm-tl-h1 span,
+html:not(.tl-serif):not(.tl-source) .cm-tl-h2 span { font-weight: inherit; }
 .cm-tl-h5 { font-size: calc(var(--tl-h5) * 1em); color: var(--tl-text2); }
 .cm-tl-h6 { font-size: calc(var(--tl-h6) * 1em); color: var(--tl-text2); }
 
@@ -118,13 +124,55 @@ body {
   min-width: 1.25em;
   text-indent: 0;
 }
-.cm-tl-task {
-  accent-color: var(--tl-accent);
-  width: 1em;
-  height: 1em;
-  margin: 0 var(--tl-s2) 0 0;
-  vertical-align: -0.12em;
+/* A task is a round box and its words, in a row at least 44 points tall. */
+#editor .cm-line.cm-tl-taskline {
+  padding-top: max(0px, calc((44px - var(--tl-line) * 1em) / 2)) !important;
+  padding-bottom: max(0px, calc((44px - var(--tl-line) * 1em) / 2)) !important;
+  padding-left: 1.8em !important;
+  text-indent: -1.8em;
 }
+.cm-tl-task {
+  position: relative;
+  display: inline-block;
+  box-sizing: border-box;
+  width: 1.3em;
+  height: 1.3em;
+  margin-right: 0.5em;
+  border: 2px solid var(--tl-accent);
+  border-radius: 50%;
+  vertical-align: -0.28em;
+  text-indent: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+/* 44 points to tap, whatever the type size. */
+.cm-tl-task::before {
+  content: "";
+  position: absolute;
+  inset: min(-2px, calc((1.3em - 44px) / 2));
+}
+.cm-tl-task[aria-checked="true"] { background: var(--tl-accent); }
+.cm-tl-task[aria-checked="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0.38em;
+  top: 0.18em;
+  width: 0.3em;
+  height: 0.6em;
+  border: solid var(--tl-bg);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.cm-tl-tag {
+  font-size: 0.8em;
+  font-weight: 700;
+  background: var(--tl-chip);
+  border-radius: 999px;
+  padding: 0.15em 0.75em;
+  text-indent: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+.cm-tl-mention { font-weight: 700; }
 .cm-tl-rule {
   display: inline-block;
   width: 100%;

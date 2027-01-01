@@ -9,7 +9,7 @@ import { markdown, markdownLanguage, markdownKeymap } from "@codemirror/lang-mar
 import { syntaxHighlighting, HighlightStyle } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import { Strikethrough, Subscript, Superscript, Table, TaskList } from "@lezer/markdown";
-import { livePreview, setCitationText, refreshCitations, setWikiDocs, setNotePhotos } from "./livePreview.js";
+import { livePreview, setCitationText, refreshCitations, setWikiDocs, setNotePhotos, setTagFollow } from "./livePreview.js";
 import { wikiSyntax, wikiInsert, docSet, titleKey } from "./wiki.js";
 import { marksField, marksTap, setMarks } from "./marks.js";
 import { synced, syncedTools, onSyncedTap, referencedRooms } from "./synced.js";
@@ -417,6 +417,7 @@ const formatting = {
 
 /// Commands that act on the view and answer Swift with a result.
 onSyncedTap((room, index) => post({ type: "synced", room, index }));
+setTagFollow((tag) => post({ type: "tag", tag }));
 
 /// The rooms the doc refers to, sent when they change, so Swift fetches only those cards.
 let lastRooms = null;

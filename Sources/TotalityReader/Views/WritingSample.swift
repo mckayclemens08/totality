@@ -7,7 +7,7 @@ extension ReaderModel {
 
     #if DEBUG
     static let writingSampleText = """
-        For the Uintas trip, December 26 to 29.
+        For the [[Uintas trip]], December 26 to 29.
 
         #winter
 
@@ -19,7 +19,7 @@ extension ReaderModel {
 
         ## Clothes
 
-        Weather is on Dawn hike. Ask @[Dana](totality:person/dana) about the bear can.
+        Weather is on [[Dawn hike]]. Ask @[Dana](totality:person/dana) about the bear can.
 
         ## Food
 
@@ -31,7 +31,12 @@ extension ReaderModel {
         let now = Date()
         let item = ReaderItem(id: Self.writingSampleID, kind: .note, title: "Packing notes", mime: MarkdownText.mime,
                               byteCount: 1_000, createdAt: now, updatedAt: now, listenPosition: 0)
-        library = ReaderLibrary(items: library.items + [item], folders: library.folders)
+        // The two docs it links to, so the links lead somewhere.
+        let linked = ["Uintas trip", "Dawn hike"].map { title in
+            ReaderItem(id: UUID(), kind: .note, title: title, mime: MarkdownText.mime, byteCount: 100,
+                       createdAt: now.addingTimeInterval(-86_400), updatedAt: now.addingTimeInterval(-86_400), listenPosition: 0)
+        }
+        library = ReaderLibrary(items: library.items + [item] + linked, folders: library.folders)
     }
 
     /// Answers only while one of those screens was asked for.
