@@ -29,8 +29,27 @@ public struct ReaderItem: Identifiable, Codable, Sendable, Equatable, Hashable {
     /// Set on a journal entry: its day, its time zone, and when it locked.
     public var journal: JournalStamp? = nil
     public var article: ArticleDraft? = nil
+    /// Names it had before, so a `[[link]]` written with one still finds it. An older app leaves this out.
+    public var formerTitles: [String]? = nil
+    /// When its name last changed, so the half-typed names on the way to a new one aren't kept.
+    public var titledAt: Date? = nil
     /// Set on a conflict copy until the person chooses a version in the Outbox (app-wide screen 15).
     public var conflict: ReaderConflict? = nil
+
+    static let formerTitleLimit = 20
+
+    /// Gives it a new name and remembers the one it had, unless that one only just arrived by typing.
+    mutating func retitle(_ new: String, at date: Date) {
+        guard new != title else { return }
+        let settled = titledAt.map { date.timeIntervalSince($0) > 60 } ?? true
+        if settled, WikiLinks.linkable(title), WikiLinks.titleKey(title) != WikiLinks.titleKey(new) {
+            var names = (formerTitles ?? []).filter { WikiLinks.titleKey($0) != WikiLinks.titleKey(title) }
+            names.append(title)
+            formerTitles = Array(names.suffix(Self.formerTitleLimit))
+        }
+        title = new
+        titledAt = date
+    }
 
     public var displayTitle: String {
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)

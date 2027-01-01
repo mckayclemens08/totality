@@ -8,6 +8,8 @@ public struct PublishPageSheet<Preview: View>: View {
     let title: String
     let groupName: String
     let canPublish: Bool
+    /// The publisher's username, which a private doc's address starts with.
+    var owner = ""
     let service: any PublishingService
     /// What becomes public and what stays private.
     let warning: String
@@ -29,12 +31,14 @@ public struct PublishPageSheet<Preview: View>: View {
     @State private var confirmingUnpublish = false
     @State private var copied = false
 
-    public init(docID: UUID, title: String, groupName: String, canPublish: Bool, service: any PublishingService,
+    /// An empty `groupName` is a private doc's page, which shows only who published it.
+    public init(docID: UUID, title: String, groupName: String, owner: String = "", canPublish: Bool, service: any PublishingService,
                 warning: String, refusal: @escaping @MainActor () async -> String? = { nil }, isEmbedded: Bool = false,
                 @ViewBuilder preview: @escaping (String) -> Preview, makeBody: @escaping () async -> String?) {
         self.docID = docID
         self.title = title
         self.groupName = groupName
+        self.owner = owner
         self.canPublish = canPublish
         self.service = service
         self.warning = warning
@@ -88,7 +92,7 @@ public struct PublishPageSheet<Preview: View>: View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
             Text(title).font(Typeface.title)
-            Text(groupName).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            Text(groupName.isEmpty ? "@\(owner)" : groupName).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             if let preview {
                 previewText(preview.isEmpty ? " " : preview)
             } else {
@@ -161,7 +165,7 @@ public struct PublishPageSheet<Preview: View>: View {
         defer { isBusy = false }
         if let refused = await refusal() { return problem = refused }
         do {
-            try await Publishing.publish(service, doc: docID, group: groupName, title: title, body: body)
+            try await Publishing.publish(service, doc: docID, group: groupName, owner: owner, title: title, body: body)
             status = try await service.page(doc: docID)
             problem = nil
         } catch {

@@ -11,10 +11,73 @@ public struct MentionItem: Hashable, Sendable, Identifiable {
         if case .item(.tasks, _, _, _) = mention { return true }
         return false
     }
+    var isEvent: Bool {
+        if case .item(.calendar, _, _, _) = mention { return true }
+        return false
+    }
 
     public init(mention: Mention, detail: String) {
         self.mention = mention
         self.detail = detail
+    }
+}
+
+/// What `@` looks through, read once and kept, so a letter typed only filters what's already here.
+public actor MentionShelf {
+    /// How old the list may get before it's read again, behind the one already showing.
+    static let freshFor = Duration.seconds(10)
+    static let perKind = 3
+
+    private var owner: String?
+    private var kept: [MentionItem]?
+    private var readAt: ContinuousClock.Instant?
+    private var reading: Task<[MentionItem], Never>?
+
+    public init() {}
+
+    /// `owner` is the signed-in account: another one never sees this one's names.
+    public func matching(
+        _ typed: String, owner: String, read: @escaping @Sendable () async -> [MentionItem]
+    ) async -> [MentionItem] {
+        if owner != self.owner {
+            self.owner = owner
+            kept = nil
+            readAt = nil
+            reading = nil
+        }
+        let old = readAt.map { ContinuousClock.now - $0 > Self.freshFor } ?? true
+        if old, reading == nil {
+            let task = Task { await read() }
+            reading = task
+            Task {
+                let found = await task.value
+                self.keep(found, from: task)
+            }
+        }
+        if let kept { return Self.matches(typed, in: kept) }
+        let found = await reading?.value ?? []
+        return self.owner == owner ? Self.matches(typed, in: found) : []
+    }
+
+    private func keep(_ found: [MentionItem], from task: Task<[MentionItem], Never>) {
+        guard reading == task else { return }
+        kept = found
+        readAt = .now
+        reading = nil
+    }
+
+    /// A few of each kind, so a hundred docs don't push every task and event off the list.
+    public static func matches(_ typed: String, in items: [MentionItem]) -> [MentionItem] {
+        var taken: [Int: Int] = [:]
+        var found: [MentionItem] = []
+        for item in items {
+            let kind = item.isTask ? 1 : item.isEvent ? 2 : 0
+            guard taken[kind, default: 0] < perKind, item.mention.shown.localizedCaseInsensitiveContains(typed) else { continue }
+            taken[kind, default: 0] += 1
+            found.append(item)
+            if found.count == perKind * 3 { break }
+        }
+        return found
     }
 }
 
@@ -115,8 +178,8 @@ public struct MentionPicker: View {
                     }
                 }
             }
-            let shown = items.prefix(3)
-            let tasks = shown.filter(\.isTask), docs = shown.filter { !$0.isTask }
+            let tasks = items.filter(\.isTask), events = items.filter(\.isEvent)
+            let docs = items.filter { !$0.isTask && !$0.isEvent }
             if !docs.isEmpty {
                 section("Docs")
                 ForEach(docs) { item in
@@ -127,6 +190,12 @@ public struct MentionPicker: View {
                 section("Tasks")
                 ForEach(tasks) { item in
                     row(title: item.mention.shown, detail: item.detail, symbol: "checkmark.circle") { onPick(item.mention) }
+                }
+            }
+            if !events.isEmpty {
+                section("Events")
+                ForEach(events) { item in
+                    row(title: item.mention.shown, detail: item.detail, symbol: "calendar") { onPick(item.mention) }
                 }
             }
             if !dates.isEmpty {
@@ -153,8 +222,7 @@ public struct MentionPicker: View {
         people = []
         items = []
         looked = false
-        try? await Task.sleep(for: Motion.typingPause)
-        guard !Task.isCancelled else { return }
+        // Everything looked through is on this phone, so there's no wait for the typing to rest.
         let typed = query
         async let foundPeople = typed.isEmpty ? [] : (source?.people(typed) ?? [])
         async let foundItems = peopleOnly || typed.count < 2 ? [] : (source?.items(typed) ?? [])

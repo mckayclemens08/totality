@@ -649,6 +649,9 @@ public final class ReaderModel {
 
     public var publishArticle: ((ArticleSubmission) async throws -> UUID)?
     public var unpublishArticle: ((UUID, ArticleAudience) async throws -> Void)?
+    /// For a doc's own "Web page". Nil where publishing isn't set up.
+    public var publishing: (any PublishingService)?
+    public var webUsername: (() -> String?)?
     /// The groups an article can go out as. The app sets it, so the Reader never imports Groups. Nil hides the row.
     public var articleGroups: (() async throws -> [ArticleGroupChoice])?
     /// The group a doc belongs to, by the doc's room, if you may publish as it now.
@@ -793,7 +796,9 @@ public final class ReaderModel {
 
     /// Every doc's title, for the writing page to tell a link that leads somewhere from one that doesn't.
     public var docTitles: [String] {
-        items.filter { $0.kind == .note && !$0.title.isEmpty }.map(\.title)
+        let notes = items.filter { $0.kind == .note }
+        // Old names after the ones in use, so a link written before a rename still reads as a link.
+        return notes.map(\.title).filter { !$0.isEmpty } + notes.flatMap { $0.formerTitles ?? [] }
     }
 
     /// Opens the doc a wiki link names. False when there's no such doc, so the screen can offer to make it.

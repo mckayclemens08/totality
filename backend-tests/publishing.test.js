@@ -195,3 +195,19 @@ describe('the bot check on public forms', () => {
     await assert.rejects(q(ana, 'select public.public_form_pass_add($1)', [pass()]))
   })
 })
+
+describe('a private doc\'s web page', () => {
+  test('publishes with no group name, shows who published it, and gives nobody a new right', async () => {
+    const [ana, eli] = await pair()
+    const slug = `ana-${n}/packing`, doc = randomUUID()
+    await q(ana, `insert into public.published_pages (doc_id, slug, title, group_name, body) values ($1, $2, 'Packing', null, 'Two ropes.')`, [doc, slug])
+    const [page] = await q(null, 'select * from public.public_page($1)', [slug])
+    assert.equal(page.group_name, null)
+    assert.equal(page.handle, ana.handle)
+    await assert.rejects(q(null, 'select * from public.published_pages'))
+    assert.deepEqual(await q(eli, 'select * from public.published_pages'), [])
+    await q(eli, `update public.published_pages set body = 'x' where doc_id = $1`, [doc])
+    assert.equal((await q(null, 'select * from public.public_page($1)', [slug]))[0].body, 'Two ropes.')
+    await assert.rejects(q(ana, `update public.published_pages set group_name = '' where doc_id = $1`, [doc]), 'the length check stays')
+  })
+})

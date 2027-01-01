@@ -106,6 +106,18 @@ Quoting `[[The Tragic Hero in Macbeth]]` in a code span isn't a link either.
         #expect(try await vault.backlinks(to: unrelated.id).isEmpty)
     }
 
+    @Test("Renaming a doc keeps the links and the backlinks that named it")
+    func renamedBacklinks() async throws {
+        let vault = try newVault()
+        let target = try await vault.createNote(title: "Uintas trip")
+        let source = try await vault.createNote(title: "Packing")
+        try await vault.saveNote(source.id, title: source.title, body: "For the [[Uintas trip]].", mime: MarkdownText.mime)
+        try await vault.rename(target.id, to: "Uintas, December")
+        #expect(try await vault.backlinks(to: target.id).map(\.item.id) == [source.id])
+        let items = try await vault.list().items
+        #expect(WikiLinks.resolve("Uintas trip", in: items, near: nil)?.id == target.id)
+    }
+
     @Test("A link leads to the doc it resolves to, so a same-named doc elsewhere gets no backlink")
     func sameTitle() async throws {
         let vault = try newVault()
@@ -334,3 +346,40 @@ Quoting `[[The Tragic Hero in Macbeth]]` in a code span isn't a link either.
     }
 }
 #endif
+
+@Suite struct RenamedLinkTests {
+    private func note(_ title: String, at seconds: TimeInterval = 0) -> ReaderItem {
+        let date = Date(timeIntervalSince1970: 1_800_000_000 + seconds)
+        return ReaderItem(id: UUID(), kind: .note, title: title, collection: nil, mime: MarkdownText.mime, byteCount: 0,
+                          createdAt: date, updatedAt: date, listenPosition: 0)
+    }
+
+    @Test("A link written with a doc's old name still finds it, and a doc with that name now wins")
+    func renamed() {
+        var doc = note("Uintas trip")
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        doc.retitle("Uintas, December", at: date)
+        #expect(WikiLinks.resolve("uintas  TRIP", in: [doc], near: nil)?.id == doc.id)
+        let taken = note("Uintas trip", at: -500)
+        #expect(WikiLinks.resolve("Uintas trip", in: [doc, taken], near: nil)?.id == taken.id)
+    }
+
+    @Test("Names half typed on the way to a new one aren't kept")
+    func typing() {
+        var doc = note("Plan")
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        doc.retitle("P", at: date)
+        doc.retitle("Pac", at: date + 1)
+        doc.retitle("Packing", at: date + 2)
+        #expect(doc.formerTitles == ["Plan"])
+        doc.retitle("Gear", at: date + 600)
+        #expect(doc.formerTitles == ["Plan", "Packing"])
+    }
+
+    @Test("A doc saved by an app that doesn't know old names still opens")
+    func older() throws {
+        let data = try JSONEncoder().encode(note("Plan"))
+        #expect(!String(decoding: data, as: UTF8.self).contains("formerTitles"))
+        #expect(try JSONDecoder().decode(ReaderItem.self, from: data).formerTitles == nil)
+    }
+}

@@ -69,7 +69,7 @@ struct ReaderItemView: View {
         Group {
             if item.kind == .note {
                 NoteEditor(item: item, model: model, readAlong: along, onListen: openListen, readingHeader: { header() }, readerActions: { readerActions }, titleActions: { titleActions },
-                           onShare: canShare ? { showingShare = true } : nil)
+                           onShare: canShare ? { showingShare = true } : nil, ask: ask)
             } else if item.mime == "application/pdf" {
                 PDFReader(item: item, model: model, readAlong: along, onListen: openListen, ask: ask) { header($0, hidesMore: $1) }
             } else if isBook, !plainText {

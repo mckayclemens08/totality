@@ -136,6 +136,8 @@ enum WritingMessage: Equatable {
     case matches(WritingMatches)
     /// A wiki link was followed to another doc, by its title, and maybe a heading in it.
     case wiki(target: String, heading: String)
+    /// A comment's words were tapped.
+    case mark(UUID)
     /// Where the person is: the cursor's place in the text, and how far down the page, from 0 to 1.
     case place(cursor: Int, scroll: Double)
     /// Active `/` slash-command trigger at the cursor.
@@ -189,6 +191,9 @@ enum WritingMessage: Equatable {
             return .find
         case "matches":
             return .matches(WritingMatches(message))
+        case "mark":
+            guard let id = (message["id"] as? String).flatMap(UUID.init(uuidString:)) else { return nil }
+            return .mark(id)
         case "synced":
             guard let room = message["room"] as? String, SyncedBlockText.referencedRoom(SyncedBlockText.reference(room: room)) == room,
                   let index = message["index"] as? Int, (0..<1000).contains(index)

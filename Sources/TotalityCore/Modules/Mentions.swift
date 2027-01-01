@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// One `@` mention: a person, one of your things (a doc, a list, an event), or a date.
@@ -74,6 +75,17 @@ public enum Mention: Hashable, Sendable {
 
 /// Reading, writing and typing mentions. Plain functions, so tests cover them.
 public enum MentionText {
+    /// Said when a mention leads to something the reader can't open. It never repeats the name.
+    public static let cannotOpen = "You can't open that one. Ask whoever sent it to share it with you."
+
+    /// The ID a calendar event is mentioned by. Google's and the phone's events aren't named by a UUID, so
+    /// one is made from their name for themselves, the same every time.
+    public static func eventID(for itemID: String) -> UUID {
+        if let id = UUID(uuidString: itemID) { return id }
+        let b = Array(SHA256.hash(data: Data(itemID.utf8)).prefix(16))
+        return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
+    }
+
     /// A piece of text: plain words, or a mention.
     public enum Segment: Hashable, Sendable {
         case text(String)

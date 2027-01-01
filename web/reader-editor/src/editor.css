@@ -256,3 +256,7 @@ body {
 .cm-tl-synced { margin: var(--tl-s2) 0; padding: var(--tl-s3); border-radius: var(--tl-radius-sm); border: var(--tl-hairline) solid var(--tl-shadow-dark); color: var(--tl-text); cursor: pointer; }
 .cm-tl-synced-head { font-size: .8em; color: var(--tl-text2); margin-bottom: var(--tl-s1); }
 .cm-tl-synced-body { white-space: pre-wrap; }
+
+/* A person's highlights and comments, over the words they're held to. The colour comes from the app. */
+.cm-tl-mark { background: color-mix(in srgb, var(--tl-mark) 32%, transparent); border-radius: 2px; }
+.cm-tl-mark-comment { border-bottom: 2px solid var(--tl-mark); cursor: pointer; }

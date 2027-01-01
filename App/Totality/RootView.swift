@@ -273,6 +273,7 @@ struct RootView: View {
     /// A date mention that was tapped, waiting for "Remind me" or "Show in Calendar".
     @State private var mentionedDate: Mention?
     @State private var reminderProblem: String?
+    @State private var mentionShelf = MentionShelf()
     /// Ask Totality sheet triggered from inside a module (or focused on one item).
     @State private var askTarget: AskTotalityTarget?
     // What the home page's button chose, until the app restarts or the default changes.
@@ -4152,6 +4153,9 @@ struct RootView: View {
             }
             reader = content.reader
             content.reader.clearJournalSearchResults = { searchModel?.reset() }
+            content.reader.webUsername = {
+                if case .signedIn(let name) = account?.phase { name } else { nil }
+            }
             content.reader.publishArticle = { submission in
                 if social == nil { social = makeSocial() }
                 guard let social else { throw SocialError.signedOut }
@@ -5729,9 +5733,10 @@ struct RootView: View {
     /// Who and what the @ picker offers: your contacts with a Totality username, then public profiles, and
     /// your own Reader docs and task lists by title, all read on this device.
     private var mentionSuggestions: MentionSuggestions? {
-        guard contentSession != nil, let registry else { return nil }
+        guard let account = contentSession?.owner, let registry else { return nil }
         let people = registry.people
         let providers = [ModuleID.reader, .tasks].compactMap { registry.provider(of: $0) }
+        let shelf = mentionShelf
         return MentionSuggestions(
             people: { typed in
                 // On this phone only: what's typed after @ may be a private doc's title, so it never goes to a
@@ -5742,22 +5747,38 @@ struct RootView: View {
                 return Array(found.prefix(5))
             },
             items: { typed in
-                var items: [MentionItem] = []
-                for provider in providers {
-                    guard let refs = try? await provider.attachable() else { continue }
-                    for ref in refs where ref.preview.title.localizedCaseInsensitiveContains(typed) {
-                        items.append(MentionItem(
-                            mention: .item(module: ref.module, kind: ref.kind, id: ref.id, title: ref.preview.title),
-                            detail: ref.module == .reader ? "Reader" : "Tasks"
-                        ))
+                await shelf.matching(typed, owner: account) {
+                    var items: [MentionItem] = []
+                    for provider in providers {
+                        guard let refs = try? await provider.attachable() else { continue }
+                        items += refs.map { ref in
+                            MentionItem(
+                                mention: .item(module: ref.module, kind: ref.kind, id: ref.id, title: ref.preview.title),
+                                detail: ref.module == .reader ? "Reader" : "Tasks"
+                            )
+                        }
                     }
+                    return items + (await Self.mentionEvents(registry).map { event in
+                        MentionItem(
+                            mention: .item(module: .calendar, kind: .event, id: MentionText.eventID(for: event.id), title: event.title),
+                            detail: event.start.formatted(date: .abbreviated, time: .omitted)
+                        )
+                    })
                 }
-                return Array(items.prefix(3))
             },
             name: { handle in
                 people?.person(username: handle).map { $0.nickname ?? $0.name }
             }
         )
+    }
+
+    /// The events `@` can name: last month's to a year ahead, soonest first. A timed task is Tasks' to offer.
+    private static func mentionEvents(_ registry: ModuleRegistry) async -> [AgendaItem] {
+        let now = Date()
+        let day: TimeInterval = 86_400
+        return await registry.agenda(from: now - 30 * day, to: now + 365 * day)
+            .filter { $0.module == nil }
+            .sorted { abs($0.start.timeIntervalSince(now)) < abs($1.start.timeIntervalSince(now)) }
     }
 
     /// Shares a mentioned doc or list with a chat's people the way Reader and Tasks share: it moves into its own
@@ -5782,6 +5803,15 @@ struct RootView: View {
         switch mention {
         case .person(let handle):
             linkedProfile = LinkedProfile(username: handle)
+        case .item(.calendar, _, let id, _):
+            guard let registry else { return }
+            Task {
+                if let event = await Self.mentionEvents(registry).first(where: { MentionText.eventID(for: $0.id) == id }) {
+                    show(SearchHit(module: .calendar, itemID: event.id, title: event.title))
+                } else {
+                    reminderProblem = MentionText.cannotOpen
+                }
+            }
         case .item(let module, let kind, let id, let title):
             let provider = registry?.provider(of: module)
             Task {
@@ -5789,7 +5819,7 @@ struct RootView: View {
                 if yours {
                     show(ContentRef(module: module, kind: kind, id: id, keyRef: .crk(objectID: id), preview: .init(title: title)))
                 } else {
-                    reminderProblem = (title.isEmpty ? "That one" : "“\(title)”") + " is someone else's. Ask them to share it with you."
+                    reminderProblem = MentionText.cannotOpen
                 }
             }
         case .date:

@@ -11,6 +11,7 @@ import { tags } from "@lezer/highlight";
 import { Strikethrough, Subscript, Superscript, Table, TaskList } from "@lezer/markdown";
 import { livePreview, setCitationText, refreshCitations, setWikiDocs, setNotePhotos } from "./livePreview.js";
 import { wikiSyntax, wikiInsert, docSet, titleKey } from "./wiki.js";
+import { marksField, marksTap, setMarks } from "./marks.js";
 import { synced, syncedTools, onSyncedTap, referencedRooms } from "./synced.js";
 import { exportModel } from "./exportModel.js";
 import { patch, keepingEnd } from "./theirs.js";
@@ -302,6 +303,8 @@ function create(text, options) {
       pageTheme,
       preview.of(settings.source ? [] : livePreview),
       synced,
+      marksField,
+      marksTap(post),
       folding,
       findSupport,
       focusing.of(settings.focus ? focusMode : []),
@@ -645,6 +648,7 @@ const tools = {
   library: (items) => useLibrary(items),
   /// The titles of every doc, so a link to one that doesn't exist yet reads differently.
   docs: (titles) => (useDocs(titles), true),
+  marks: (list) => (view.dispatch({ effects: setMarks.of(list) }), true),
   /// A link to another doc where the cursor is. A selection becomes what the link reads as.
   wikilink: (title) => {
     const range = view.state.selection.main;

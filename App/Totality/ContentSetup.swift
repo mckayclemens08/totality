@@ -311,6 +311,7 @@ enum ContentSetup {
         if let config = AccountSetup.config, let token = AccountSetup.searchToken, let groupName {
             publishing = PublishingContext(
                 service: RestPublishing(base: config.url, publishableKey: config.publishableKey, token: token), groupName: groupName)
+            reader.publishing = publishing?.service
         }
         let aiVault = AIVault(store: stores.ai, rootKey: rootKey)
         let modelsDirectory = try base().appendingPathComponent("Models", isDirectory: true)

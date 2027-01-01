@@ -51,6 +51,12 @@ final class WritingEditorController: NSObject {
     private(set) var syncedRooms: [String] = []
     /// Where a followed wiki link goes: the title it names and the heading, if any.
     @ObservationIgnored var onWikiLink: ((String, String) -> Void)?
+    /// A comment's words were tapped.
+    @ObservationIgnored var onMark: ((UUID) -> Void)?
+    /// What was last painted, put back if the page starts again.
+    @ObservationIgnored private var marks: [WritingMarkSpan] = []
+    /// What choosing words offers beside the system's own Copy.
+    @ObservationIgnored private var passages: (actions: [BookAction], pick: (BookAction) -> Void)?
     /// Where the person is: the cursor's place in the text, and how far down, from 0 to 1.
     @ObservationIgnored var onPlace: ((Int, Double) -> Void)?
     /// Where to put the cursor and the scroll once the doc is on the page, the first time only.
@@ -98,6 +104,7 @@ final class WritingEditorController: NSObject {
         view.allowsLinkPreview = false
         #if os(iOS)
         view.privateJournal = privateJournal
+        view.passages = passages
         view.isOpaque = false
         // Clear, so the page sits on the backdrop.
         view.backgroundColor = .clear
@@ -303,6 +310,18 @@ final class WritingEditorController: NSObject {
         await call("replaceSynced", ["room": room, "index": index, "text": text]) as? Bool ?? false
     }
 
+    func showMarks(_ spans: [WritingMarkSpan]) {
+        marks = spans
+        run("marks", spans.map(\.argument))
+    }
+
+    func offer(_ actions: [BookAction], pick: @escaping (BookAction) -> Void) {
+        passages = (actions, pick)
+        #if os(iOS)
+        (webView as? WritingWebView)?.passages = passages
+        #endif
+    }
+
     func run(_ command: String, _ argument: Any? = nil) {
         Task { _ = await call(command, argument) }
     }
@@ -456,6 +475,8 @@ final class WritingEditorController: NSObject {
             matches = found
         case .wiki(let target, let heading):
             onWikiLink?(target, heading)
+        case .mark(let id):
+            onMark?(id)
         case .synced(let room, let index):
             onSynced?(room, index)
         case .syncedRooms(let rooms):
@@ -544,9 +565,16 @@ private final class MessageRelay: NSObject, WKScriptMessageHandler {
 #if os(iOS)
 final class WritingWebView: WKWebView {
     var privateJournal = false
+    var passages: (actions: [BookAction], pick: (BookAction) -> Void)?
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
+        if let passages, builder.system == .context {
+            let ours = passages.actions.map { action in
+                UIAction(title: action.title, image: UIImage(systemName: action.symbol)) { _ in passages.pick(action) }
+            }
+            builder.insertChild(UIMenu(options: .displayInline, children: ours), atStartOfMenu: .root)
+        }
         if privateJournal, builder.system == .context {
             builder.remove(menu: .share)
         }

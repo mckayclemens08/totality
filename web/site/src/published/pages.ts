@@ -27,13 +27,13 @@ type View = ReturnType<typeof publicShell>;
 async function page({ shell, brand, state }: View, slug: string): Promise<void> {
   const found = await publicPage(slug);
   if (!found) { state("This page is unavailable.", homeLink()); return; }
-  document.title = `${found.title} · ${found.group_name}`;
+  document.title = found.group_name ? `${found.title} · ${found.group_name}` : found.title;
   const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
   const updated = day(found.updated_at) !== day(found.published_at) ? ` · Updated ${day(found.updated_at)}` : "";
   const stamp = day(found.published_at) + updated;
   shell.replaceChildren(
     brand(),
-    h("header", {}, h("h1", {}, found.title), h("p", { class: "public-article-byline" }, `${found.group_name} · Published by @${found.handle} · ${stamp}`)),
+    h("header", {}, h("h1", {}, found.title), h("p", { class: "public-article-byline" }, found.group_name ? `${found.group_name} · Published by @${found.handle} · ${stamp}` : `@${found.handle} · ${stamp}`)),
     h("article", {}, ...blocks(found.body)),
     h("footer", {}, "Published with Totality"),
   );

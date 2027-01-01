@@ -462,7 +462,7 @@ public actor ReaderVault {
     public func rename(_ id: UUID, to title: String) throws {
         var updated = try item(id)
         guard updated.kind != .journal else { throw ReaderError.journalIsPrivate }
-        updated.title = title
+        updated.retitle(title, at: Date())
         updated.updatedAt = Date()
         try writeMeta(updated)
     }
@@ -510,7 +510,7 @@ public actor ReaderVault {
         content.text = body
         content.addPhotos(photos)
         let data = try content.encoded()
-        updated.title = title
+        updated.retitle(title, at: Date())
         if let mime { updated.mime = mime }
         updated.byteCount = body.utf8.count
         updated.updatedAt = Date()
@@ -1448,6 +1448,8 @@ extension ReaderVault: SyncArea {
         let mergedData = try body.encoded()
         var updated = newer.item
         updated.title = merged.title
+        let names = (older.item.formerTitles ?? []) + (newer.item.formerTitles ?? []).filter { !(older.item.formerTitles ?? []).contains($0) }
+        updated.formerTitles = names.isEmpty ? nil : Array(names.suffix(ReaderItem.formerTitleLimit))
         updated.byteCount = merged.body.utf8.count
         updated.updatedAt = max(older.item.updatedAt, newer.item.updatedAt).addingTimeInterval(0.001)
         updated.listenPosition = max(older.item.listenPosition, newer.item.listenPosition)
@@ -1579,8 +1581,7 @@ extension ReaderVault: SyncArea {
     /// title and no other doc with that title is a better match for it.
     public func backlinks(to id: UUID) throws -> [WikiLinks.Backlink] {
         let target = try item(id)
-        let key = WikiLinks.titleKey(target.title)
-        guard target.kind == .note, !key.isEmpty else { return [] }
+        guard target.kind == .note, !WikiLinks.titleKey(target.title).isEmpty else { return [] }
         let notes = try list().items.filter { $0.kind == .note }
         return try notes.compactMap { source -> WikiLinks.Backlink? in
             try Task.checkCancellation()
@@ -1588,8 +1589,7 @@ extension ReaderVault: SyncArea {
                   let text = try? String(decoding: body(of: source.id), as: UTF8.self), text.contains("[[")
             else { return nil }
             let leadsHere = { (link: WikiLinks.Link) in
-                !link.target.isEmpty && WikiLinks.titleKey(link.target) == key
-                    && WikiLinks.resolve(link.target, in: notes, near: source.folderID)?.id == id
+                !link.target.isEmpty && WikiLinks.resolve(link.target, in: notes, near: source.folderID)?.id == id
             }
             let count = WikiLinks.links(in: text).filter(leadsHere).count
             guard count > 0 else { return nil }

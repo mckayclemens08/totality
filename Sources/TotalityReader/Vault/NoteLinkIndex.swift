@@ -123,17 +123,18 @@ public actor NoteLinkIndex {
         guard let target = notes.first(where: { $0.id == targetID }) else { return [] }
         let key = WikiLinks.titleKey(target.title)
         guard !key.isEmpty else { return [] }
+        let keys = Set([key] + (target.formerTitles ?? []).map(WikiLinks.titleKey))
         let byID = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0) })
 
         var results: [WikiLinks.Backlink] = []
         for (sourceID, entry) in entries where sourceID != targetID {
             guard let sourceItem = byID[sourceID] else { continue }
-            let matching = entry.outgoing.filter { $0.targetKey == key }
+            // A link leads here by the name it has now or an old one, and by the same rule that follows it:
+            // the same folder first, then the newest.
+            let matching = entry.outgoing.filter {
+                keys.contains($0.targetKey) && WikiLinks.resolve($0.target, in: notes, near: sourceItem.folderID)?.id == targetID
+            }
             guard !matching.isEmpty else { continue }
-            // Confirm disambiguation: a link resolves to the same-folder match first, then newest.
-            guard let resolved = WikiLinks.resolve(matching[0].target, in: notes, near: sourceItem.folderID),
-                  resolved.id == targetID
-            else { continue }
             let totalCount = matching.reduce(0) { $0 + $1.count }
             let snippet = matching.first(where: { !$0.snippet.isEmpty })?.snippet ?? ""
             results.append(WikiLinks.Backlink(item: sourceItem, snippet: snippet, count: totalCount))

@@ -19,6 +19,9 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
     @ViewBuilder let titleActions: () -> TitleActions
     /// Everything about other people. Nil where the doc isn't the person's to share.
     var onShare: (() -> Void)? = nil
+    /// Asks about chosen words, through the usual approval. Nil where Ask isn't set up.
+    var ask: ((String) -> Void)? = nil
+    @State private var showsMarks = false
 
     private struct Draft: Equatable {
         var title: String
@@ -233,6 +236,7 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
         Menu {
             Button("Rename", systemImage: "pencil") { renaming = true }
             Button("Tags", systemImage: "number") { startTag = nil; showsTags = true }
+            Button("Marks", systemImage: "highlighter") { showsMarks = true }
             titleActions()
         } label: {
             HStack(spacing: Space.s1) {
@@ -249,6 +253,22 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
         .disabled(saved == nil)
     }
 
+    /// The doc as a page anyone with the link can read: the words as they're saved, without its photos or the
+    /// links that only mean something inside Totality.
+    private var webPage: PublishPageSheet<SharedBlockText>? {
+        guard let service = model.publishing, let username = model.webUsername?(), !username.isEmpty else { return nil }
+        return PublishPageSheet(
+            docID: item.id, title: Publishing.cleanTitle(title.isEmpty ? item.displayTitle : title), groupName: "",
+            owner: username, canPublish: true, service: service,
+            warning: "Anyone with the link can read the published page, which shows your username. Public content is not encrypted. Photos, highlights and comments stay private.",
+            preview: { SharedBlockText(text: $0) }
+        ) {
+            await editor.flush()
+            guard await save() else { return nil }
+            return WebPageText.public(editor.text)
+        }
+    }
+
     private func sheets(_ view: some View) -> some View {
         view
         .sheet(isPresented: $showsArticle) {
@@ -258,7 +278,7 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
                     try await model.saveArticleDraft(item.id, draft: draft)
                     articleDraft = draft
                 },
-                onTitle: { title = $0 }
+                webPage: webPage, onTitle: { title = $0 }
             )
         }
         .sheet(isPresented: $showsSettings, onDismiss: {
@@ -353,6 +373,7 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
     /// Opening, saving, versions, and keeping up with the Reader.
     private func lifecycle(_ view: some View) -> some View {
         view
+        .modifier(WritingMarking(item: item, model: model, editor: editor, ask: ask, showsMarks: $showsMarks))
         .onChange(of: editor.findRequests) { showsFind = true }
         .onChange(of: model.docTitles) { editor.useDocs(model.docTitles) }
         // A link that named a heading jumps there once the page has read the doc's headings.
@@ -983,4 +1004,16 @@ enum DocMentionLink {
 /// How long to wait between tries when a page that's going away couldn't save.
 enum LeavingSave {
     static let pauses: [Duration] = [.seconds(2), .seconds(5), .seconds(15), .seconds(30), .seconds(60), .seconds(120)]
+}
+
+/// A private doc's words as they go public.
+enum WebPageText {
+    /// A link to another doc reads as its words, a mention loses where it pointed, and a photo, which is sealed,
+    /// is left out.
+    static func `public`(_ markdown: String) -> String {
+        WikiLinks.readable(markdown)
+            .replacing(/!\[[^\]\n]*\]\([^)\n]*\)/, with: "")
+            .replacing(/@?\[([^\]\n]*)\]\(totality:[^)\n]*\)/) { "@" + $0.1 }
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
