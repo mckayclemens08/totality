@@ -1438,9 +1438,19 @@ struct RootView: View {
 
     private func withMiniPlayer(_ content: some View, inside module: ModuleID?) -> some View {
         content.safeAreaInset(edge: .bottom, spacing: 0) {
-            if showsMiniPlayer, let summary = audioFocus.summary, needsMiniPlayer(summary, inside: module) {
-                ReaderMiniPlayer(transport: audioFocus, listen: reader?.listen) { summary in
-                    openPlayingItem(summary)
+            let player = playerSummary(inside: module)
+            let jobs = showsProgressBox(inside: module)
+            if player != nil || jobs {
+                HStack(spacing: Space.s2) {
+                    if let player {
+                        ReaderMiniPlayer(transport: audioFocus, listen: reader?.listen) { summary in
+                            openPlayingItem(summary)
+                        }
+                    }
+                    if jobs {
+                        ProgressBox(jobs: ProgressJobs.shared, isCompact: player != nil || debugMusicBesideJobs) { openFinished($0) }
+                            .frame(maxWidth: player == nil ? .infinity : nil, alignment: .trailing)
+                    }
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s2)
@@ -1454,6 +1464,29 @@ struct RootView: View {
         )) {
             Button("OK", role: .cancel) {}
         }
+    }
+
+    private func playerSummary(inside module: ModuleID?) -> NowPlayingSummary? {
+        guard showsMiniPlayer, let summary = audioFocus.summary, needsMiniPlayer(summary, inside: module) else { return nil }
+        return summary
+    }
+
+    /// Never over a page without the bar, such as a chat or a book: it's there again outside.
+    private func showsProgressBox(inside module: ModuleID?) -> Bool {
+        showsMiniPlayer && ProgressJobs.shared.hasShown && (module.map { showsModuleBar($0) } ?? true)
+    }
+
+    private var debugMusicBesideJobs: Bool {
+        #if DEBUG
+        return CommandLine.arguments.contains("progress-music")
+        #else
+        return false
+        #endif
+    }
+
+    private func openFinished(_ job: ProgressJob) {
+        if job.module == .messages, let room = job.item { messages.requestedChat = room }
+        openFromMiniPlayer(job.module)
     }
 
     /// A module shows its own playback. A voice message does only in its chat, so it's needed everywhere else.
@@ -1592,7 +1625,7 @@ struct RootView: View {
     /// The same height, handed to pages inside a module's `NavigationStack`, which the inset can't reach.
     private func coveredByBar(_ module: ModuleID) -> CGFloat {
         let bar = showsModuleBar(module) ? moduleBarHeight : 0
-        guard showsMiniPlayer, let summary = audioFocus.summary, needsMiniPlayer(summary, inside: module) else { return bar }
+        guard playerSummary(inside: module) != nil || showsProgressBox(inside: module) else { return bar }
         return bar + miniPlayerHeight
     }
 
@@ -3982,6 +4015,7 @@ struct RootView: View {
             }
             applyMailFixture(launch)
             if social == nil { social = makeSocial() }
+            if launch.scrollPosition?.hasPrefix("progress-") == true { ProgressJobs.shared.applyDebug(launch.scrollPosition ?? "") }
             photos.applyDebugSample()
             if launch.module == .photos { photos.applyDebugRoute(launch.scrollPosition) }
             if launch.module == .contacts {
@@ -5025,6 +5059,7 @@ struct RootView: View {
             mail.use(account: nil, restart: true)
             GroupDocAttachmentCrypto.cleanupDecryptedLaunchDirectory()
             PlainLeftovers.sweep()
+            ProgressJobs.shared.clear()
             if let previous = followedAccount { clearGroupSearch(for: previous) }
             if case .signedOut = account?.phase, let previous = followedAccount, let id = UUID(uuidString: previous) {
                 groups?.signedOut(account: id)
