@@ -36,7 +36,8 @@ or `ALERT_USERNAME` for notices. They contain counts only.
 4. Generate two distinct random secrets of at least 32 characters each.
    Keep `ACCOUNT_DELETION_SECRET` only on the server. In `server/compose.yml`
    it connects alerts to matrix-guard, blobs, social-media, mail, profile and
-   push on Docker port 8080. Configure `MATRIX_ADMIN_TOKEN` for the guard.
+   push on Docker port 8080. Run `./make-matrix-admin.sh`,
+   which puts `MATRIX_ADMIN_TOKEN` in `.env` for the guard and restarts chat twice.
    Update the six services including `matrix-guard/guard.mjs` and
    `profile/profile.mjs`. Keep `DELETION_AND_GROUPS_LIVE=false`.
    Keep all administration paths outside the tunnel. Verify chat and private
