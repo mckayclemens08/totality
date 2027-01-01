@@ -35,7 +35,7 @@ struct MailMoveButtons: View {
 
     var body: some View {
         let mailbox = model.mailbox
-        let own = mailbox.settings.folders.map { MailFolder.own($0.id) }
+        let own = mailbox.settings.folders.map { MailFolder.own($0.id) }.filter(model.isShown)
         ForEach([MailFolder.inbox, .archive] + own, id: \.self) { folder in
             if model.place != .folder(folder) {
                 Button(mailbox.name(of: folder)) {

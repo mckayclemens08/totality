@@ -1,3 +1,4 @@
+import TotalityUI
 import Foundation
 import Testing
 import TotalityCore
@@ -188,6 +189,29 @@ private func freshDefaults() -> UserDefaults {
         #expect(!model.connected)
         #expect(model.notice != nil)
         #expect(source.requests.isEmpty)
+    }
+
+    @Test @MainActor func aDeletedDiaryEntryIsKeptUntilTheUndoIsOver() async throws {
+        let store = MemoryBlobStore()
+        let key = try ContentRootKey.generate()
+        let model = HealthModel(vault: HealthVault(store: store, rootKey: key), book: HealthBook(store: store, rootKey: key), source: nil, defaults: freshDefaults())
+        model.held = HeldDeletions("test.entry.\(UUID())", wait: .seconds(60))
+        model.wireHeld()
+        await model.load()
+        let food = FoodItem(id: "oats", name: "Oats", per100g: Nutrients(kilocalories: 380), source: .custom)
+        let date = Date()
+        await model.addFood(food, grams: 40, serving: nil, count: 1, meal: .breakfast, on: date)
+        let entry = try #require(model.foodDay(for: date).entries.first)
+        model.removeFoodWithUndo(entry, on: date)
+        #expect(model.foodDay(for: date).entries.isEmpty)
+        // Adding another meanwhile mustn't write the hidden one away.
+        await model.addFood(food, grams: 50, serving: nil, count: 1, meal: .lunch, on: date)
+        model.held.undo()
+        #expect(model.foodDay(for: date).entries.count == 2)
+        model.removeFoodWithUndo(entry, on: date)
+        await model.held.finish()
+        #expect(model.foodDay(for: date).entries.map(\.meal) == [.lunch])
+        #expect(model.storedFoodDay(for: date).removed.contains(entry.id))
     }
 
     @Test func goalsAreSavedSealed() async throws {

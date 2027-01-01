@@ -428,6 +428,10 @@ public struct MailHomeView: View {
                     .padding(.horizontal, Space.s4)
                     .padding(.vertical, Space.s3)
                     .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
+            } else if model.heldDrafts.message != nil {
+                HeldUndoBar(model.heldDrafts)
+            } else if model.heldFolders.message != nil {
+                HeldUndoBar(model.heldFolders)
             } else if let undo = model.undo {
                 UndoBar(undo.label) { Task { await model.undoLast() } }
             }

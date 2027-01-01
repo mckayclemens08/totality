@@ -10,7 +10,6 @@ struct TemplatesView: View {
     @State private var reviewing: TripTemplate?
     /// Edit details waits for the review sheet to go before the editor opens.
     @State private var editAfterReview: TripTemplate?
-    @State private var pendingDelete: TripTemplate?
 
     var body: some View {
         VStack(spacing: 0) { content }
@@ -39,17 +38,7 @@ struct TemplatesView: View {
                 reviewing = nil
             }
         }
-        .confirmationDialog(
-            pendingDelete.map { "Delete “\($0.displayName)”?" } ?? "Delete this template?",
-            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-            titleVisibility: .visible,
-            presenting: pendingDelete
-        ) { template in
-            Button("Delete template", role: .destructive) { Task { await model.deleteTemplate(template) } }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("Trips already made from it stay in the Calendar and Tasks.")
-        }
+        .overlay(alignment: .bottom) { HeldUndoBar(model.held).padding(Space.s4) }
     }
 
     private func openRequested() {
@@ -112,7 +101,7 @@ struct TemplatesView: View {
             .buttonStyle(SoftPress())
             HeaderMenu("More", systemImage: "ellipsis") {
                 Button("Edit", systemImage: "pencil") { editing = template }
-                Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = template }
+                Button("Delete", systemImage: "trash", role: .destructive) { model.deleteTemplateWithUndo(template) }
             }
         }
         .itemCard()

@@ -1,3 +1,4 @@
+import TotalityUI
 import Foundation
 import Testing
 import TotalityCore
@@ -532,6 +533,41 @@ private actor CountingStore: MailStore {
         let composer = MailComposer.reply(to: original, all: false, in: model)
         #expect(composer.draft.to == [dana])
         #expect(composer.draft.body.hasPrefix("\n\n-- \nMcKay\n\nOn "))
+    }
+
+    @Test("Discard with Undo keeps the draft until the Undo is over")
+    func discardWithUndo() async {
+        let store = CountingStore(mailbox())
+        let model = await ready(store)
+        model.use(HeldDeletions("test.draft.\(UUID())", wait: .seconds(60)), HeldDeletions("test.folder.\(UUID())", wait: .seconds(60)))
+        let composer = MailComposer(draft: MailDraft(to: [dana], subject: "Lost Lake", body: "7:30."), model: model)
+        await composer.discardWithUndo()
+        #expect(composer.phase == .discarded)
+        #expect(model.shownDrafts.isEmpty)
+        #expect(await store.discards.isEmpty)
+        model.heldDrafts.undo()
+        #expect(model.shownDrafts.map(\.body) == ["7:30."])
+        model.discardWithUndo(composer.draft)
+        await model.heldDrafts.finish()
+        #expect(model.mailbox.drafts.isEmpty)
+        #expect(await store.discards == [composer.draft.id])
+    }
+
+    @Test("A removed folder stays whole until the Undo is over")
+    func folderWithUndo() async throws {
+        let store = CountingStore(mailbox())
+        let model = await ready(store)
+        model.use(HeldDeletions("test.draft.\(UUID())", wait: .seconds(60)), HeldDeletions("test.folder.\(UUID())", wait: .seconds(60)))
+        await model.addFolder(named: "Trips")
+        let folder = try #require(model.mailbox.settings.folders.first)
+        model.removeWithUndo(folder)
+        #expect(!model.isShown(.own(folder.id)))
+        #expect(model.mailbox.settings.folders == [folder])
+        model.heldFolders.undo()
+        #expect(model.isShown(.own(folder.id)))
+        model.removeWithUndo(folder)
+        await model.heldFolders.finish()
+        #expect(model.mailbox.settings.folders.isEmpty)
     }
 
     @Test("Discard removes the draft through the model")

@@ -30,15 +30,23 @@ struct MailListView: View {
     #endif
     @State private var confirmingSearch = false
     @State private var permanentDelete: MailConversation?
-    @State private var discarding: MailDraft?
     @State private var refresher = Refresher()
+    @State private var atTop = true
+    @State private var heldBanners: Banners?
+
+    /// What may appear above and over the top of the mail. A change waits until the list is at its top.
+    private struct Banners: Equatable {
+        let offline: Bool
+        let failed: Bool
+        let notes: MailMailboxNotes.Shown
+    }
 
     /// Drafts aren't messages, so they're listed on their own, above anything else in Drafts.
     private var drafts: [MailDraft] {
         guard model.place == .folder(.drafts) else { return [] }
         let query = model.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return model.mailbox.drafts }
-        return model.mailbox.drafts.filter { draft in
+        guard !query.isEmpty else { return model.shownDrafts }
+        return model.shownDrafts.filter { draft in
             ([draft.subject, draft.body] + draft.recipients.flatMap { [$0.name, $0.address] } + draft.attachments.map(\.name))
                 .contains { $0.localizedCaseInsensitiveContains(query) }
         }
@@ -53,11 +61,18 @@ struct MailListView: View {
             ? articles.filter { model.query.isEmpty || "\($0.title) \($0.handle) \($0.subtitle)".localizedCaseInsensitiveContains(model.query) }
             : []
         let notes = MailMailboxNotes(model: model, refresher: refresher, hasSaved: !conversations.isEmpty || !drafts.isEmpty || !visibleArticles.isEmpty)
+        let now = Banners(
+            offline: offline || model.isOffline || refresher.problem == Refresher.offlineLine,
+            failed: model.checkFailed, notes: notes.shown)
+        // The empty page has nothing being read, so it takes changes at once.
+        let isEmpty = conversations.isEmpty && drafts.isEmpty && visibleArticles.isEmpty
+        let banners = atTop || isEmpty ? now : heldBanners ?? now
+        let heldNotes = notes.holding(banners.notes)
         VStack(spacing: Metric.tileGap) {
             MailSampleNote(model: model)
-            if offline || model.isOffline || refresher.problem == Refresher.offlineLine {
-                if !notes.showsOffline { OfflineLine() }
-            } else if model.checkFailed {
+            if banners.offline {
+                if banners.notes.offline == nil { OfflineLine() }
+            } else if banners.failed {
                 FailedRefreshCard(hasSaved: !model.mailbox.messages.isEmpty, refresher: refresher)
                     .padding(.horizontal, Space.s4)
             }
@@ -82,8 +97,8 @@ struct MailListView: View {
                 }
             } else {
                 List {
-                    if notes.isVisible {
-                        notes
+                    if heldNotes.isVisible {
+                        heldNotes
                             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: Metric.tileGap, trailing: 0))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
@@ -151,12 +166,17 @@ struct MailListView: View {
                 .onAppear { drag.attachIfNeeded() }
                 #endif
                 .listStyle(.plain)
+                .reportsAtTop($atTop)
                 .scrollContentBackground(.hidden)
                 .contentMargins(.bottom, Space.s6, for: .scrollContent)
                 // The spinner stays until every account has been checked.
                 .pullsToRefresh(with: refresher)
             }
         }
+        .onChange(of: now, initial: true) { _, new in if atTop || isEmpty { heldBanners = new } }
+        .onChange(of: atTop) { _, top in if top { heldBanners = now } }
+        // Another folder or account is the person's own move.
+        .onChange(of: model.place) { atTop = true }
         .task(id: ObjectIdentifier(model)) {
             refresher.add("mail") { [model, onRefreshArticles] in
                 await model.retryMailbox()
@@ -178,30 +198,19 @@ struct MailListView: View {
                                  detail: { OutsideWording.deletingForever($0.messages) }) { row in
             Task { await model.deleteTrashed([row]) }
         }
-        .confirmationDialog("Discard this draft?", isPresented: isDiscarding, titleVisibility: .visible, presenting: discarding) { draft in
-            Button("Discard draft", role: .destructive) {
-                Task { await model.discard(draft) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("Its words and files are deleted from this device and your others.")
-        }
     }
 
-    private var isDiscarding: Binding<Bool> {
-        Binding(get: { discarding != nil }, set: { if !$0 { discarding = nil } })
-    }
 
     private func draftRow(_ draft: MailDraft) -> some View {
         let theme = Theme.current
         return MailDraftRow(draft: draft)
             .tappable { onWrite(.resume(draft, in: model)) }
             .swipeActions(edge: .trailing) {
-                Button("Discard", systemImage: "trash") { discarding = draft }
+                Button("Discard", systemImage: "trash") { model.discardWithUndo(draft) }
                     .tint(theme.danger.color)
             }
             .contextMenu {
-                Button("Discard draft", systemImage: "trash", role: .destructive) { discarding = draft }
+                Button("Discard draft", systemImage: "trash", role: .destructive) { model.discardWithUndo(draft) }
             }
     }
 
@@ -506,6 +515,27 @@ struct MailMailboxNotes: View {
     let refresher: Refresher
     var hasSaved = true
 
+    /// What's drawn, as one value, so the list can keep it as it was while someone reads further down.
+    struct Shown: Equatable {
+        let offline: String?
+        let repairs: [OutsideAccountLabel]
+        let failures: [String]
+        let isFull: Bool
+    }
+
+    var held: Shown?
+
+    var shown: Shown {
+        Shown(offline: showsOffline ? offlineDetail : nil, repairs: showsRepair ? model.gmailRepairs : [],
+              failures: failures, isFull: model.mailbox.isFull)
+    }
+
+    func holding(_ shown: Shown) -> MailMailboxNotes {
+        var copy = self
+        copy.held = shown
+        return copy
+    }
+
     var showsOffline: Bool {
         model.isOffline && (model.waiting > 0 || (model.problemHasLasted && refresher.problem != Refresher.offlineLine))
     }
@@ -527,7 +557,8 @@ struct MailMailboxNotes: View {
     var showsRepair: Bool { model.showsInboxControls && !model.gmailRepairs.isEmpty }
 
     var isVisible: Bool {
-        showsOffline || showsRepair || !failures.isEmpty || model.mailbox.isFull
+        let now = held ?? shown
+        return now.offline != nil || !now.repairs.isEmpty || !now.failures.isEmpty || now.isFull
     }
 
     private var offlineDetail: String {
@@ -540,13 +571,14 @@ struct MailMailboxNotes: View {
 
     var body: some View {
         let theme = Theme.current
+        let now = held ?? shown
         VStack(spacing: Space.s2) {
             // A problem shows once it has lasted, or when changes are waiting.
-            if showsOffline {
-                StateBanner("You're offline", detail: offlineDetail)
+            if let detail = now.offline {
+                StateBanner("You're offline", detail: detail)
                     .padding(.horizontal, Space.s4)
             }
-            ForEach(showsRepair ? model.gmailRepairs : [], id: \.id) { account in
+            ForEach(now.repairs, id: \.id) { account in
                 let layout = typeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s3))
                     : AnyLayout(HStackLayout(spacing: Space.s3))
@@ -578,11 +610,11 @@ struct MailMailboxNotes: View {
                 .itemCard()
                 .padding(.horizontal, Space.s4)
             }
-            ForEach(failures, id: \.self) { problem in
+            ForEach(now.failures, id: \.self) { problem in
                 FailedRefreshCard(hasSaved: hasSaved, problem, refresher: refresher)
                     .padding(.horizontal, Space.s4)
             }
-            if model.mailbox.isFull {
+            if now.isFull {
                 Label("Your mailbox is full, so new mail is going back to its senders. Delete some mail to make room.", systemImage: "externaldrive.badge.exclamationmark")
                     .labelStyle(.snug)
                     .font(Typeface.caption)

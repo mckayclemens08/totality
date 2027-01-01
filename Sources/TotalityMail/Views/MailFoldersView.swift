@@ -8,7 +8,6 @@ struct MailFoldersView: View {
 
     @State private var naming: FolderName?
     @State private var typed = ""
-    @State private var removing: MailOwnFolder?
 
     private struct FolderName: Identifiable {
         let id = UUID()
@@ -47,7 +46,7 @@ struct MailFoldersView: View {
                         .padding(.horizontal, Space.s3)
                         .padding(.bottom, Space.s2)
                 }
-                ForEach(model.mailbox.places, id: \.self) { place in
+                ForEach(model.mailbox.places.filter { if case .folder(let folder) = $0 { model.isShown(folder) } else { true } }, id: \.self) { place in
                     row(place)
                 }
                 ForEach(model.mailbox.outsidePlaces, id: \.self) { group in
@@ -83,21 +82,11 @@ struct MailFoldersView: View {
             Button("Save") { save() }
             Button("Cancel", role: .cancel) {}
         }
-        .confirmationDialog("Remove \(removing?.name ?? "this folder")?", isPresented: isRemoving, titleVisibility: .visible, presenting: removing) { folder in
-            Button("Remove folder", role: .destructive) {
-                Task { await model.remove(folder) }
-            }
-        } message: { _ in
-            Text("Its mail moves to Archive, so nothing is lost.")
-        }
+        .overlay(alignment: .bottom) { HeldUndoBar(model.heldFolders).padding(Space.s4) }
     }
 
     private var isNaming: Binding<Bool> {
         Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })
-    }
-
-    private var isRemoving: Binding<Bool> {
-        Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })
     }
 
     private func save() {
@@ -152,7 +141,7 @@ struct MailFoldersView: View {
                     typed = folder.name
                     naming = FolderName(folder: folder)
                 }
-                Button("Remove folder", systemImage: "folder.badge.minus", role: .destructive) { removing = folder }
+                Button("Remove folder", systemImage: "folder.badge.minus", role: .destructive) { model.removeWithUndo(folder) }
             }
         }
     }

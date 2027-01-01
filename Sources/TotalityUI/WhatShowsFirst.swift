@@ -155,3 +155,20 @@ public struct SteadyTop<Value: Equatable, Content: View>: View {
             .onChange(of: atTop) { _, top in if top { held = value } }
     }
 }
+
+extension View {
+    /// Tells a screen whether its list is at the top, for banners that sit outside the list and so can't use
+    /// `SteadyTop`. Before iOS 18 it stays true, and they change at once as before.
+    @ViewBuilder
+    public func reportsAtTop(_ atTop: Binding<Bool>) -> some View {
+        if #available(iOS 18, macOS 15, *) {
+            onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentOffset.y + geometry.contentInsets.top <= 1
+            } action: { _, top in
+                atTop.wrappedValue = top
+            }
+        } else {
+            self
+        }
+    }
+}

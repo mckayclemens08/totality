@@ -1,3 +1,4 @@
+import TotalityUI
 import Foundation
 import Testing
 import TotalityCore
@@ -143,5 +144,22 @@ struct Stage2DatabaseRulesSyncTests {
         #expect(store.otherDeviceName(rule) == "another device")
         rule.executionDevice = "Sam\u{2019}s iPad"
         #expect(store.otherDeviceName(rule) == "Sam\u{2019}s iPad")
+    }
+
+    @Test @MainActor func aDeletedRuleAndItsHistoryWaitOutTheUndo() async {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let automations = DatabaseAutomations(folder: folder, deviceID: "device")
+        automations.use(HeldDeletions("test.rule.\(UUID())", wait: .seconds(60)))
+        automations.open(owner: "owner")
+        let rule = DBAutomation(name: "Announce", docID: UUID(), property: UUID(), value: "Done", channelRoom: "!c", channelName: "c", template: "x")
+        automations.save(rule, rows: [])
+        automations.removeWithUndo(rule)
+        #expect(automations.rules(for: rule.docID).isEmpty)
+        automations.held.undo()
+        #expect(automations.rules(for: rule.docID).map(\.id) == [rule.id])
+        automations.removeWithUndo(rule)
+        await automations.held.finish()
+        #expect(automations.rules.isEmpty)
     }
 }

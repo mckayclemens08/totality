@@ -24,8 +24,8 @@ extension HikingModel {
         let winter = HikeGroup(id: UUID(uuidString: "00000000-0000-0000-0000-000000000811")!, name: "Winter")
         let someday = HikeGroup(id: UUID(uuidString: "00000000-0000-0000-0000-000000000812")!, name: "Someday")
         let blanche = trail(801, "Lake Blanche", 0.0982, group: winter.id)
-        groups = [winter, someday]
-        saved = [blanche, trail(802, "Dog Lake", 0.075, group: winter.id), trail(803, "Kings Peak", 0.375, group: someday.id)]
+        allGroups = [winter, someday]
+        allSaved = [blanche, trail(802, "Dog Lake", 0.075, group: winter.id), trail(803, "Kings Peak", 0.375, group: someday.id)]
         var walk: Recording?
         if page == "recording" {
             walk = Recording(startedAt: now.addingTimeInterval(-3_960), trail: blanche)
@@ -69,9 +69,9 @@ extension HikingModel {
     public func applyDebugState(_ state: String) {
         switch state {
         case "empty":
-            saved = []
+            allSaved = []
             hikes = []
-            groups = []
+            allGroups = []
             hikingGroups = []
             setDebugNearby(.idle, emptied: true)
         case "offline": setDebugNearby(.offline)

@@ -92,7 +92,10 @@ struct ForgetFoodBar: View {
     let model: HealthModel
 
     var body: some View {
-        if let pending = model.forgetting {
+        if model.held.message != nil {
+            HeldUndoBar(model.held)
+                .padding(.horizontal, Space.s4)
+        } else if let pending = model.forgetting {
             UndoBar("Deleted “\(pending.food.name)”", until: pending.until) { model.undoForget() }
                 .padding(.horizontal, Space.s4)
         }
