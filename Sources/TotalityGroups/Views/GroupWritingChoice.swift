@@ -15,6 +15,7 @@ struct GroupWritingChoice: View {
     @State private var writing: GroupDocText?
     @State private var problem: String?
     @State private var isAdding = false
+    @State private var asking = false
 
     var body: some View {
         let theme = Theme.current
@@ -34,7 +35,7 @@ struct GroupWritingChoice: View {
                     Text("Your own doc stays private in your Reader.")
                         .font(Typeface.callout)
                         .foregroundStyle(theme.textSecondary.color)
-                    HeaderPill(isAdding ? "Adding" : "Add", isProminent: true, expands: true, action: add)
+                    HeaderPill(isAdding ? "Adding" : "Add", isProminent: true, expands: true) { add() }
                         .disabled(isAdding || (kind == .doc && writing == nil))
                 }
                 .padding(Space.s4)
@@ -44,6 +45,7 @@ struct GroupWritingChoice: View {
             .sheetHeader("Add \(item.ref.preview.title)", isCloseDisabled: isAdding, onClose: { dismiss() })
         }
         .interactiveDismissDisabled(isAdding)
+        .asksAboutMarks(isPresented: $asking) { add(sharingMarks: $0) }
         .task {
             #if DEBUG
             if model.debugDocs { writing = GroupDocText(title: item.ref.preview.title, text: "Day one"); return }
@@ -87,7 +89,7 @@ struct GroupWritingChoice: View {
         .accessibilityAddTraits(kind == value ? .isSelected : [])
     }
 
-    private func add() {
+    private func add(sharingMarks: Bool? = nil) {
         guard !isAdding else { return }
         guard kind == .doc else {
             model.startReaderUpload(item, source: source, in: group)
@@ -97,7 +99,13 @@ struct GroupWritingChoice: View {
         guard let writing else { return }
         (isAdding, problem, model.notice) = (true, nil, nil)
         Task {
-            if await model.createDoc(writing, in: group) != nil { dismiss() }
+            if sharingMarks == nil, await model.asksAboutMarks(writing) {
+                (isAdding, asking) = (false, true)
+                return
+            }
+            var going = writing
+            going.sharesMarks = sharingMarks == true
+            if await model.createDoc(going, in: group) != nil { dismiss() }
             else { problem = model.notice ?? "Couldn’t add it. Try again." }
             isAdding = false
         }

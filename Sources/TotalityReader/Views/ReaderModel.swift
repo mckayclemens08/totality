@@ -168,6 +168,10 @@ public final class ReaderModel {
 
     func marks(of item: UUID) async -> [ReaderMarks.Version] {
         #if DEBUG
+        // Only for `-show reader -at marks`: the mockup's doc has none.
+        if sampleWriting, item == Self.writingSampleID, ProcessInfo.processInfo.arguments.contains("marks") {
+            return Self.writingSampleMarks()
+        }
         if let sample = debugPDF, sample.item.id == item { return sample.marks.shown }
         #endif
         return (try? await places?.marks(of: item))?.shown ?? []
@@ -667,7 +671,7 @@ public final class ReaderModel {
             notice = "This doc couldn’t be read. Try again."
             return nil
         }
-        return GroupDocText.ofWriting(title: item.displayTitle, text: opened.text, photos: opened.photos)
+        return GroupDocText.ofWriting(title: item.displayTitle, text: opened.text, photos: opened.photos, source: item.id)
     }
 
     /// The doc behind a published article, ready to edit. False when it isn't on this phone.

@@ -127,6 +127,7 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
     public private(set) var editors: [UUID: (String, Date)] = [:]
     public private(set) var members: [SharedRoomMember] = []
     public private(set) var comments: [GroupDocComment] = []
+    var marks = RoomMarkList()
     /// The doc's first post, or a snapshot, has been read, so this device has all of it.
     public private(set) var isComplete = false
     public private(set) var isClosed = false
@@ -219,6 +220,11 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
     /// Comments travel as the same posts a group doc uses, in this doc's own room. Older apps don't know the kind
     /// and leave it out. False for anything that isn't a comment.
     private mutating func takeComment(id: String, sender: String, date: Date, body: String) -> Bool {
+        if GroupDocMarkKind.isMark(body) {
+            let who = role(of: sender)
+            if !isClosed { marks.take(body, sender: sender, level: who == .owner ? 100 : Self.commentLevel(who)) }
+            return true
+        }
         if let change = GroupCommentChange.decode(body) {
             if isClosed || !change.apply(to: &comments, sender: sender, level: Self.commentLevel(role(of: sender))) { refused += 1 }
             return true

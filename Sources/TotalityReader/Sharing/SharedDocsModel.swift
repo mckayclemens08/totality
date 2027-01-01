@@ -115,7 +115,7 @@ public final class SharedDocsModel {
         let state = SharedDocState.build(room: room, history: history, seed: seeded[room])
         guard state.isComplete, !state.isClosed, state.member(own)?.role == .owner else { return nil }
         let found = await photos(in: room, shownBy: state.text).found
-        return GroupDocText.ofWriting(title: state.displayTitle, text: state.text, photos: found)
+        return GroupDocText.ofWriting(title: state.displayTitle, text: state.text, photos: found, source: state.docID)
     }
 
     /// "Carter", from a profile's name, or the handle when there's no profile.
@@ -492,7 +492,7 @@ public final class SharedDocsModel {
                     notice = "That comment can't be changed."
                     return false
                 }
-            } else if GroupDocCommentPost.decode(payload) == nil {
+            } else if !GroupDocMarkKind.isMark(payload), GroupDocCommentPost.decode(payload) == nil {
                 return false
             }
             try await rooms.post(payload, to: room)

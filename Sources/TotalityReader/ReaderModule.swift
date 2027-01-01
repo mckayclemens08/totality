@@ -144,7 +144,8 @@ extension ReaderModule: ReaderAttachmentSource {
             let opened = try await vault.writingNote(item.ref.id)
             // The Journal never leaves.
             guard opened.item.journal == nil else { throw ReaderAttachmentError.missing }
-            return GroupDocText.ofWriting(title: opened.item.displayTitle, text: opened.text, photos: opened.photos)
+            return GroupDocText.ofWriting(
+                title: opened.item.displayTitle, text: opened.text, photos: opened.photos, source: opened.item.id)
         } catch ReaderError.notFound {
             throw ReaderAttachmentError.missing
         }

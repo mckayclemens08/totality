@@ -66,7 +66,7 @@ extension MessagesModel {
         if page == "search" {
             chats.append(ChatSummary(id: "sample-gear", title: "gear, Trail Crew", isGroup: true))
         }
-        people.applySample(["ana_reyes": "Ana Reyes", "dana_whitfield": "Dana Whitfield", "river_guide": "Leo Marsh", "dana_w": "Dana Whitfield", "leo_marsh": "Leo Marsh", "priya_n": "Priya Nair", "sam_okafor": "Sam Okafor"])
+        people.applySample(["dana": "Dana", "sam": "Sam", "ana_reyes": "Ana Reyes", "dana_whitfield": "Dana Whitfield", "river_guide": "Leo Marsh", "dana_w": "Dana Whitfield", "leo_marsh": "Leo Marsh", "priya_n": "Priya Nair", "sam_okafor": "Sam Okafor"])
         reach = .followers
         keys = .backedUp
         blockList = SampleBlocks()
@@ -106,6 +106,23 @@ extension MessagesModel {
             model.delivery.applySample(["lake1", "pine1", "dusk1"].compactMap { DebugSampleAssets.picture($0) })
         }
         return model
+    }
+
+    /// The group channel in its mockup.
+    nonisolated static func sampleChannelMessages() -> [ChatMessage] {
+        func message(_ id: String, _ body: String, from: String?, _ minute: Int) -> ChatMessage {
+            ChatMessage(id: id, sender: from.map(sampleID) ?? sampleOwn, body: body, isOwn: from == nil,
+                        time: sampleTime(0, 8, minute), state: .sent, kind: .text, matrixEventID: "$" + id)
+        }
+        var first = message("c1", "Trailhead at 7, bring layers", from: "dana", 40)
+        first.threadActivity = ThreadActivity(count: 4, latest: sampleTime(0, 8, 41))
+        var permit = message("c2", "Backcountry permit", from: "dana", 42)
+        permit.attachmentName = "Backcountry permit.pdf"
+        var voice = message("c5", "", from: "sam", 46)
+        voice.attachmentName = VoiceAttachmentMeta.makeFilename(
+            duration: 42, waveform: (0..<40).map { 0.2 + 0.75 * abs(sin(Double($0) * 0.8) * cos(Double($0) * 0.31)) })
+        return [first, permit, message("c3", "@Dana I’ll print two copies", from: nil, 44),
+                message("c4", "I have the spare stove", from: "sam", 45), voice]
     }
 
     /// The conversation in the approved mockup.
@@ -205,7 +222,8 @@ private final class SampleChannel: ChatChannel, @unchecked Sendable {
             ])
             return
         }
-        messages(MessagesModel.sampleMessages(group: isGroup, attached: attached))
+        messages(id == "sample-gchat" ? MessagesModel.sampleChannelMessages()
+                 : MessagesModel.sampleMessages(group: isGroup, attached: attached))
     }
     func loadPins() async throws -> ChannelPins {
         let own = MessagesModel.sampleOwn

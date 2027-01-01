@@ -58,6 +58,22 @@ const pageTheme = EditorView.theme({
 });
 
 const editable = new Compartment();
+
+/// A doc this person can only read: nothing they touch changes it, a link opens on a tap, and words can
+/// still be chosen.
+const reading = (post) => [
+  EditorState.readOnly.of(true),
+  EditorState.transactionFilter.of((tr) => (tr.docChanged && !tr.annotation(fromSwift) ? [] : tr)),
+  EditorView.contentAttributes.of({ tabindex: "0", "aria-readonly": "true" }),
+  EditorView.domEventHandlers({
+    click(event, view) {
+      const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+      const url = pos == null ? "" : formatState(view.state.update({ selection: { anchor: pos } }).state).link;
+      if (url) post({ type: "open", url });
+      return false;
+    },
+  }),
+];
 const focusing = new Compartment();
 const centring = new Compartment();
 const punctuation = new Compartment();
@@ -296,6 +312,7 @@ function create(text, options) {
       EditorView.lineWrapping,
       EditorState.allowMultipleSelections.of(true),
       editable.of(EditorView.editable.of(!options.readOnly)),
+      options.readOnly ? reading(post) : [],
       markdown({ base: markdownLanguage, extensions: [Strikethrough, Subscript, Superscript, Table, TaskList, scholarlySyntax, wikiSyntax] }),
       scholarlyIndex,
       bibliography,

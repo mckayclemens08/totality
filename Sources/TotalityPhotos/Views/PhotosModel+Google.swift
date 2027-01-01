@@ -87,21 +87,42 @@ extension PhotosModel {
             googleState = .bringing(done: 0, total: 0)
             let background = BackgroundTime.begin()
             defer { background.end() }
+            let job = jobs.start(
+                ProgressJob(module: .photos, name: "Google Photos", icon: "photo.on.rectangle.angled",
+                            destination: albumName.map { "To \($0)" } ?? "To Photos", key: "photos-google",
+                            step: "Getting what you picked"),
+                controls: .init(cancel: { [weak self] in
+                    let done = self?.jobs.id(for: "photos-google").flatMap { self?.jobs.job($0)?.amount.done } ?? 0
+                    self?.stopGoogleImport()
+                    return "\(done.formatted()) came in, and they stay."
+                })
+            )
             let report = await importer.bring(session.id, albumName: albumName) { [weak self] done, total in
                 await MainActor.run {
                     guard !Task.isCancelled else { return }
                     self?.googleState = .bringing(done: done, total: total)
+                    if total > 0 { self?.jobs.report(job, .items(done: done, total: total)) }
                 }
             }
-            if !Task.isCancelled { googleState = report.problem.map { .problem($0.message) } ?? .finished(report) }
+            if !Task.isCancelled {
+                googleState = report.problem.map { .problem($0.message) } ?? .finished(report)
+                if report.problem != nil || report.failed > 0 || report.full {
+                    jobs.set(job, .failed(title: report.full ? "Your space is full" : "Some didn’t come in",
+                                          detail: "\(report.brought.formatted()) are in"))
+                } else {
+                    jobs.finish(job)
+                }
+            }
             if report.full { isFull = true }
             if report.brought > 0 {
                 await refreshAfterSync()
                 albums = (try? await importer.library.albums().albums) ?? albums
             }
         } catch let problem as GooglePhotosProblem {
+            if let id = jobs.id(for: "photos-google") { jobs.set(id, .failed(title: "Google Photos stopped", detail: "What’s in stays")) }
             googleState = .problem(problem.message)
         } catch {
+            if let id = jobs.id(for: "photos-google") { jobs.end(id) }
             googleState = Task.isCancelled ? .idle : .problem(GooglePhotosProblem.unexpected.message)
         }
     }
@@ -110,6 +131,10 @@ extension PhotosModel {
     public func stopGoogleImport() {
         googleTask?.cancel()
         googleState = .idle
+        if let id = jobs.id(for: "photos-google"), jobs.job(id)?.isOver == false {
+            let done = jobs.job(id)?.amount.done ?? 0
+            jobs.set(id, .cancelled("\(done.formatted()) came in, and they stay."))
+        }
     }
 
     public func clearGoogleImport() {

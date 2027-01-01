@@ -1043,6 +1043,7 @@ struct GroupDocsView: View {
             .environment(\.groupDraftStore, draftStore)
             .environment(\.groupDraftRoom, group.room)
             .environment(\.docGroupName, group.name)
+            .environment(\.docUsername, model.ownUsername)
             .environment(\.groupDocBlobDownloader) { location in
                 try await model.downloadAttachment(from: location)
             }

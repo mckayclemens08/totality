@@ -175,7 +175,16 @@ export function syncedTools(getView) {
     selection: () => {
       const view = getView();
       if (!view) return null;
-      const { from, to } = view.state.selection.main;
+      let { from, to } = view.state.selection.main;
+      // A page that can't be typed in may not have heard of the words chosen on it, so the page itself is asked.
+      const chosen = view.state.readOnly && window.getSelection();
+      if (chosen && !chosen.isCollapsed && chosen.rangeCount) {
+        const range = chosen.getRangeAt(0);
+        if (view.contentDOM.contains(range.startContainer) && view.contentDOM.contains(range.endContainer)) {
+          from = view.posAtDOM(range.startContainer, range.startOffset);
+          to = view.posAtDOM(range.endContainer, range.endOffset);
+        }
+      }
       if (from === to) return null;
       if (findReferences(view.state.doc).some((ref) => from < ref.to && to > ref.from)) return null;
       return { from, to, text: view.state.sliceDoc(from, to) };

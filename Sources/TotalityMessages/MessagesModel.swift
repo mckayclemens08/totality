@@ -1186,6 +1186,8 @@ public final class MessagesModel {
     public var managedChats: [String: String] = [:] {
         didSet { if managedChats.keys != oldValue.keys { alertRevision += 1 } }
     }
+    /// What such a chat belongs to, by room, to say under its name.
+    public var managedDetails: [String: String] = [:]
     private var requestedAppointmentSource: AppointmentSource?
 
     public func requestAppointmentSource(_ source: AppointmentSource) -> Bool {
@@ -1947,6 +1949,13 @@ public final class ChatModel {
         }
         let reply = replyingTo
         replyingTo = nil
+        // Making it smaller is the long part, and it goes on with the chat left. No pause: it can't be held.
+        var line = ProgressJob(module: .messages, name: "1 video", icon: "video",
+                               destination: delivery.destination.map { "To \($0.title)" } ?? "To a chat",
+                               step: "Getting it ready")
+        line.opens = false
+        let job = delivery.jobs.start(line)
+        defer { delivery.jobs.end(job) }
         do {
             notice = nil
             var video = try await (viewOnce ? VideoPrep.prepareOnce(original) : VideoPrep.prepare(original))

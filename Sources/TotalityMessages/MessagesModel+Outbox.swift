@@ -47,6 +47,11 @@ extension MessagesModel {
         if let known = deliveries[place]?.delivery { return known }
         let made = ComposerDelivery(store: service?.composerStore?.scoped(room: room, thread: thread))
         let session = generation
+        made.destination = (title, room)
+        made.retry = { [weak self, weak made] id, disappearing in
+            made?.wait([id], reply: nil, disappearing: disappearing)
+            Task { await self?.drainFiles() }
+        }
         made.changed = { [weak self] waiting in
             guard let self, generation == session else { return }
             let files = waitingFiles.filter { $0.room != room || $0.thread != thread }
