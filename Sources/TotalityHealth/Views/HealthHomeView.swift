@@ -9,6 +9,7 @@ import TotalityUI
 public struct HealthHomeView: View {
     @Bindable private var model: HealthModel
     private let onClose: (() -> Void)?
+    @Environment(\.isOffline) private var isOffline
     @State private var sheet: HealthSheet?
     @State private var showsWorkout = false
     @State private var viewing: Workout?
@@ -176,7 +177,9 @@ public struct HealthHomeView: View {
             }
         case .ready:
             VStack(spacing: 0) {
-                if model.reading == .failed {
+                if isOffline {
+                    OfflineLine().padding(.horizontal, Space.s4)
+                } else if model.reading == .failed {
                     FailedRefreshCard { Task { await model.refresh() } }
                         .padding(.horizontal, Space.s4)
                         .padding(.top, Space.s2)

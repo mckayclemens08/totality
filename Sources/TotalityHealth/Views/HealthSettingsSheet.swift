@@ -81,11 +81,13 @@ struct HealthGoalsSheet: View {
 
     private func fill() {
         let goals = model.goals
-        energy = "\(model.units.energyValue(goals.kilocalories))"
+        // Grouped with commas, which `typed` takes out again.
+        let grouped = IntegerFormatStyle<Int>.number.locale(Locale(identifier: "en_US"))
+        energy = model.units.energyValue(goals.kilocalories).formatted(grouped)
         protein = "\(Int(goals.protein.rounded()))"
         carbs = "\(Int(goals.carbs.rounded()))"
         fat = "\(Int(goals.fat.rounded()))"
-        steps = "\(goals.steps)"
+        steps = goals.steps.formatted(grouped)
     }
 
     /// The goals as typed, or nil while any field isn't a number.

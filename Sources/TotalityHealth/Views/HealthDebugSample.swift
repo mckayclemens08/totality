@@ -50,6 +50,21 @@ extension HealthModel {
         debugRoute = page
     }
 
+    /// First time, loading and couldn't load, over the sample. Offline is the sample under the offline line.
+    public func applyDebugState(_ state: String) {
+        switch state {
+        case "empty":
+            contents = HealthContents()
+            settings = HealthSettings()
+            day = nil
+            connected = false
+            reading = .idle
+        case "failed": reading = .failed
+        case "loading": phase = .loading
+        default: break
+        }
+    }
+
     /// Invented training: two routines, last week's Push day, a hike, weigh-ins and, on the workout page,
     /// a workout in progress with two sets done.
     private func applyTrainingSample(at page: String?, now: Date, calendar: Calendar) {
