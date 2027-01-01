@@ -28,6 +28,7 @@ public final class SystemWeatherLocation: NSObject, WeatherLocating, CLLocationM
     private let manager = CLLocationManager()
     private var waitingForAccess: [CheckedContinuation<Void, Never>] = []
     private var waitingForLocation: [CheckedContinuation<CLLocation?, Never>] = []
+    private var fixDeadline: Task<Void, Never>?
 
     public override init() {
         super.init()
@@ -58,7 +59,14 @@ public final class SystemWeatherLocation: NSObject, WeatherLocating, CLLocationM
         }
         let found = await withCheckedContinuation { continuation in
             waitingForLocation.append(continuation)
-            if waitingForLocation.count == 1 { manager.requestLocation() }
+            if waitingForLocation.count == 1 {
+                // iOS doesn't always answer, and the page would wait on its shapes for ever.
+                fixDeadline = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                    self?.finish(nil)
+                }
+                manager.requestLocation()
+            }
         }
         return found.map(Self.rough)
     }
@@ -91,6 +99,8 @@ public final class SystemWeatherLocation: NSObject, WeatherLocating, CLLocationM
     }
 
     private func finish(_ location: CLLocation?) {
+        fixDeadline?.cancel()
+        fixDeadline = nil
         let waiting = waitingForLocation
         waitingForLocation = []
         waiting.forEach { $0.resume(returning: location) }

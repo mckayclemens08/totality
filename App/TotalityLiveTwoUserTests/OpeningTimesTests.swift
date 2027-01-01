@@ -37,6 +37,7 @@ final class OpeningTimesTests: LivePhoneTestCase {
         let tiles = ["Reader", "Messages", "Calendar", "Tasks", "Mail", "Social", "Photos",
                      "People", "Weather", "Hiking", "Health", "Music", "News", "Clock"]
         let bar = ["Home", "Search", "Web", "Ask Totality", "Account"]
+        var missed = [String]()
         for name in tiles + bar {
             var samples = [Sample]()
             for _ in 0..<3 {
@@ -49,18 +50,34 @@ final class OpeningTimesTests: LivePhoneTestCase {
                     let id = name == "Home" ? "mainBar.top" : "mainBar.\(name)"
                     start = try tap(app.buttons[id], in: app)
                 }
-                samples.append(try observe(name, in: app, since: start))
+                do { samples.append(try observe(name, in: app, since: start)) }
+                catch let error as NSError where error.code == 5 {
+                    // One page that isn't what was expected doesn't cost the others their times.
+                    missed.append(name)
+                    let top = Screen(try app.snapshot()).elements.filter { $0.frame.minY < 165 && !$0.label.isEmpty }
+                    print("\(name) NOT MEASURED, \(error.localizedDescription) Bar: \(top.map { "\($0.elementType.rawValue) \($0.label.prefix(12))" }) ms")
+                }
                 if name == "Ask Totality" {
                     // Home presents Ask as a sheet, with its own close button.
                     try tap(app.buttons["ask.close"], in: app)
                     _ = try observe("Home", in: app, since: .now)
                 } else if name != "Home" {
-                    try returnHome(app)
+                    do { try returnHome(app) }
+                    catch {
+                        // Starts again from Home, so the parts after this one still get their times.
+                        print("\(name) NO WAY HOME ms")
+                        if !missed.contains(name) { missed.append(name) }
+                        app.terminate()
+                        app.launch()
+                        _ = try observe("Home", in: app, since: .now)
+                        break
+                    }
                 }
             }
-            report(name, samples)
+            if samples.count == 3 { report(name, samples) }
         }
         try document(in: app)
+        XCTAssertEqual(missed, [], "Not measured.")
     }
 
     @MainActor
@@ -84,6 +101,11 @@ final class OpeningTimesTests: LivePhoneTestCase {
 
     @MainActor
     private func returnHome(_ app: XCUIApplication) throws {
+        // A tile can open the very thing it shows, such as a post, which has no bar.
+        for _ in 0..<3 where !app.buttons["mainBar.Home"].exists {
+            try tap(app.buttons.matching(NSPredicate(format: "label == 'Back'")).firstMatch, in: app)
+            _ = app.buttons["mainBar.Home"].waitForExistence(timeout: 3)
+        }
         try tap(app.buttons["mainBar.Home"], in: app)
         // Home can retain its scroll position when a module closes.
         if !Screen(try app.snapshot()).hasTitle("Home") {
@@ -181,7 +203,7 @@ final class OpeningTimesTests: LivePhoneTestCase {
     private func observe(_ name: String, in app: XCUIApplication, since start: ContinuousClock.Instant) throws -> Sample {
         var title: Int?
         var content: Int?
-        while start.duration(to: .now) < .seconds(30) {
+        while start.duration(to: .now) < .seconds(15) {
             let snapshot = try app.snapshot()
             let elapsed = start.duration(to: .now).components
             let ms = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
@@ -280,7 +302,8 @@ private struct Screen {
                !$0.label.isEmpty, !$0.label.hasPrefix("Loading"), $0.frame.height < 85 {
                 return true
             }
-            return $0.label == title
+            // Social's tile opens the post it shows, and Hiking's the hike.
+            return $0.label == title || (name == "Social" && $0.label == "Post") || (name == "Hiking" && $0.label == "Hike")
         }
     }
 
@@ -304,14 +327,14 @@ private struct Screen {
         case "Tasks": return hasRow || has("Nothing due today", "No other tasks to show today")
         case "Mail": return hasRow || has("Your inbox is empty")
         case "Social":
-            return has("No new posts yet", "No posts yet", "No friends' posts yet", "Like", "Unlike") ||
+            return has("No new posts yet", "No posts yet", "No friends' posts yet", "Like", "Unlike", "Comment") ||
                 elements.contains { $0.label.hasPrefix("Open ") && $0.label.hasSuffix("'s profile") }
         case "Photos": return has("No photos yet", "Photo from ", "Live Photo from ", "Video from ")
         case "People": return hasRow || has("No one here yet")
         case "Weather":
-            return has("Where are you?", "Location is off for Totality", "Search for a city") ||
+            return has("Where are you?", "Couldn't find your location", "Location is off for Totality", "Search for a city") ||
                 elements.contains { $0.label.contains("°") }
-        case "Hiking": return has("Record a hike", "View recording", "Carry on with your hike?", "Find a trail", "Location is off for Totality", "Open Settings")
+        case "Hiking": return has("Record a hike", "Post it", "Plan again", "View recording", "Carry on with your hike?", "Find a trail", "Location is off for Totality", "Open Settings")
         case "Health":
             // The redacted calorie ring also exists while loading. Only the ready page has the tabs.
             return has("Start with a goal", "Choose what to read") ||
@@ -322,11 +345,8 @@ private struct Screen {
         case "Clock": return has("No alarms", "No cities", "Stopwatch") || elements.contains { $0.elementType == .switch }
         case "Search": return has("Recently opened", "Linked Drive folders are searched at Google.")
         case "Web":
-            if siteTitle && elements.contains(where: { $0.elementType == .webView }) {
-                return elements.contains { web in
-                    web.elementType == .webView && web.children.contains { !$0.label.isEmpty && !$0.label.hasPrefix("Loading") }
-                }
-            }
+            // Totality's part is the page being up; how fast a site draws is the site's.
+            if siteTitle && elements.contains(where: { $0.elementType == .webView }) { return true }
             return has("Search the web", "Private tab", "All bookmarks and history") ||
                 elements.contains { $0.elementType == .button && $0.frame.height > 85 && !$0.label.isEmpty && !$0.label.hasPrefix("Loading") }
         case "Ask Totality":

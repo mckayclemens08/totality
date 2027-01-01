@@ -2,9 +2,7 @@ import CoreGraphics
 import Foundation
 import Observation
 import TotalityCore
-#if DEBUG
 import TotalityUI
-#endif
 
 /// Social on this device: the two feeds, profiles, and what the person does. Public things go to
 /// `SocialServer`; Friends and Close-friends things go to `PrivatePosts`, end-to-end encrypted. Posting,

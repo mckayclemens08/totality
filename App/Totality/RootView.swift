@@ -1351,6 +1351,8 @@ struct RootView: View {
                 .onPreferenceChange(TileFramePreferenceKey.self) { frames in
                     tileFrames = frames
                 }
+                // Home stays alive under an open page, and VoiceOver would read on into it.
+                .accessibilityHidden(open != nil)
             if let openModule = open {
                 ModuleOpenContainer(
                     sourceRect: tileFrames[openModule.rawValue],
@@ -3949,26 +3951,6 @@ struct RootView: View {
         }
     }
 
-    /// `-show ai -at asklog` draws the activity log over made-up entries in memory.
-    private var showsDebugAskLog: Bool {
-        #if DEBUG
-        guard let request = requestedDebugLaunch, request.module == .ai, request.scrollPosition == "asklog" else { return false }
-        AIActivityView.useDebugSample(state: request.state.rawValue)
-        return true
-        #else
-        return false
-        #endif
-    }
-
-    /// `-show ai -at ask-do` and `ask-all` draw made-up cards; nothing behind them runs.
-    private var debugAskPage: Bool {
-        #if DEBUG
-        AIHomeView.useDebugSample(page: requestedDebugLaunch?.module == .ai ? requestedDebugLaunch?.scrollPosition ?? "ask" : nil,
-                                  state: requestedDebugLaunch?.state.rawValue ?? "sample")
-        #endif
-        return true
-    }
-
     private func applyMailFixture(_ launch: DebugScreenLaunch) {
         guard launch.module == .mail else { mail.current.applyDebugSample(); return }
         switch requestedDebugLaunch?.state {
@@ -4133,6 +4115,26 @@ struct RootView: View {
         }
     }
     #endif
+
+    /// `-show ai -at asklog` draws the activity log over made-up entries in memory.
+    private var showsDebugAskLog: Bool {
+        #if DEBUG
+        guard let request = requestedDebugLaunch, request.module == .ai, request.scrollPosition == "asklog" else { return false }
+        AIActivityView.useDebugSample(state: request.state.rawValue)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    /// `-show ai -at ask-do` and `ask-all` draw made-up cards; nothing behind them runs.
+    private var debugAskPage: Bool {
+        #if DEBUG
+        AIHomeView.useDebugSample(page: requestedDebugLaunch?.module == .ai ? requestedDebugLaunch?.scrollPosition ?? "ask" : nil,
+                                  state: requestedDebugLaunch?.state.rawValue ?? "sample")
+        #endif
+        return true
+    }
 
     private func contentMessage(onClose: @escaping () -> Void) -> some View {
         let problem = contentProblem ?? .keyUnavailable

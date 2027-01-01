@@ -104,14 +104,18 @@ public final class PhotosModel {
     }
     /// Photos per row in the library. Pinching changes it.
     public var columns = PhotosModel.defaultColumns
+    /// True while Select is on, so the app can hide its bottom bar.
+    public var isSelecting = false
     #if DEBUG
     /// The screen a sample picture opens on, from `-at`.
     var debugRoute: String?
-    /// True while Select is on, so the app can hide its bottom bar.
-    public var isSelecting = false
     /// The sample shows what a build with Google and someone to share with would.
     var isSampleSelect: Bool { account == nil && debugRoute == "select" }
     var isSampleAdd: Bool { account == nil && debugRoute == "add" }
+    #else
+    // No samples outside test builds.
+    var isSampleSelect: Bool { false }
+    var isSampleAdd: Bool { false }
     #endif
 
     #if os(macOS)

@@ -305,15 +305,19 @@ public final class CalendarModel {
     @ObservationIgnored var sampleTravel: TimeInterval?
     @ObservationIgnored var sampleWeather: HourForecast?
     @ObservationIgnored var sampleFile: UUID?
-    /// A new event closed without being saved, in memory only, so the next New event has it.
-    @ObservationIgnored var keptNewEvent: KeptNewEvent?
 
     func setHomeSampleDate(_ date: Date) {
         homeSampleDate = date
         selectedDay = today
         month = today.firstOfMonth
     }
+    #else
+    // No samples outside test builds: travel and weather always come from the phone.
+    var sampleTravel: TimeInterval? { nil }
+    var sampleWeather: HourForecast? { nil }
     #endif
+    /// A new event closed without being saved, in memory only, so the next New event has it.
+    @ObservationIgnored var keptNewEvent: KeptNewEvent?
 
     private func now() -> Date {
         #if DEBUG
@@ -1753,7 +1757,9 @@ public final class CalendarModel {
     }
 
     public func attachmentState(_ ref: ContentRef) async -> AttachmentState {
+        #if DEBUG
         if ref.id == sampleFile { return .available(ref) }
+        #endif
         guard ref.module != .calendar, let provider = registry?.handler(for: ref) as? any ContentProvider,
               ref.keyRef == .crk(objectID: ref.id) else { return .unsupported }
         do {

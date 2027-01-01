@@ -197,6 +197,9 @@ public struct WeatherHomeView: View {
             if let problem, forecast == nil {
                 let icon = problem.hasPrefix("You're offline") ? "wifi.slash" : "exclamationmark.arrow.triangle.2.circlepath"
                 StateBanner(problem, systemImage: icon)
+                if problem == WeatherModel.noLocationLine {
+                    HeaderPill("Search for a city", expands: true) { showsPlaces = true }
+                }
             }
             if locationIsOff {
                 locationDenied
