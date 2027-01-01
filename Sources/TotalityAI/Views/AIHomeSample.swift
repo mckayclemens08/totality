@@ -7,10 +7,18 @@ extension AIHomeView {
     @MainActor static var sampleThread: [AIMessage]?
 
     @MainActor static var samplePage: String?
+    // The first-use account has no threads. The picture also illustrates Earlier with saved examples.
+    @MainActor private static var firstUseExamples: [AskThread]?
+    @MainActor static var sampleEarlier: [AskThread]? { firstUseExamples ?? sampleThreads }
     @MainActor static var sampleThreads: [AskThread]?
+    @MainActor static var sampleEntryProblem: AIWebSearchProblem? {
+        samplePage == "ask" ? sampleThread?.last?.webSearch?.problem : nil
+    }
     @MainActor static var sampleSuggestions: [AskSuggestion]?
 
     @MainActor public static func useDebugSample(page: String?, state: String = "sample", now: Date = Date()) {
+        let state = page == "ask-off" ? "offline" : page == "ask-fail" ? "failed" : state
+        let page = page == "ask-off" || page == "ask-fail" ? "ask" : page
         samplePage = page == "ask" && state == "empty" ? "ask-new" : page
         AIAccessView.useSampleGrants(page == "askaccess")
         let entry = page == "ask" || page == "ask-new" || page == "dictate" || page == "askaccess"
@@ -37,10 +45,11 @@ extension AIHomeView {
         case "ask-all": sampleAll(now: now)
         default: nil
         }
-        if state == "empty" || page == "ask-new" { sampleThreads = [] }
+        firstUseExamples = samplePage == "ask-new" ? sampleThreads : nil
+        if state == "empty" { sampleThreads = [] }
         // Ask answers on the phone, so what can be offline or fail to load is a web search.
         if let problem: AIWebSearchProblem = state == "offline" ? .offline : state == "failed" ? .down : nil {
-            samplePage = "ask-on"
+            if page != "ask" { samplePage = "ask-on" }
             sampleThread = sampleSearch(problem)
         }
     }

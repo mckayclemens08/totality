@@ -55,6 +55,28 @@ import TotalityUI
     }
 
     #if DEBUG
+    @Test func savedEntryPictures() {
+        defer { AIHomeView.useDebugSample(page: nil) }
+        let titles = ["Which layers for 18 degrees?", "Dentist before noon"]
+        for state in ["empty", "failed", "offline"] {
+            AIHomeView.useDebugSample(page: "ask", state: state)
+            let expected: AIWebSearchProblem? = state == "failed" ? .down : state == "offline" ? .offline : nil
+            #expect(AIHomeView.samplePage == (state == "empty" ? "ask-new" : "ask"))
+            #expect(AIHomeView.sampleEntryProblem == expected)
+            #expect(AIHomeView.sampleEarlier?.map(\.title) == titles)
+            #expect(AIHomeView.sampleSuggestions?.count == 3)
+        }
+        AIHomeView.useDebugSample(page: "ask-new")
+        #expect(AIHomeView.sampleEarlier?.map(\.title) == titles)
+        #expect(AIHomeView.sampleEntryProblem == nil)
+    }
+
+    @Test func permitOpensAboveThePendingSearch() {
+        #expect(AIScroll.startsAtTop(empty: false, permitPreview: true))
+        #expect(AIScroll.startsAtTop(empty: true, permitPreview: false))
+        #expect(!AIScroll.startsAtTop(empty: false, permitPreview: false))
+    }
+
     @Test func firstTimeAndPermitSamples() {
         defer { AIHomeView.useDebugSample(page: nil) }
         AIHomeView.useDebugSample(page: "ask", state: "empty")

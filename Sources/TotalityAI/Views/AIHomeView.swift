@@ -86,9 +86,13 @@ public struct AIHomeView: View {
 
     private var visibleMessages: [AIMessage] {
         #if DEBUG
-        if let sample = Self.sampleThread { return sample }
+        if let sample = Self.sampleThread, Self.sampleEntryProblem == nil { return sample }
         #endif
         return model.messages.filter { $0.conversationID == conversationKey }
+    }
+
+    private var startsAtTop: Bool {
+        AIScroll.startsAtTop(empty: visibleMessages.isEmpty, permitPreview: isPermitSample)
     }
 
     /// The answer being written in this conversation.
@@ -149,11 +153,11 @@ public struct AIHomeView: View {
                             }
                             .padding(.horizontal, Space.s4)
                             .padding(.vertical, initialAbout == nil ? Space.s4 : Space.s2)
-                            .frame(minHeight: geo.size.height, alignment: visibleMessages.isEmpty ? .top : .bottom)
+                            .frame(minHeight: geo.size.height, alignment: startsAtTop ? .top : .bottom)
                         }
                         // A chat starts at its newest message; with no messages yet the page starts at the top,
                         // so the status pill doesn't sit over the welcome card (sim walkthrough 2026-12-14).
-                        .defaultScrollAnchor(visibleMessages.isEmpty ? .top : .bottom)
+                        .defaultScrollAnchor(startsAtTop ? .top : .bottom)
                         .bottomScrollFade()
                         .topScrollFade()
                         .onChange(of: model.missingGrant(in: conversationKey)) { _, missing in
@@ -178,7 +182,7 @@ public struct AIHomeView: View {
                             model.requestedReminder = nil
                         }
                         .onAppear {
-                            guard model.requestedReview == nil, !startedAtBottom, !visibleMessages.isEmpty else { return }
+                            guard model.requestedReview == nil, !startedAtBottom, !startsAtTop else { return }
                             startedAtBottom = true
                             proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
                             Task {
@@ -188,7 +192,7 @@ public struct AIHomeView: View {
                             }
                         }
                         .onChange(of: visibleMessages.last?.id) {
-                            guard let last = visibleMessages.last else { return }
+                            guard !startsAtTop, let last = visibleMessages.last else { return }
                             if !startedAtBottom {
                                 startedAtBottom = true
                                 proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
@@ -230,7 +234,7 @@ public struct AIHomeView: View {
                             AccessibilityNotification.Announcement(String(text.dropFirst(heard.count))).post()
                         }
                         .onChange(of: model.phase) {
-                            if !startedAtBottom, model.phase == .ready, !visibleMessages.isEmpty {
+                            if !startedAtBottom, model.phase == .ready, !startsAtTop {
                                 startedAtBottom = true
                                 proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
                             } else if atBottom, model.phase == .thinking {
@@ -366,7 +370,7 @@ public struct AIHomeView: View {
 
     private var entryThreads: [AskThread] {
         #if DEBUG
-        if let sample = Self.sampleThreads { return sample }
+        if let sample = Self.sampleEarlier { return sample }
         #endif
         return model.threads
     }
@@ -441,6 +445,13 @@ public struct AIHomeView: View {
     private var entryPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Metric.tileGap) {
+                #if DEBUG
+                if Self.sampleEntryProblem == .offline {
+                    OfflineLine()
+                } else if Self.sampleEntryProblem == .down && !dismissedSample {
+                    FailedRefreshCard(hasSaved: !entryThreads.isEmpty) { dismissedSample = true }
+                }
+                #endif
                 if showIntroduction { introduction }
                 entryField
                 if showIntroduction && !hasSampleSuggestions {
@@ -1661,6 +1672,11 @@ private struct SuggestionKey: Equatable {
 /// Where Ask Totality's conversation scrolls to on open and while messages arrive.
 enum AIScroll {
     static let bottom = "ai-bottom"
+
+    // The permit preview starts with context and prompts above a pending search.
+    static func startsAtTop(empty: Bool, permitPreview: Bool) -> Bool {
+        empty || permitPreview
+    }
 
     /// Follows new messages when already pinned at the bottom or right after sending one yourself.
     static func follows(atBottom: Bool, newestIsOwn: Bool) -> Bool {
