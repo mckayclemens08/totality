@@ -6,14 +6,11 @@ import TotalityUI
 /// typed underneath for ten seconds, to check it against paper.
 struct RecoveryKeyField: View {
     @Binding var typed: String
+    var isBad = false
     @State private var isShown = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s2) {
-            Text("Recovery key")
-                .font(Typeface.caption)
-                .foregroundStyle(Theme.current.textSecondary.color)
-                .accessibilityHidden(true)
             HStack(spacing: Space.s2) {
                 SecureField("Recovery key", text: $typed, prompt: placeholder("Recovery key"))
                     .font(Typeface.code)
@@ -30,6 +27,7 @@ struct RecoveryKeyField: View {
                 }
             }
             .raisedField()
+            .problemEdge(isBad)
             if isShown, !typed.isEmpty {
                 Text(typed)
                     .font(Typeface.code)
@@ -50,12 +48,13 @@ struct RecoveryKeyField: View {
 /// Keys and codes fade while the app isn't in front or the screen is being recorded or mirrored, so they
 /// aren't in the app switcher's picture or a recording.
 private struct HiddenFromPictures: ViewModifier {
+    let isOn: Bool
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.isSceneCaptured) private var isCaptured
 
     func body(content: Content) -> some View {
-        content.opacity(scenePhase == .active && !isCaptured ? 1 : 0)
+        content.opacity(!isOn || (scenePhase == .active && !isCaptured) ? 1 : 0)
     }
     #else
     func body(content: Content) -> some View { content }
@@ -63,5 +62,5 @@ private struct HiddenFromPictures: ViewModifier {
 }
 
 extension View {
-    func hiddenFromPictures() -> some View { modifier(HiddenFromPictures()) }
+    func hiddenFromPictures(when isOn: Bool = true) -> some View { modifier(HiddenFromPictures(isOn: isOn)) }
 }

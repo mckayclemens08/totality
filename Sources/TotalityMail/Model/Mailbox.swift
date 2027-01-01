@@ -53,9 +53,17 @@ public enum MailAction: Hashable, Sendable {
 public struct MailSettings: Hashable, Codable, Sendable {
     public var folders: [MailOwnFolder]
     public var blockedSenders: Set<String>
+    public var alwaysLoadPictures = false
     public var alwaysLoadImages: Set<String>
     /// Written under each new message, reply, and forward. Empty means none.
     public var signature: String
+    /// By address. An address that isn't here uses `signature`. An empty one was cleared on purpose, and stays empty.
+    public var outsideSignatures: [String: String] = [:]
+
+    func signature(for sender: OutsideAccountLabel?) -> String {
+        guard let sender else { return signature }
+        return outsideSignatures[sender.address.lowercased()] ?? signature
+    }
 
     public init(
         folders: [MailOwnFolder] = [], blockedSenders: Set<String> = [], alwaysLoadImages: Set<String> = [], signature: String = ""
@@ -67,7 +75,7 @@ public struct MailSettings: Hashable, Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case folders, blockedSenders, alwaysLoadImages, signature
+        case folders, alwaysLoadPictures, blockedSenders, alwaysLoadImages, signature, outsideSignatures
     }
 
     /// Settings saved before the signature existed still open, with none. Settings that still hold pins
@@ -76,7 +84,9 @@ public struct MailSettings: Hashable, Codable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         folders = try container.decode([MailOwnFolder].self, forKey: .folders)
         blockedSenders = try container.decode(Set<String>.self, forKey: .blockedSenders)
+        alwaysLoadPictures = try container.decodeIfPresent(Bool.self, forKey: .alwaysLoadPictures) ?? false
         alwaysLoadImages = try container.decode(Set<String>.self, forKey: .alwaysLoadImages)
+        outsideSignatures = try container.decodeIfPresent([String: String].self, forKey: .outsideSignatures) ?? [:]
         signature = try container.decodeIfPresent(String.self, forKey: .signature) ?? ""
     }
 }
@@ -248,6 +258,19 @@ public struct Mailbox: Sendable, Equatable {
     }
 
     public func loadsImages(for message: MailMessage) -> Bool {
-        allowsAlwaysLoad(for: message) && settings.alwaysLoadImages.contains(message.from.key)
+        allowsAlwaysLoad(for: message) && (settings.alwaysLoadPictures || settings.alwaysLoadImages.contains(message.from.key))
+    }
+}
+
+/// Owned by the open body only. Closing it drops the one-message permission.
+struct MailPictureConsent {
+    private var allowedID: UUID?
+
+    init() {}
+
+    mutating func loadOnce(_ message: MailMessage) { allowedID = message.id }
+
+    func allows(_ message: MailMessage, in box: Mailbox) -> Bool {
+        allowedID == message.id || box.loadsImages(for: message)
     }
 }

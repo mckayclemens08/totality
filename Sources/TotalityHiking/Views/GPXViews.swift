@@ -120,6 +120,8 @@ struct GPXImportView: View {
 struct GPXExportView: View {
     let model: HikingModel
     let hike: Hike
+    /// A public trail has no times and no home to hide, so it has no choices to make.
+    var isTrail = false
     let onClose: () -> Void
     @State private var options = GPXExport.Options()
     @State private var file: URL?
@@ -135,7 +137,7 @@ struct GPXExportView: View {
                         Text("\(GPXExport.pointCount(of: hike, options: options)) points")
                             .font(Typeface.caption).monospacedDigit().foregroundStyle(theme.textSecondary.color)
                     }
-                    HikingCard {
+                    if !isTrail { HikingCard {
                         Toggle(isOn: $options.includeTimeAndElevation) {
                             VStack(alignment: .leading, spacing: Space.s1 / 2) {
                                 Text("Include time and elevation").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
@@ -150,8 +152,8 @@ struct GPXExportView: View {
                             }
                         }
                         .tint(theme.accent.color)
-                    }
-                    ExportWarning("GPX file", extra: "Anyone who gets it can see where you walked.")
+                    } }
+                    ExportWarning("GPX file", extra: isTrail ? "Anyone who gets it can see the route." : "Anyone who gets it can see where you walked.")
                     if let error {
                         Text(error.detail).font(Typeface.caption).foregroundStyle(theme.danger.color)
                     }
@@ -164,7 +166,9 @@ struct GPXExportView: View {
             .background(Backdrop())
             .sheetHeader("Export GPX", close: "Cancel", onClose: onClose)
         }
-        .task(id: options) { make() }
+        .task(id: options) {
+            if isTrail, options.includeTimeAndElevation { options.includeTimeAndElevation = false } else { make() }
+        }
         .onDisappear { remove() }
     }
 
@@ -288,14 +292,18 @@ struct StatisticsView: View {
                         )
                     } else {
                         let t = stats.totals
-                        HStack(spacing: Space.s3) {
-                            StatBox(value: "\(t.hikes)", label: "Hikes \(stats.periodName)")
-                            StatBox(value: units.distance(t.metres), label: "Distance · avg \(units.distance(t.averageMetres))")
+                        SideBySide {
+                            StatBox(value: Self.figure(units.monthlyDistance(t.metres, locale: .current)), label: units.metric ? "kilometers" : "miles")
+                            StatBox(value: Self.figure(units.height(t.climb)), label: units.metric ? "meters up" : "feet up")
                         }
-                        HStack(spacing: Space.s3) {
-                            StatBox(value: units.height(t.climb), label: "Climb · avg \(units.height(t.averageClimb))")
-                            StatBox(value: HikeUnits.shortDuration(t.seconds), label: "Time · avg \(HikeUnits.shortDuration(t.averageSeconds))")
+                        SideBySide {
+                            StatBox(value: "\(t.hikes)", label: t.hikes == 1 ? "hike" : "hikes")
+                            StatBox(value: HikeUnits.hoursMinutes(t.seconds), label: "hours walking")
                         }
+                        records(stats.bests)
+                        Text("Average \(units.distance(t.averageMetres)) · \(units.height(t.averageClimb)) up · \(HikeUnits.shortDuration(t.averageSeconds))")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
                         chart(stats)
                     }
                     if model.phase == .ready, !model.hikes.isEmpty { bests(stats.bests) }
@@ -332,12 +340,37 @@ struct StatisticsView: View {
         }
     }
 
+    /// The number of "22.4 mi", its unit being said underneath.
+    static func figure(_ measure: String) -> String {
+        String(measure.prefix { $0 != " " })
+    }
+
+    @ViewBuilder
+    private func records(_ bests: HikeStatistics.Bests) -> some View {
+        let units = model.units
+        if let longest = bests.longest {
+            GlassGroup {
+                VStack(spacing: 0) {
+                    record("Longest", "\(units.distance(longest.metres)), \(longest.title)", longest)
+                    if let climbed = bests.mostClimb {
+                        Divider()
+                        record("Most climbed", "\(units.height(climbed.climb)), \(climbed.title)", climbed)
+                    }
+                }
+            }
+        }
+    }
+
+    private func record(_ title: String, _ value: String, _ hike: Hike) -> some View {
+        Button { onOpenHike(hike) } label: { SettingsRow(title, value: value, hasChevron: false) }
+            .buttonStyle(SoftPress())
+            .accessibilityHint("Opens that hike")
+    }
+
     private func bests(_ bests: HikeStatistics.Bests) -> some View {
         let units = model.units
         return VStack(alignment: .leading, spacing: Space.s3) {
-            Text("PERSONAL BESTS").font(Typeface.micro).tracking(0.4).foregroundStyle(Theme.current.textSecondary.color)
-            if let hike = bests.longest { best("Longest hike", hike, units.distance(hike.metres)) }
-            if let hike = bests.mostClimb { best("Most climb", hike, units.height(hike.climb)) }
+            SectionLabel("Personal bests", sentenceCase: true)
             if let hike = bests.highest, let height = hike.highest { best("Highest point", hike, units.height(height)) }
             if let hike = bests.longestTime { best("Longest time", hike, HikeUnits.shortDuration(hike.seconds)) }
             if let month = bests.busiestMonth {

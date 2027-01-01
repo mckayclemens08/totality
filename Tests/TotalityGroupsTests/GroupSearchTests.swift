@@ -3,6 +3,7 @@ import Testing
 import TotalityCore
 @testable import TotalityGroups
 
+@Suite(ScratchFolder())
 struct GroupSearchTests {
     private let proofs = GroupChannel(room: "!proofs", name: "proofs", order: 0)
     private var sample: SearchRow {
@@ -18,7 +19,7 @@ struct GroupSearchTests {
         await worker.addDocument(room: "!guide", export: export, history: history)
         let result = await worker.results("stock linen", limits: [:])
         #expect(result.hits[.documents]?.first?.id.room == "!guide")
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = GroupSearchStore(directory: root, storeKey: Data(repeating: 4, count: 32))
         try await worker.commit(to: store, group: "!studio")
@@ -57,7 +58,7 @@ struct GroupSearchTests {
     }
 
     @Test func sealedAndScopedToGroupAndAccount() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let key = Data(repeating: 7, count: 32)
         let ana = root.appendingPathComponent("ana")
@@ -95,7 +96,7 @@ struct GroupSearchTests {
     }
 
     @Test func redactionWinsOverDelayedPage() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = GroupSearchStore(directory: root, storeKey: Data(repeating: 9, count: 32))
         var page = SearchIndex()
@@ -112,7 +113,7 @@ struct GroupSearchTests {
     }
 
     @MainActor @Test func switchingAccountsClosesOldStoreAndWipesRecents() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let owner = UUID()
         let model = GroupsModel(rooms: FakeRooms(), accountID: owner, cacheRoot: root)
@@ -134,7 +135,7 @@ struct GroupSearchTests {
     }
 
     @Test func moduleRowsAreRemovedByUUIDOrCarrierIncludingTopicReplies() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let key = Data(repeating: 2, count: 32)
         let store = GroupSearchStore(directory: root, storeKey: key)
@@ -159,7 +160,7 @@ struct GroupSearchTests {
     }
 
     @Test func unrelatedGroupIsNeverOpenedDuringRedactionAfterRestart() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let key = Data(repeating: 3, count: 32)
         let store = GroupSearchStore(directory: root, storeKey: key)
@@ -202,7 +203,7 @@ struct GroupSearchTests {
     }
 
     @Test func timedRowsExpireAndAreNeverSealed() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = GroupSearchStore(directory: root, storeKey: Data(repeating: 4, count: 32))
         let worker = SearchSession()

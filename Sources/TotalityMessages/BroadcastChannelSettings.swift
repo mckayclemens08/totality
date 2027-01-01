@@ -5,6 +5,11 @@ public enum ChannelSettings {
     /// Events followers may send even though plain messages need `ChannelPower.post`. Taking a reaction
     /// back is a redaction, so followers need that one too; `redact` below still stops them deleting posts.
     public static let followerEvents: [String: Int] = ["m.reaction": ChannelPower.react, "m.room.redaction": ChannelPower.react]
+    public static func events(reactions: Bool) -> [String: Int] {
+        var permissions = followerEvents
+        if !reactions { permissions["m.reaction"] = ChannelPower.post }
+        return permissions
+    }
     public static let eventsDefault = ChannelPower.post
     public static let usersDefault = ChannelPower.follower
     public static let stateDefault = ChannelPower.settings

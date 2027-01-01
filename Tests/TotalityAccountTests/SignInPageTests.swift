@@ -56,7 +56,7 @@ import Testing
     func signUpHidesPage() async {
         let model = AccountModel(service: FakeAccountService(), marks: freshMarks())
         await model.restore()
-        await model.signUp(username: "owner", password: password, confirmation: password)
+        await model.signUp(username: "owner", password: password)
         #expect(!model.showsSignInPage)
         #expect(model.hasSignedInHere)
     }

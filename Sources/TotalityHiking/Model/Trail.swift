@@ -116,10 +116,12 @@ public struct HikeGroup: Codable, Hashable, Sendable, Identifiable {
     public static let maxNameLength = 40
     public var id: UUID
     public var name: String
+    public var updatedAt: Date?
 
-    public init(id: UUID = UUID(), name: String) {
+    public init(id: UUID = UUID(), name: String, updatedAt: Date? = nil) {
         self.id = id
         self.name = name
+        self.updatedAt = updatedAt
     }
 
     /// A name trimmed and cut to 40 characters, or nil if nothing is left.
@@ -130,11 +132,45 @@ public struct HikeGroup: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+/// Trail groups wrapped for conflict-free sealed sync (GAP-38).
+public struct HikeGroupsRecord: Codable, Equatable, Sendable, MergedRecord {
+    public var groups: [HikeGroup]
+    public var removed: [UUID: Date]
+
+    public init(groups: [HikeGroup] = [], removed: [UUID: Date] = [:]) {
+        self.groups = groups
+        self.removed = removed
+    }
+
+    public static func merged(_ one: HikeGroupsRecord, _ other: HikeGroupsRecord) -> HikeGroupsRecord {
+        let removed = one.removed.merging(other.removed, uniquingKeysWith: max)
+        var byID: [UUID: HikeGroup] = [:]
+        var order: [UUID] = []
+        for group in one.groups + other.groups {
+            let stamp = group.updatedAt ?? .distantPast
+            if let gone = removed[group.id], gone >= stamp { continue }
+            if let existing = byID[group.id] {
+                if stamp > (existing.updatedAt ?? .distantPast) { byID[group.id] = group }
+            } else {
+                byID[group.id] = group
+                order.append(group.id)
+            }
+        }
+        return HikeGroupsRecord(groups: order.compactMap { byID[$0] }, removed: removed)
+    }
+}
+
 /// The trails found near a rough location, as kept sealed on the iPhone so Hiking opens at once.
 public struct NearbyTrails: Codable, Equatable, Sendable {
     public var around: GeoPoint
     public var fetchedAt: Date
     public var trails: [Trail]
+    /// Other places looked at, newest first, so going back to one asks the server nothing.
+    public var earlier: [NearbyTrails]?
+
+    /// How close counts as the same area, and how many areas are kept.
+    public static let areaRadius = 2000.0
+    public static let areaLimit = 8
 
     public init(around: GeoPoint, fetchedAt: Date, trails: [Trail]) {
         self.around = around
@@ -144,6 +180,6 @@ public struct NearbyTrails: Codable, Equatable, Sendable {
 
     /// Fresh for a day, and only near where it was found.
     public func isFresh(at now: Date, near here: GeoPoint) -> Bool {
-        now.timeIntervalSince(fetchedAt) < 24 * 3600 && around.distance(to: here.rough) < 2000
+        now.timeIntervalSince(fetchedAt) < 24 * 3600 && around.distance(to: here.rough) < Self.areaRadius
     }
 }

@@ -4,7 +4,7 @@ import TotalityCore
 import UserNotifications
 @testable import TotalityHealth
 
-@Suite struct HealthRemindersTests {
+@Suite(ScratchFolder()) struct HealthRemindersTests {
     private var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
@@ -101,7 +101,7 @@ import UserNotifications
         }
         let defaults = UserDefaults(suiteName: "health.race." + UUID().uuidString)!
         let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: nil, clearDelivered: {})
-        hub.activity = ActivityLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("activity-" + UUID().uuidString))
+        hub.activity = ActivityLog(directory: ScratchFolder.root.appendingPathComponent("activity-" + UUID().uuidString))
         hub.activate(owner: "account-a")
         let backend = FakeBackend()
         backend.onAdd = { hub.preferences.set(.health, on: false) }

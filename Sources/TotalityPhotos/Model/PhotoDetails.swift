@@ -13,6 +13,11 @@ public struct PhotoDetails: Codable, Sendable, Equatable {
     /// The blobs in the sealed store holding the original and the thumbnail. Random, made for this photo.
     public let original: UUID
     public let thumbnail: UUID
+    /// Optional for photos sealed by earlier versions.
+    public var blur: Data?
+    var displayRatio: CGFloat {
+        width > 0 && height > 0 ? CGFloat(width) / CGFloat(height) : 4.0 / 3
+    }
     public let added: Date
     /// When it was taken, read from the file itself, if it says.
     public let taken: Date?
@@ -39,6 +44,8 @@ public struct PhotoDetails: Codable, Sendable, Equatable {
     // What the person changes. Each is content, so it's sealed with the rest (non-negotiable 2).
     public var isFavourite: Bool?
     public var caption: String?
+    /// What Apple's on-device recognition sees in the picture, for search. Nil until it's looked at.
+    public var labels: [String]?
     /// The albums it's in. An album that's gone is ignored.
     public var albums: [UUID]?
     /// When it went to Recently Deleted. It's removed for good 30 days later.

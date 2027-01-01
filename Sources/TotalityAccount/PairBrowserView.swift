@@ -34,27 +34,36 @@ struct PairBrowserScreen: View {
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .background(Backdrop())
-        .pushedHeader("Pair a browser")
+        .pushedHeader("Add a browser")
         .onDisappear { model.restart() }
     }
 
     private var scanner: some View {
-        VStack(alignment: .leading, spacing: Space.s3) {
-            #if canImport(UIKit)
-            CodeScanner { text in Task { await model.scanned(text) } }
-                .frame(height: Space.s8 * 4)
-                .clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
-                .accessibilityLabel("Camera for scanning the code on your computer")
-            #endif
-            AccountDetail(text: "Open \(PairBrowserModel.website) on your computer and sign in. Point your iPhone at the code on the screen.")
+        VStack(alignment: .leading, spacing: Space.s4) {
+            ZStack {
+                Color.black
+                #if canImport(UIKit)
+                CodeScanner { text in Task { await model.scanned(text) } }
+                    .accessibilityLabel("Camera for scanning the code on your computer")
+                #endif
+                RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
+                    .stroke(Color.white, lineWidth: 3)
+                    .frame(width: 210, height: 210)
+                    .accessibilityHidden(true)
+            }
+            .frame(height: 360)
+            .clipShape(RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
+            Text("Open \(PairBrowserModel.website) and point at the code.")
+                .font(Typeface.callout)
+                .foregroundStyle(Theme.current.textSecondary.color)
+                .frame(maxWidth: .infinity, alignment: .center)
         }
-        .itemCard()
     }
 
     private func confirm(label: String, code: String) -> some View {
         return VStack(alignment: .leading, spacing: Space.s4) {
             GlassGroup {
-                SectionLabel("Check before you approve")
+                SectionLabel("Check before you approve", sentenceCase: true)
                     .padding(.top, Space.s2)
                 detail("Website", PairBrowserModel.website)
                 detail("Browser", label)

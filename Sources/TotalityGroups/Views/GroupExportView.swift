@@ -11,6 +11,7 @@ struct GroupExportView: View {
 
     @State private var includeDocs = true
     @State private var includeChat = true
+    @State private var includeFiles = false
     @State private var phase: Phase = .choosing
     @State private var job: Task<Void, Never>?
     /// The export whose progress is shown; a cancelled one can't overwrite a newer one's.
@@ -25,8 +26,6 @@ struct GroupExportView: View {
         case failed(String)
     }
 
-    private var scope: GroupExportScope { model.exportScope(of: model.group(group.room) ?? group) }
-
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -36,7 +35,7 @@ struct GroupExportView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
-            .sheetHeader("Export group", close: "Done", onClose: { close() })
+            .sheetHeader("Export", onClose: { close() })
             .fileMover(isPresented: $saving, file: readyFile?.url) { result in
                 if case .success = result {
                     GroupsModel.removeUnsavedExports()
@@ -58,17 +57,25 @@ struct GroupExportView: View {
     @ViewBuilder
     private var content: some View {
         let theme = Theme.current
-        Text(group.name)
-            .font(Typeface.caption)
-            .foregroundStyle(theme.textSecondary.color)
         switch phase {
         case .choosing:
-            VStack(spacing: Space.s2) {
-                scopeRow("Documents", detail: count(scope.docs.count, "file"), systemImage: "doc.text", isOn: $includeDocs)
-                scopeRow("Chat", detail: count(scope.channels.count, "channel"), systemImage: "bubble.left.and.bubble.right", isOn: $includeChat)
+            Text("This file isn’t encrypted. Anyone who gets it can read all of it.")
+                .font(Typeface.callout)
+                .foregroundStyle(theme.textSecondary.color)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+            VStack(spacing: Space.s3) {
+                Toggle("Chats", isOn: $includeChat)
+                Divider()
+                Toggle("Docs", isOn: $includeDocs)
+                Divider()
+                Toggle("Files", isOn: Binding(get: { includeFiles && includeDocs }, set: { includeFiles = $0 }))
+                    .disabled(!includeDocs)
             }
-            warning
-            HeaderPill("Create decrypted file", isProminent: true, expands: true) { start() }
+            .font(Typeface.body)
+            .toggleStyle(GlassToggleStyle())
+            .itemCard()
+            HeaderPill("Make the file", isProminent: true, expands: true) { start() }
                 .disabled(!includeDocs && !includeChat)
         case .preparing(let line, let fraction):
             VStack(alignment: .leading, spacing: Space.s3) {
@@ -126,34 +133,10 @@ struct GroupExportView: View {
         .itemCard()
     }
 
-    private func scopeRow(_ title: String, detail: String, systemImage: String, isOn: Binding<Bool>) -> some View {
-        let theme = Theme.current
-        return Toggle(isOn: isOn) {
-            HStack(spacing: Space.s3) {
-                Image(systemName: systemImage)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    Text(title)
-                        .font(Typeface.body)
-                        .foregroundStyle(theme.textPrimary.color)
-                    Text(detail)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-            }
-        }
-        .toggleStyle(GlassToggleStyle())
-        .itemCard()
-    }
-
     private func cancelButton(_ title: String, action: @escaping () -> Void) -> some View {
         HeaderPill(title, expands: true, action: action)
     }
 
-    private func count(_ n: Int, _ noun: String) -> String {
-        n == 1 ? "1 \(noun)" : "\(n) \(noun)s"
-    }
 
     private func start() {
         job?.cancel()
@@ -163,9 +146,10 @@ struct GroupExportView: View {
         let live = model.group(group.room) ?? group
         let docs = includeDocs
         let chat = includeChat
+        let files = includeFiles
         job = Task {
             do {
-                let file = try await model.exportGroup(live, includeDocs: docs, includeChat: chat) { line, fraction in
+                let file = try await model.exportGroup(live, includeDocs: docs, includeChat: chat, includeFiles: files) { line, fraction in
                     guard jobID == id, case .preparing = phase else { return }
                     phase = .preparing(line, fraction)
                 }

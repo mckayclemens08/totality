@@ -3,6 +3,10 @@ import TotalityCore
 import TotalityUI
 import UniformTypeIdentifiers
 
+extension Audience {
+    var composerName: String { self == .everyone ? "Everyone" : name }
+}
+
 /// A new post: text, up to four photos, one video, or one audio clip. You pick who sees it, each choice with its agreed
 /// label, and nothing is sent until you press Post (non-negotiable 6).
 struct ComposeView: View {
@@ -19,9 +23,10 @@ struct ComposeView: View {
     @State private var text = ""
     @FocusState private var writing: Bool
     @State private var audience: Audience = .everyone
+    @State private var audienceBottom: CGFloat = .infinity
+    @State private var postTop: CGFloat = 0
     @State private var posting = false
     @State private var submission: (id: UUID, audience: Audience, title: String, body: String, attachments: [UUID])?
-    @State private var choosingAudience = false
     @State private var photos: [Attachment] = []
     @State private var choosingPhotos = false
     @State private var preparing = false
@@ -29,14 +34,25 @@ struct ComposeView: View {
     @State private var capture = AudioCapture()
     @State private var importingAudio = false
     @State private var video = VideoPick()
+    /// The handed-back post on screen, kept until this one is posted or thrown away.
+    @State private var restored: UUID?
+    @State private var tookDraft = false
+    @State private var pickingFile = false
+    @State private var pickingReader = false
+    @State private var usingCamera = false
+    @State private var editingCloseFriends = false
 
-    private var attachments: [Attachment] {
+    static func attachments(for kind: Kind, photos: [Attachment], video: [Attachment], audio: Attachment?) -> [Attachment] {
         switch kind {
         case .text: []
-        case .photo: photos
-        case .video: video.attachments
-        case .audio: capture.clip.map { [$0] } ?? []
+        case .photo: Array(photos.prefix(MediaLimits.photos))
+        case .video: video
+        case .audio: audio.map { [$0] } ?? []
         }
+    }
+
+    private var attachments: [Attachment] {
+        Self.attachments(for: kind, photos: photos, video: video.attachments, audio: capture.clip)
     }
 
     var body: some View {
@@ -45,124 +61,219 @@ struct ComposeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    // Pick the kind first, as round glass buttons with a word under each (redesign 2026-12-05).
-                    HStack(alignment: .top, spacing: 0) {
-                        KindButton(title: "Photo", systemImage: "photo", isSelected: kind == .photo) { kind = .photo }
-                        KindButton(title: "Video", systemImage: "video", isSelected: kind == .video) { kind = .video }
-                        KindButton(title: "Words", systemImage: "text.alignleft", isSelected: kind == .text) { kind = .text }
-                        if let write = model.onWriteArticle {
-                            KindButton(title: "Article", systemImage: "doc.text", isSelected: false) {
-                                onClose()
-                                write()
-                            }
-                        }
-                        KindButton(title: "Audio", systemImage: "mic", isSelected: kind == .audio) { kind = .audio }
-                    }
-                    // Five in one row: past this size their words break.
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     switch kind {
                     case .text: EmptyView()
                     case .photo: photoSection
                     case .video: VideoPickSection(pick: video)
                     case .audio: audioSection
                     }
-                    TextField("Title (optional)", text: $title, prompt: .prompt("Title (optional)"))
-                        .font(Typeface.headline)
-                        .accessibilityLabel("Optional post title")
-                        .padding(.vertical, Space.s2)
-
-                    Rectangle()
-                        .fill(theme.textSecondary.color.opacity(Glass.chip))
-                        .frame(height: Space.hairline)
-                        .accessibilityHidden(true)
+                    if kind != .photo, preparing { ProgressView().frame(maxWidth: .infinity) }
+                    if let photoProblem {
+                        Text(photoProblem).font(Typeface.caption).foregroundStyle(theme.danger.color)
+                    }
+                    HStack(spacing: Space.s3) {
+                        Image(systemName: "square.and.pencil").foregroundStyle(theme.textSecondary.color)
+                        TextField("Title (optional)", text: $title, prompt: .prompt("Title (optional)"))
+                            .accessibilityLabel("Optional post title")
+                    }
+                    .raisedField()
 
                     VStack(alignment: .leading, spacing: Space.s2) {
                         MentionEditor(text: $text, active: writing, peopleOnly: true) { words in
-                            TextField("", text: words, prompt: .prompt(kind == .text ? "Write a post…" : "Write a caption…"), axis: .vertical)
+                            TextField("", text: words, prompt: .prompt(kind == .text ? "Write a post…" : "Caption"), axis: .vertical)
                                 .font(Typeface.body)
-                                .lineLimit(6...20)
+                                .lineLimit(4...20)
                                 .focused($writing)
+                                .raisedField(.block)
                                 .accessibilityLabel(kind == .text ? "Post" : "Caption")
                         }
-                        HStack(spacing: Space.s2) {
-                            if !tags.isEmpty {
+                        let limit = PostLimits.bodyLimit(hasMedia: kind != .text)
+                        if !tags.isEmpty || text.count > limit * 4 / 5 {
+                            HStack(spacing: Space.s2) {
                                 Text(tags.map { "#" + $0 }.joined(separator: " ")).foregroundStyle(theme.accent.color)
+                                Spacer()
+                                if text.count > limit * 4 / 5 {
+                                    Text("\(text.count) / \(limit)")
+                                        .foregroundStyle(text.count > limit ? theme.danger.color : theme.textSecondary.color)
+                                }
                             }
-                            Spacer()
-                            let limit = PostLimits.bodyLimit(hasMedia: kind != .text)
-                            Text("\(text.count) / \(limit)")
-                                .foregroundStyle(text.count > limit ? theme.danger.color : theme.textSecondary.color)
+                            .font(Typeface.caption)
                         }
-                        .font(Typeface.caption)
                     }
+                    kindRow.disabled(preparing || capture.state == .recording)
+                    SectionLabel("Who can see it", sentenceCase: true)
+                    audienceRows
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { audienceBottom = $0 }
                 }
                 .padding(Space.s4)
                 // The composer closes on acknowledgment, so keep its fields tied to the draft being sent.
                 .disabled(posting)
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: Space.s2) {
-                        cancelButton
-                        Text("New post").font(Typeface.title).padding(.leading, Space.s1)
-                        Spacer(minLength: 0)
-                        audienceButton
-                        postButton
-                    }
-                    // A longer audience, such as Close friends, takes the title's place before it takes a second line.
-                    HStack(spacing: Space.s2) {
-                        cancelButton
-                        Spacer(minLength: 0)
-                        audienceButton
-                        postButton
-                    }
-                    VStack(spacing: Space.s2) {
-                        HStack(spacing: Space.s2) {
-                            cancelButton
-                            Spacer()
-                            Text("New post").font(Typeface.screenTitle)
-                        }
-                        HStack(spacing: Space.s2) {
-                            audienceButton
-                            Spacer(minLength: 0)
-                            postButton
-                        }
-                    }
+                ModuleHeader("New post", backTitle: "Cancel") {
+                    if let restored { Task { await model.dropReturnedPost(restored) } }
+                    onClose()
                 }
-                .foregroundStyle(theme.textPrimary.color)
+                .disabled(posting)
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s2)
                 .background(Backdrop())
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                postButton
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { postTop = $0 }
+                    .padding(.horizontal, Space.s4)
+                    .padding(.vertical, Space.s2)
+                    .background(Backdrop())
+            }
             .noticeBanner($model.notice)
-            .sheet(isPresented: $choosingAudience) { audienceSheet }
             .background(Backdrop().ignoresSafeArea())
             .hidesNavigationBar()
+            .sheet(isPresented: $editingCloseFriends) { CloseFriendsView(model: model) { editingCloseFriends = false } }
             .picksFiles(isPresented: $importingAudio, types: [.audio]) { urls in
                 if let url = urls.first { Task { await capture.pick(url) } }
             }
-            .photoChooser(isPresented: $choosingPhotos, limit: MediaLimits.photos - photos.count) { await addPhotos($0) }
-            .task { await takeDraft() }
+            .photoChooser(isPresented: $choosingPhotos, limit: max(1, MediaLimits.photos - photos.count),
+                          sources: attachSources) { await addPhotos($0) }
+            .picksFiles(isPresented: $pickingFile, types: [.image]) { urls in
+                guard let url = urls.first else { return }
+                Task {
+                    do {
+                        let data = try await Task.detached(priority: .userInitiated) {
+                            let scoped = url.startAccessingSecurityScopedResource()
+                            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                            return try Data(contentsOf: url, options: .mappedIfSafe)
+                        }.value
+                        await addPhotos([.photo(data, type: nil)])
+                    } catch { photoProblem = "That photo couldn't be opened." }
+                }
+            }
+            .sheet(isPresented: $pickingReader) {
+                if let source = model.readerAttachments {
+                    ReaderFileSheet("Add from Reader", action: "Add", source: source, tooLarge: "Choose a photo up to 64 MB.",
+                                    fits: { $0.mimeType.hasPrefix("image/") && $0.fits(in: ReaderAttachment.largest) }) { file in
+                        let data = try await source.mailAttachment(file, maxBytes: ReaderAttachment.largest)
+                        try Task.checkCancellation()
+                        await addPhotos([.photo(data, type: nil)])
+                    }
+                }
+            }
+            #if os(iOS)
+            .fullScreenCover(isPresented: $usingCamera) {
+                CameraPicker(kinds: .photosAndVideos, longestVideo: MediaLimits.videoSeconds) { result in
+                    usingCamera = false
+                    if case .video(let url)? = result {
+                        kind = .video
+                        Task { await video.pick(url) }
+                    }
+                    if case .photo(let data)? = result { Task { await addPhotos([.photo(data, type: UTType.jpeg.identifier)]) } }
+                }
+                .ignoresSafeArea()
+            }
+            #endif
+            .task { if !tookDraft { tookDraft = true; await takeDraft() } }
         }
-        .interactiveDismissDisabled(!text.isEmpty || !title.isEmpty || !photos.isEmpty || capture.clip != nil || video.source != nil)
-        .onDisappear { capture.discard(); video.discard() }
+        .interactiveDismissDisabled(!text.isEmpty || !title.isEmpty || !photos.isEmpty || capture.clip != nil || video.source != nil || video.prepared != nil)
+        .onDisappear { if !usingCamera { capture.discard(); video.discard() } }
+        .fullSheet()
     }
 
-    private var cancelButton: some View {
-        HeaderButton("Cancel", systemImage: "xmark", action: onClose)
-            .disabled(posting)
+    private var attachSources: [AttachRow] {
+        var rows: [AttachRow] = []
+        #if os(iOS)
+        if CameraPicker.isAvailable { rows.append(AttachRow(.camera) { usingCamera = true }) }
+        #endif
+        rows.append(AttachRow(.files) { pickingFile = true })
+        if model.readerAttachments != nil { rows.append(AttachRow(.reader) { pickingReader = true }) }
+        return rows
     }
 
-    private var audienceButton: some View {
-        HeaderPill(audience.name, systemImage: audience.systemImage) { choosingAudience = true }
-            .disabled(posting)
-            .accessibilityLabel("Audience, \(audience.name)")
-            .accessibilityHint(audience.label)
+    /// What goes with the words. Tapping the chosen one again goes back to words alone.
+    private var kindRow: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: Space.s2) {
+                HeaderPill("Camera", systemImage: "camera") {
+                    #if os(iOS)
+                    if CameraPicker.isAvailable { usingCamera = true } else { choosingPhotos = true }
+                    #else
+                    choosingPhotos = true
+                    #endif
+                }
+                .disabled(photos.count >= MediaLimits.photos)
+                HeaderPill("Photos", systemImage: "photo.on.rectangle") {
+                    if kind != .photo && !photos.isEmpty { kind = .photo } else if photos.count < MediaLimits.photos { choosingPhotos = true }
+                }
+                HeaderPill("Video", systemImage: "video", isProminent: kind == .video) { kind = kind == .video ? .text : .video }
+                if model.onWriteArticle != nil || model.usesHomeSample {
+                    HeaderPill("Article", systemImage: "doc.text") {
+                        guard let write = model.onWriteArticle else { return }
+                        if !title.isEmpty || !text.isEmpty || !attachments.isEmpty {
+                            model.interruptedPost = (title, text, audience, attachments)
+                        }
+                        onClose()
+                        write()
+                    }
+                }
+                HeaderPill("Words", systemImage: "text.alignleft") { kind = .text }
+                HeaderPill("Audio", systemImage: "mic", isProminent: kind == .audio) { kind = kind == .audio ? .text : .audio }
+            }
+            .padding(.vertical, Space.s1)
+        }
+        .scrollIndicators(.hidden)
+        .scrollClipDisabled()
+    }
+
+    private var audienceRows: some View {
+        let theme = Theme.current
+        let count = model.usesHomeSample ? 8 : model.closeFriends.count
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            ForEach(Audience.allCases) { choice in
+                if choice != Audience.allCases.first { Divider() }
+                let available = model.usesHomeSample || !choice.isEncrypted || model.privateReason == nil
+                HStack(spacing: Space.s3) {
+                    Button { audience = choice } label: {
+                        HStack(spacing: Space.s3) {
+                            VStack(alignment: .leading, spacing: Space.s1) {
+                                Text(choice.composerName).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                                if choice.isEncrypted {
+                                    Text(choice == .closeFriends
+                                         ? "Encrypted, \(count) \(count == 1 ? "person" : "people")"
+                                         : "Encrypted")
+                                        .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(SoftPress())
+                    .disabled(!available)
+                    .accessibilityAddTraits(audience == choice ? .isSelected : [])
+                    if choice == .closeFriends, available, !model.usesHomeSample {
+                        HeaderPill("Edit") { editingCloseFriends = true }
+                    }
+                    Button { audience = choice } label: {
+                        Image(systemName: audience == choice ? "checkmark.circle.fill" : "circle")
+                        .font(Typeface.title)
+                        .foregroundStyle(audience == choice ? theme.accent.color : theme.textTertiary.color)
+                    }
+                    .buttonStyle(SoftPress())
+                    .disabled(!available)
+                    .accessibilityHidden(true)
+                }
+                .opacity(available ? 1 : 0.5)
+            }
+            if !model.usesHomeSample, let reason = model.privateReason {
+                Text(reason).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            }
+        }
+        .itemCard()
     }
 
     private var postButton: some View {
         let attachments = attachments
-        return HeaderPill(posting ? "Posting…" : "Post", isProminent: true) {
+        let label = audienceBottom > postTop ? "Post · " + audience.composerName : "Post"
+        return HeaderPill(posting ? "Posting…" : label, isProminent: true, expands: true) {
             guard !posting else { return }
             posting = true
             let audience = audience
@@ -176,7 +287,8 @@ struct ComposeView: View {
             let submissionID = submission?.id
             Task {
                 defer { posting = false }
-                if let post = await model.submitPost(audience, title: title, body: text, attachments: attachments, submissionID: submissionID) {
+                if let post = await model.submitPost(audience, title: title, body: text, attachments: attachments, submissionID: submissionID, mayWait: true) {
+                    if let restored { await model.dropReturnedPost(restored) }
                     onPublished(post)
                 }
             }
@@ -187,63 +299,68 @@ struct ComposeView: View {
                   || PostLimits.problem(title: title, body: text, hasMedia: !attachments.isEmpty) != nil)
     }
 
-    private var audienceSheet: some View {
-        AudienceSheet(title: "Who can see this", model: model, audience: $audience) { choosingAudience = false }
-    }
-
     // MARK: Photos
 
     private var photoSection: some View {
-        let theme = Theme.current
         let tile = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
         return VStack(alignment: .leading, spacing: Space.s2) {
-            ScrollView(.horizontal) {
-                HStack(spacing: Space.s3) {
-                    ForEach(photos) { photo in
-                        ZStack(alignment: .topTrailing) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s1), count: 3), spacing: Space.s1) {
+                ForEach(photos) { photo in
+                    Color.clear
+                        .aspectRatio(1, contentMode: .fit)
+                        .overlay {
                             if let image = PhotoDecode.image(photo.data, side: 320) {
                                 Image(image, scale: 1, label: Text("Photo to post")).resizable().scaledToFill()
-                                    .frame(width: Metric.attachment, height: Metric.attachment).clipShape(tile)
                             }
-                            Button { photos.removeAll { $0.id == photo.id } } label: {
-                                Image(systemName: "xmark").font(Typeface.micro)
-                                    .foregroundStyle(theme.textPrimary.color)
-                                    .fixedIcon()
-                                    .frame(width: Space.s6, height: Space.s6)
-                                    .neumorphic(.subtle, in: Circle())
-                                    .padding(Space.s1)
-                                    .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton, alignment: .topTrailing)
-                                    .contentShape(Rectangle())
+                        }
+                        .clipShape(tile)
+                        .overlay(alignment: .topTrailing) {
+                            Button {
+                                photos.removeAll { $0.id == photo.id }
+                                if photos.isEmpty { kind = .text }
+                            } label: {
+                                OnPhotoChip(systemImage: "xmark")
                             }
                             .buttonStyle(SoftPress())
                             .accessibilityLabel("Remove this photo")
                         }
-                    }
-                    if photos.count < MediaLimits.photos {
-                        Button { choosingPhotos = true } label: {
-                            AddPhotosLabel(count: photos.count, preparing: preparing)
-                        }
-                        .buttonStyle(SoftPress())
-                        .disabled(preparing)
-                        .accessibilityLabel("Add photos")
-                    }
                 }
-                .padding(Space.s1)
             }
-            .scrollIndicators(.hidden)
-            if let photoProblem {
-                Text(photoProblem).font(Typeface.caption).foregroundStyle(theme.danger.color)
-            } else if photos.isEmpty {
-                Text("Up to \(MediaLimits.photos) photos. They're made smaller on this iPhone, and where and when they were taken is left off.")
-                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-            }
+            if preparing { ProgressView().frame(maxWidth: .infinity) }
+
         }
     }
 
     /// Fills the composer with a post another module started, like a hike (issue 240). The person still
     /// picks who sees it and presses Post; nothing is posted from the draft alone.
     private func takeDraft() async {
-        guard let draft = model.takeComposerDraft() else { return }
+        #if DEBUG
+        if model.sampleScreen == "compose", title.isEmpty {
+            title = "Sunrise at the pass"
+            photos = ["dawn4", "lake4", "pine4"].compactMap { scene in
+                DebugSampleAssets.picture(scene).map { Attachment(kind: .photo, data: $0) }
+            }
+            kind = .photo
+            return
+        }
+        #endif
+        if let asked = model.askPost {
+            model.askPost = nil
+            (title, text, audience) = ("", asked.text, asked.audience)
+            return
+        }
+        guard let draft = model.takeComposerDraft() else {
+            if title.isEmpty, text.isEmpty, attachments.isEmpty, let kept = model.interruptedPost {
+                model.interruptedPost = nil
+                restore((UUID(), kept.title, kept.body, kept.attachments))
+                restored = nil
+                audience = kept.audience
+                return
+            }
+            // A post that couldn't be sent comes back here, with its files.
+            if title.isEmpty, text.isEmpty, attachments.isEmpty, let kept = await model.returnedDraft() { restore(kept) }
+            return
+        }
         model.notice = model.composerDraftNotice
         title = draft.title
         text = draft.body
@@ -258,6 +375,21 @@ struct ComposeView: View {
         preparing = false
     }
 
+    private func restore(_ kept: (id: UUID, title: String, body: String, attachments: [Attachment])) {
+        (restored, title, text) = (kept.id, kept.title, kept.body)
+        let files = kept.attachments
+        if let clip = files.first(where: { $0.kind == .audio }) {
+            kind = .audio
+            capture.restore(clip)
+        } else if let film = files.first(where: { $0.kind == .video }), let cover = files.first(where: { $0.kind == .photo }) {
+            kind = .video
+            video.restore(VideoPrep.Prepared(video: film, cover: cover))
+        } else if !files.isEmpty {
+            kind = .photo
+            photos = files
+        }
+    }
+
     private func addPhotos(_ media: [ChosenMedia]) async {
         guard !media.isEmpty else { return }
         preparing = true
@@ -266,6 +398,7 @@ struct ComposeView: View {
             do {
                 let prepared = try await Task.detached(priority: .userInitiated) { try Attachment.photo(data) }.value
                 photos.append(prepared)
+                kind = .photo
             } catch {
                 photoProblem = (error as? SocialError)?.message ?? "That photo couldn't be opened."
             }
@@ -310,30 +443,13 @@ struct ComposeView: View {
                 .disabled(recording)
             if case .failed(let message) = capture.state {
                 Text(message).font(Typeface.caption).foregroundStyle(theme.danger.color).multilineTextAlignment(.center)
+                if message.contains("in Settings") { SystemSettingsPill() }
             }
         }
         .padding(Space.s4)
         .frame(maxWidth: .infinity)
         .background(theme.highlight.color, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
-    }
-}
-
-/// The raised "+" tile at the end of the photo row, with how many are picked.
-private struct AddPhotosLabel: View {
-    let count: Int
-    let preparing: Bool
-
-    var body: some View {
-        let theme = Theme.current
-        VStack(spacing: Space.s1) {
-            if preparing { ProgressView() } else {
-                Image(systemName: "plus").font(Typeface.title).foregroundStyle(theme.accent.color)
-            }
-            Text("\(count) of \(MediaLimits.photos)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-        }
-        .frame(width: Metric.attachment, height: Metric.attachment)
-        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
 }
 
@@ -521,38 +637,5 @@ struct CloseFriendsView: View {
         .headerPageInsets()
         .background(Backdrop().ignoresSafeArea())
         .onAppear { chosen = model.closeFriends }
-    }
-}
-
-/// One kind of post in the composer's row: a round glass button, solid ink when chosen, with its name under it.
-private struct KindButton: View {
-    let title: String
-    let systemImage: String
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        let theme = Theme.current
-        Button(action: action) {
-            VStack(spacing: Space.s2) {
-                Image(systemName: systemImage)
-                    .font(Typeface.callout)
-                    .foregroundStyle(isSelected ? theme.accentOn.color : theme.textSecondary.color)
-                    .fixedIcon()
-                    .frame(width: Space.s7, height: Space.s7)
-                    .background {
-                        if isSelected { Circle().fill(theme.accent.color) }
-                    }
-                    .neumorphic(isSelected ? .flat : .raised, in: Circle())
-                Text(title)
-                    .font(Typeface.micro)
-                    .foregroundStyle(isSelected ? theme.textPrimary.color : theme.textTertiary.color)
-            }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(SoftPress())
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

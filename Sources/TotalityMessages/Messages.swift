@@ -5,7 +5,7 @@ import TotalityCore
 // logic work and test on every platform.
 
 /// One conversation in the list, or a request someone sent.
-public struct ChatSummary: Identifiable, Sendable, Equatable {
+public struct ChatSummary: Identifiable, Codable, Sendable, Equatable {
     public let id: String
     public let title: String
     /// A first message from someone you haven't talked to. It stays a request until you accept it.
@@ -14,9 +14,9 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
     public let from: String?
     public let lastMessage: String?
     public let lastActivity: Date?
-    public let unread: Int
+    public internal(set) var unread: Int
     /// How many of the unread messages @mention you, counted on this phone.
-    public let mentions: Int
+    public internal(set) var mentions: Int
     /// A small group rather than a chat with one person.
     public let isGroup: Bool
     /// Where a group's photo is kept on the server. Group photos aren't end-to-end encrypted.
@@ -35,12 +35,17 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
     public let isEmptied: Bool
     /// A chat of two that someone else was added to. It never stands for the person it was with.
     public let isCrowded: Bool
+    /// Exact event/thread IDs for the latest message and unread mention, so alerts open the exact source.
+    public let lastEventID: String?
+    public let lastThreadID: String?
+    public let mentionEventID: String?
 
     public init(
         id: String, title: String, isRequest: Bool = false, from: String? = nil,
         lastMessage: String? = nil, lastActivity: Date? = nil, unread: Int = 0, isGroup: Bool = false,
         photo: String? = nil, otherPerson: String? = nil, lastSender: String? = nil, isChannel: Bool = false,
-        lastOnce: LastOncePreview? = nil, mentions: Int = 0, isEmptied: Bool = false, isCrowded: Bool = false
+        lastOnce: LastOncePreview? = nil, mentions: Int = 0, isEmptied: Bool = false, isCrowded: Bool = false,
+        lastEventID: String? = nil, lastThreadID: String? = nil, mentionEventID: String? = nil
     ) {
         self.isEmptied = isEmptied
         self.isCrowded = isCrowded
@@ -58,6 +63,9 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
         self.lastActivity = lastActivity
         self.unread = unread
         self.lastOnce = lastOnce
+        self.lastEventID = lastEventID
+        self.lastThreadID = lastThreadID
+        self.mentionEventID = mentionEventID
     }
 
     public var canLinkCalendarCall: Bool {
@@ -70,7 +78,8 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
             id: id, title: title, isRequest: isRequest, from: from, lastMessage: lastMessage,
             lastActivity: lastActivity, unread: unread, isGroup: isGroup, photo: photo,
             otherPerson: otherPerson, lastSender: lastSender, isChannel: isChannel, lastOnce: lastOnce,
-            mentions: mentions, isEmptied: isEmptied, isCrowded: isCrowded
+            mentions: mentions, isEmptied: isEmptied, isCrowded: isCrowded,
+            lastEventID: lastEventID, lastThreadID: lastThreadID, mentionEventID: mentionEventID
         )
     }
 
@@ -86,8 +95,8 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
 }
 
 /// Summary status for an open-once photo or video shown on a Chats list row.
-public struct LastOncePreview: Sendable, Equatable {
-    public enum Kind: Sendable, Equatable {
+public struct LastOncePreview: Codable, Sendable, Equatable {
+    public enum Kind: String, Codable, Sendable, Equatable {
         case incomingNewPhoto
         case incomingNewVideo
         case incomingOpenedPhoto
@@ -141,7 +150,13 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
     public let id: String
     /// The Matrix event ID survives reopening the room and loading a different timeline.
     public let matrixEventID: String?
+    public var preview: ChatPreview?
     public var attachmentName: String?
+    /// Opaque filename prefix assigned before handing the attachment to the send queue.
+    public var uploadID: UUID?
+    #if DEBUG
+    var sampleOfflineHint = false
+    #endif
     public var encryptionFailed = false
     public var threadRoot: String?
     public var threadActivity: ThreadActivity?
@@ -155,6 +170,8 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
     public let decrypted: Bool
     /// Someone else in the chat has read up to this message or past it.
     public var seen: Bool
+    /// When someone last read this far, shown beside "Read".
+    public var readAt: Date?
     public let kind: Kind
     public let reactions: [ChatReaction]
     public internal(set) var replyTo: ReplyPreview?
@@ -332,6 +349,9 @@ public enum MessagesUsername {
         return name.wholeMatch(of: /[a-z0-9_]{3,24}/) != nil ? name : nil
     }
 
+    /// A username's Matrix ID on Totality's server.
+    public static func matrixID(_ username: String) -> String { "@\(username.lowercased()):usetotality.com" }
+
     /// `@name:usetotality.com` shown as `name`. Anything else is shown as it is.
     public static func display(_ matrixID: String) -> String {
         guard matrixID.hasPrefix("@"), let colon = matrixID.firstIndex(of: ":") else { return matrixID }
@@ -374,11 +394,12 @@ public enum ListChange<Element> {
 extension ChatMessage {
     /// Marks each of your messages as seen when someone else has read it or anything after it.
     /// `readUpTo` is the index of the newest message someone else has read, if any.
-    public static func markingSeen(_ messages: [ChatMessage], readUpTo: Int?) -> [ChatMessage] {
+    public static func markingSeen(_ messages: [ChatMessage], readUpTo: Int?, at time: Date? = nil) -> [ChatMessage] {
         guard let readUpTo else { return messages }
         return messages.enumerated().map { index, message in
             var message = message
             message.seen = message.isOwn && index <= readUpTo
+            message.readAt = message.seen ? time : nil
             return message
         }
     }
@@ -416,6 +437,7 @@ public protocol MessagesService: AnyObject, Sendable {
     func leave(_ chat: String) async throws
     /// Starts a broadcast channel: an encrypted room where only you and `admins` can post. Its ID.
     func startChannel(name: String, admins: [String]) async throws -> String
+    func startChannel(name: String, admins: [String], reactions: Bool) async throws -> String
     /// Invites people to a channel you own or help run. Refuses past `ChannelLimits.maxMembers`.
     func invite(_ usernames: [String], toChannel chat: String) async throws
     /// Backs up message keys under the secret from the recovery key, or opens the backup with it, which
@@ -432,6 +454,19 @@ public protocol MessagesService: AnyObject, Sendable {
     /// Mutes or unmutes the chat's room on the homeserver, so it stops (or starts) sending pushes.
     func setMuted(_ chat: String, muted: Bool, isOneToOne: Bool) async throws
     func stop() async
+    /// Searches encrypted message history through the Matrix SDK search index (D3 / MSG-28).
+    func searchMessageContent(_ query: String) async -> [MessageSearchResult]
+    func searchMessagePage(_ query: String, throughPage: Int) async -> MessageSearchPage
+    /// Marks a conversation read on the server (MSG-34).
+    func markChatRead(_ chat: String) async
+}
+
+public extension MessagesService {
+    func searchMessageContent(_ query: String) async -> [MessageSearchResult] { [] }
+    func searchMessagePage(_ query: String, throughPage: Int) async -> MessageSearchPage {
+        MessageSearchPage(results: await searchMessageContent(query))
+    }
+    func markChatRead(_ chat: String) async {}
 }
 
 /// Where a room a push or link names is shown.
@@ -471,7 +506,7 @@ public enum AppointmentMessageLookup: Sendable, Equatable {
 public protocol ChatChannel: AnyObject, Sendable {
     var composerStore: ComposerStore? { get }
     func downloadFile(_ message: String) async throws -> Data
-    func upload(_ attachment: ComposerUpload, replyingTo: String?,
+    func upload(_ attachment: ComposerUpload, uploadID: UUID, replyingTo: String?,
                 progress: @escaping @Sendable (Double) -> Void) async throws
     var title: String { get }
     func observe(
@@ -560,7 +595,7 @@ public extension ChatChannel {
     var knowsPeople: Bool { true }
     var composerStore: ComposerStore? { nil }
     func downloadFile(_ message: String) async throws -> Data { throw MessagesError.offline }
-    func upload(_ attachment: ComposerUpload, replyingTo: String?,
+    func upload(_ attachment: ComposerUpload, uploadID: UUID, replyingTo: String?,
                 progress: @escaping @Sendable (Double) -> Void) async throws {
         throw MessagesError.failed("Attachments aren’t available in this chat.")
     }
@@ -606,6 +641,10 @@ public extension ChatChannel {
 }
 
 public extension MessagesService {
+    func startChannel(name: String, admins: [String], reactions: Bool) async throws -> String {
+        guard reactions else { throw MessagesError.failed("This service can’t turn reactions off.") }
+        return try await startChannel(name: name, admins: admins)
+    }
     func startChannel(name: String, admins: [String]) async throws -> String {
         throw MessagesError.failed("Channels aren't available here.")
     }
@@ -632,7 +671,7 @@ public enum MessageKeys: Equatable, Sendable {
         switch self {
         case .checking: nil
         case .backedUp: "Your message history is backed up with your recovery key, and this device is verified."
-        case .needsRecoveryKey: "Set up your recovery key to back up your message history and verify this device. Messages works without it, but a new phone won't get your history."
+        case .needsRecoveryKey: "Messages works without your recovery key, but a new phone won't get your history until it's on this one."
         case .canRestore: "Your message history is backed up. Enter your recovery key to restore it on this device."
         case .doesntOpen: "Backup is paused. New messages aren’t being saved for a new phone."
         case .failed(let reason): reason
@@ -692,6 +731,17 @@ public enum MessagesPreferences {
 
     static func setShareReadAndTyping(_ on: Bool, _ defaults: UserDefaults, user: String) {
         defaults.set(on, forKey: shareReadAndTypingKey + "." + user)
+    }
+
+    public static let shareTypingKey = "messages.shareTyping"
+
+    /// Follows the receipts choice until it's set by itself, because one switch used to cover both.
+    public static func shareTyping(_ defaults: UserDefaults = .standard, user: String?) -> Bool {
+        value(shareTypingKey, defaults, user) as? Bool ?? shareReadAndTyping(defaults, user: user)
+    }
+
+    static func setShareTyping(_ on: Bool, _ defaults: UserDefaults, user: String) {
+        defaults.set(on, forKey: shareTypingKey + "." + user)
     }
 
     private static func value(_ key: String, _ defaults: UserDefaults, _ user: String?) -> Any? {

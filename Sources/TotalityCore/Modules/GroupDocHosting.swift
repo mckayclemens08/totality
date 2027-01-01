@@ -139,7 +139,8 @@ public struct GroupDocComment: Codable, Equatable, Identifiable, Sendable {
     public let targetID: UUID?
     public let author: String
     public let date: Date
-    public let text: String
+    public internal(set) var text: String
+    public internal(set) var resolved: Bool?
     /// Who copied it here when the group was handed over. Set only once this device has found the comment it was copied
     /// from; until then `author` is the copier and `date` is when they posted it, as the room says.
     public var copiedBy: String?
@@ -165,10 +166,11 @@ public struct GroupDocComment: Codable, Equatable, Identifiable, Sendable {
         guard let origin, real.id == origin.event, real.author.lowercased() == origin.author.lowercased(),
               abs(real.date.timeIntervalSince(origin.date)) < 1, real.text == text, real.targetID == targetID else { return self }
         // Copied by themselves: theirs either way.
-        return GroupDocComment(id: id, targetID: targetID, author: real.author, date: real.date, text: text, copiedBy: author, origin: origin)
+        return GroupDocComment(id: id, targetID: targetID, author: real.author, date: real.date, text: text, copiedBy: author, origin: origin, resolved: resolved)
     }
 
-    public init(id: String, targetID: UUID? = nil, author: String, date: Date, text: String, copiedBy: String? = nil, origin: Origin? = nil) {
+    public init(id: String, targetID: UUID? = nil, author: String, date: Date, text: String, copiedBy: String? = nil, origin: Origin? = nil, resolved: Bool? = nil) {
+        self.resolved = resolved
         self.id = id
         self.targetID = targetID
         self.author = author
@@ -188,6 +190,7 @@ public struct GroupDocCopiedComment: Codable, Equatable, Sendable {
     public var author: String
     public var date: Date
     public var text: String
+    public var resolved: Bool?
     /// The comment's own room and event, for others to check it against.
     public var room: String?
     public var event: String?
@@ -199,6 +202,7 @@ public struct GroupDocCopiedComment: Codable, Equatable, Sendable {
         author = comment.author
         date = comment.date
         text = comment.text
+        resolved = comment.resolved
         self.room = origin?.room ?? room
         event = origin?.event ?? comment.id
     }
@@ -280,6 +284,9 @@ public struct GroupDocFile: Equatable, Sendable, Identifiable {
 /// Bridge implemented by `TotalityReader` and `TotalityTasks` and registered on `ModuleRegistry`
 /// so `TotalityGroups` can host group docs and task lists without importing either module.
 public protocol GroupDocHosting: Sendable {
+    @MainActor func keepPrivateCopy(title: String, text: String) async -> Bool
+    /// Whether the person has highlights or notes of their own on a doc that's about to be copied to a group.
+    @MainActor func hasMarks(on doc: UUID) async -> Bool
     var docKind: GroupDocKind { get }
 
     /// Builds a preview from a validated doc replay (never stored outside the doc room).
@@ -298,6 +305,14 @@ public protocol GroupDocHosting: Sendable {
     /// Produces initial encrypted payload strings when creating a blank doc/list or importing a `ContentRef`.
     func initialPayloads(title: String, from ref: ContentRef?) async throws -> (docID: UUID, payloads: [String])
 
+    /// The first posts of a doc that starts with these words.
+    func initialPayloads(title: String, text: String) throws -> (docID: UUID, payloads: [String])
+
+    /// The same with its photos, each sealed under a new key and sent with `store` before any post is made.
+    func initialPayloads(
+        writing: GroupDocText, store: @escaping @Sendable (Data) async throws -> String
+    ) async throws -> (docID: UUID, payloads: [String])
+
     /// Produces initial encrypted payload strings referencing an encrypted attachment inside the doc.
     func initialPayloads(for attachment: GroupDocAttachment) async throws -> (docID: UUID, payloads: [String])
 
@@ -315,6 +330,15 @@ public protocol GroupDocHosting: Sendable {
 
     /// Posts that take files out of such a doc.
     func payloads(removing files: [UUID], room: String, replay: GroupDocReplay) throws -> [String]
+
+    /// The file at a place in the doc, or the doc's one file when no place is named.
+    func currentFile(_ place: UUID?, room: String, replay: GroupDocReplay) -> (place: UUID, attachment: GroupDocAttachment)?
+
+    /// The post that changes which file is at a place, and nothing else.
+    func payloads(replacing place: UUID, with attachment: GroupDocAttachment, room: String, replay: GroupDocReplay) throws -> [String]
+
+    /// Every file that has been at a place, oldest first.
+    func versions(of place: UUID, room: String, replay: GroupDocReplay) -> [GroupFileVersion]
 
     /// The doc's readable content for a decrypted export, or nil if it can't be read in full.
     func export(room: String, replay: GroupDocReplay) -> GroupDocExport?
@@ -358,6 +382,21 @@ public protocol GroupDocHosting: Sendable {
 }
 
 public extension GroupDocHosting {
+    public func initialPayloads(
+        writing: GroupDocText, store: @escaping @Sendable (Data) async throws -> String
+    ) async throws -> (docID: UUID, payloads: [String]) {
+        guard writing.photos.isEmpty else { throw SharedRoomError.failed("Photos can’t be sent here.") }
+        return try initialPayloads(title: writing.title, text: writing.text)
+    }
+
+    func currentFile(_ place: UUID?, room: String, replay: GroupDocReplay) -> (place: UUID, attachment: GroupDocAttachment)? { nil }
+    func payloads(replacing place: UUID, with attachment: GroupDocAttachment, room: String, replay: GroupDocReplay) throws -> [String] {
+        throw SharedRoomError.notAllowed
+    }
+    func versions(of place: UUID, room: String, replay: GroupDocReplay) -> [GroupFileVersion] { [] }
+
+    @MainActor func keepPrivateCopy(title: String, text: String) async -> Bool { false }
+    @MainActor func hasMarks(on doc: UUID) async -> Bool { false }
     @MainActor
     func fillsPage(room: String, replay: GroupDocReplay) -> Bool { false }
 
@@ -376,6 +415,10 @@ public extension GroupDocHosting {
     func files(room: String, replay: GroupDocReplay) -> [GroupDocFile]? { nil }
 
     func hasMoreThanFiles(room: String, replay: GroupDocReplay) -> Bool { false }
+
+    func initialPayloads(title: String, text: String) throws -> (docID: UUID, payloads: [String]) {
+        throw SharedRoomError.failed("Docs aren’t ready right now.")
+    }
 
     func initialPayloads(folder name: String, files: [GroupDocAttachment], places: [Double]) throws -> (docID: UUID, payloads: [String]) {
         throw SharedRoomError.failed("Folders aren’t ready right now.")
@@ -415,7 +458,7 @@ public struct GroupDocExport: Sendable, Equatable {
     public let fileExtension: String
     public let text: String
     /// Files inside the doc, still sealed; the exporter downloads and opens each one.
-    public let attachments: [GroupDocAttachment]
+    public var attachments: [GroupDocAttachment]
 
     public init(title: String, fileExtension: String, text: String, attachments: [GroupDocAttachment] = []) {
         self.title = title
@@ -526,6 +569,7 @@ public struct GroupDocReplay: Equatable, Sendable {
         var comments: [GroupDocComment] = []
         var accepted = Set<String>()
         var sanitizedEvents: [SharedRoomEvent] = []
+        var deletedComments = Set<String>()
 
         func level(of sender: String) -> Int? {
             levels[sender] ?? levels.first(where: { $0.key.lowercased() == sender.lowercased() })?.value
@@ -572,6 +616,23 @@ public struct GroupDocReplay: Equatable, Sendable {
                     continue
                 }
                 let msgtype = history.messageTypes[eventID]
+                // Highlights and notes on the words. The module that shows them says who may remove one.
+                if GroupDocMarkKind.isMark(body) {
+                    accepted.insert(eventID)
+                    sanitizedEvents.append(event)
+                    continue
+                }
+                if msgtype == SharedRoomMarker.groupDocComment || msgtype == nil,
+                   let change = GroupCommentChange.decode(body) {
+                    guard !hasUncoveredGap, change.apply(to: &comments, sender: sender, level: senderLevel) else {
+                        refused += 1
+                        continue
+                    }
+                    accepted.insert(eventID)
+                    if change.action == .delete { deletedComments.insert(change.event) }
+                    sanitizedEvents.append(event)
+                    continue
+                }
                 if msgtype == SharedRoomMarker.groupDocComment {
                     guard let comment = GroupDocCommentPost.decode(body) else {
                         refused += 1
@@ -712,7 +773,7 @@ public struct GroupDocReplay: Equatable, Sendable {
                         id: eventID, targetID: copy.targetID, author: sender, date: date, text: copy.text,
                         origin: copy.room.flatMap { room in
                             copy.event.map { GroupDocComment.Origin(room: room, event: $0, author: copy.author, date: copy.date) }
-                        }
+                        }, resolved: copy.resolved
                     ))
                     accepted.insert(eventID)
 
@@ -739,6 +800,14 @@ public struct GroupDocReplay: Equatable, Sendable {
         }
 
         refused += held.count
+        // List hosts also read the sanitized event stream for legacy comments. A deleted
+        // original must not be copied into the next owner's room during handover.
+        if !deletedComments.isEmpty {
+            sanitizedEvents.removeAll {
+                if case .post(let id, _, _, _) = $0 { return deletedComments.contains(id) }
+                return false
+            }
+        }
         var sanitized = SharedRoomHistory(events: sanitizedEvents, members: history.members, isEncrypted: true)
         sanitized.reachedStart = history.reachedStart
         sanitized.messageTypes = history.messageTypes
@@ -804,5 +873,37 @@ public struct GroupDocReplay: Equatable, Sendable {
             }
         }
         return true
+    }
+}
+
+/// A doc's words on their way into a group.
+public struct GroupDocText: Identifiable, Equatable, Sendable {
+    public let id = UUID()
+    public let title: String
+    public let text: String
+    /// The photos the words show, still unsealed. They're sealed under new keys for the group.
+    public let photos: [GroupDocPhoto]
+    /// What can't come along, said before the person taps.
+    public let leftOut: [String]
+    /// The doc the words come from, whose marks are the person's own.
+    public var source: UUID?
+    /// Only once they've said so do their marks go where others read them.
+    public var sharesMarks = false
+    public init(title: String, text: String, photos: [GroupDocPhoto] = [], leftOut: [String] = []) {
+        self.title = title
+        self.text = text
+        self.photos = photos
+        self.leftOut = leftOut
+    }
+}
+
+public struct GroupDocPhoto: Equatable, Sendable {
+    public let id: UUID
+    public let data: Data
+    public let isPNG: Bool
+    public init(id: UUID, data: Data, isPNG: Bool) {
+        self.id = id
+        self.data = data
+        self.isPNG = isPNG
     }
 }

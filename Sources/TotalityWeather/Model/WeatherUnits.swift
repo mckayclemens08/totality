@@ -94,7 +94,15 @@ enum WeatherClock {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = zone
         formatter.dateFormat = "h a"
-        return formatter.string(from: date).lowercased()
+        return formatter.string(from: date)
+    }
+
+    static func shortHour(_ date: Date, in zone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = zone
+        formatter.dateFormat = "h"
+        return formatter.string(from: date)
     }
 
     static func time(_ date: Date, in zone: TimeZone) -> String {
@@ -102,7 +110,7 @@ enum WeatherClock {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = zone
         formatter.dateFormat = "h:mm a"
-        return formatter.string(from: date).lowercased()
+        return formatter.string(from: date)
     }
 
     /// "Today", or a short weekday such as "Sat".

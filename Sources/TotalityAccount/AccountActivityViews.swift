@@ -13,7 +13,7 @@ enum ActivityMetric {
     }
     var module: ModuleID { self == .reading ? .reader : .player }
     var openTitle: String { self == .reading ? "Open Reader" : "Open Music" }
-    var icon: String { self == .reading ? "book" : "waveform" }
+    var icon: String { ModuleMark.icon(module) }
 
     func total(_ day: AccountActivity.Day?) -> Double {
         guard let day else { return 0 }
@@ -101,7 +101,7 @@ struct AccountActivityCard: View {
                                 .font(Typeface.headline)
                                 .accessibilityHidden(true)
                         }
-                        SectionLabel(metric.title)
+                        SectionLabel(metric.title, sentenceCase: true)
                             .lineLimit(nil)
                             .fixedSize(horizontal: false, vertical: true)
                             .layoutPriority(1)

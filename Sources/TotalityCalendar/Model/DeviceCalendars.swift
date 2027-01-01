@@ -73,6 +73,48 @@ public extension DeviceCalendarSource {
     func events(externalID: String, calendarIDs: Set<String>) -> [DeviceEvent] { [] }
 }
 
+/// This iPhone's calendars as one account sees them. iOS allows the app as a whole, so each account on it
+/// turns them on for itself, and until then they read as never asked.
+public final class AccountDeviceCalendars: DeviceCalendarSource, @unchecked Sendable {
+    private static let key = "calendar.showsDeviceCalendars"
+    private static let claimedKey = "calendar.deviceCalendarsClaimed"
+    private let system: any DeviceCalendarSource
+    private let account: UserDefaults
+
+    /// Allowed before the choice was each account's own: the first account to open keeps them, once.
+    /// `device` is the settings the whole iPhone shares.
+    public init(_ system: any DeviceCalendarSource, account: UserDefaults, device: UserDefaults = .standard) {
+        self.system = system
+        self.account = account
+        guard !device.bool(forKey: Self.claimedKey) else { return }
+        device.set(true, forKey: Self.claimedKey)
+        if system.access() == .allowed { account.set(true, forKey: Self.key) }
+    }
+
+    private var isOn: Bool { account.bool(forKey: Self.key) }
+
+    public func access() -> DeviceCalendarAccess {
+        let allowed = system.access()
+        return allowed == .allowed && !isOn ? .notAsked : allowed
+    }
+
+    public func requestAccess() async -> Bool {
+        let allowed = await system.requestAccess()
+        if allowed { account.set(true, forKey: Self.key) }
+        return allowed
+    }
+
+    public func calendars() -> [DeviceCalendar] { isOn ? system.calendars() : [] }
+
+    public func events(from start: Date, to end: Date, calendarIDs: Set<String>) -> [DeviceEvent] {
+        isOn ? system.events(from: start, to: end, calendarIDs: calendarIDs) : []
+    }
+
+    public func events(externalID: String, calendarIDs: Set<String>) -> [DeviceEvent] {
+        isOn ? system.events(externalID: externalID, calendarIDs: calendarIDs) : []
+    }
+}
+
 /// EventKit's store has no concurrency annotations, but Apple documents it as safe across threads.
 public final class SystemCalendarSource: DeviceCalendarSource, @unchecked Sendable {
     private let store = EKEventStore()

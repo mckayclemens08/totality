@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import TotalityCore
+@testable import TotalityReader
 @testable import TotalityGroups
 
 @MainActor
@@ -51,7 +52,44 @@ import TotalityCore
 }
 
 @MainActor
-@Suite struct RemovalTwoUserTests {
+@Suite(ScratchFolder()) struct RemovalTwoUserTests {
+    @Test func homeDismissesOnlyTheDisplayedRemoval() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        var ids: [String] = []
+        for name in ["Studio North", "Trail Crew"] {
+            let id = try #require(await owner.create(name: name, template: .empty, showStatus: false))
+            #expect(try await owner.invite("ana", as: .member, to: #require(owner.group(id))))
+            ids.append(id)
+        }
+        rooms.me = "ana"
+        for id in ids { try await rooms.accept(id) }
+        let root = ScratchFolder.root.appending(path: UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let member = GroupsModel(rooms: rooms, defaults: defaults, accountID: UUID(), cacheRoot: root)
+        await member.load()
+        #expect(GroupRemovalNotice(model: member) == nil)
+        rooms.me = "mckay"
+        for id in ids { try await rooms.remove("ana", from: id) }
+        rooms.me = "ana"
+        await member.load()
+        let first = try #require(GroupRemovalNotice(model: member))
+        await member.load()
+        #expect(GroupRemovalNotice(model: member)?.removal.id == first.removal.id)
+        first.dismiss()
+        let second = try #require(GroupRemovalNotice(model: member))
+        #expect(Set([first.removal.room, second.removal.room]) == Set(ids))
+        first.dismiss()
+        #expect(member.removals.count == 1)
+        second.dismiss()
+        #expect(GroupRemovalNotice(model: member) == nil)
+    }
+
     @Test func kickUsesCachedNameAndDismissalBelongsToOneAccount() async throws {
         let rooms = FakeRooms()
         let owner = GroupsModel(rooms: rooms)
@@ -60,7 +98,7 @@ import TotalityCore
         rooms.me = "ana"
         try await rooms.accept(room)
         let account = UUID(), other = UUID()
-        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = ScratchFolder.root.appending(path: UUID().uuidString)
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer {
@@ -118,7 +156,7 @@ import TotalityCore
 
     @Test func closeClearsNamesAndCardsBeforeSwitchingAccounts() async throws {
         let rooms = FakeRooms()
-        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = ScratchFolder.root.appending(path: UUID().uuidString)
         let account = UUID()
         let file = root.appending(path: "Totality/Accounts/\(account.uuidString.lowercased())/group-names.json")
         let legacy = root.appending(path: "group-names-\(account.uuidString).json")
@@ -144,7 +182,7 @@ import TotalityCore
     }
 
     @Test func accountSwitchWithoutAnOpenModelOnlyClearsPreviousAccount() throws {
-        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = ScratchFolder.root.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let previous = UUID(), next = UUID()
         for account in [previous, next] {
@@ -159,7 +197,7 @@ import TotalityCore
 
     @Test func failedDismissalRetriesTheSameSave() async throws {
         let rooms = FakeRooms()
-        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = ScratchFolder.root.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let account = UUID()
         let file = GroupsModel.namesURL(for: account, in: root)
@@ -216,7 +254,88 @@ import TotalityCore
 
 /// Batch 13: the owner restricts a doc from the Access screen and a second account loses, then regains, it.
 @MainActor
-@Suite struct DocAccessTwoUserTests {
+@Suite struct OwnWritingTwoUserTests {
+    /// A member opens your writing and sees its photo; someone outside can't open it at all.
+    @Test func aMemberSeesThePhotoAndAnOutsiderSeesNothing() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = [.reader: ReaderGroupDocHost()]
+        let room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try g(owner, room)))
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(await owner.topUpDocPool(in: try g(owner, room)))
+        let photo = GroupDocPhoto(id: UUID(), data: Data("a picture of the camp".utf8), isPNG: true)
+        let writing = GroupDocText(title: "Trip plan", text: "![Photo](totality-photo:\(photo.id.uuidString.lowercased()))", photos: [photo])
+        let docRoom = try #require(await owner.createDoc(writing, in: try g(owner, room)))
+
+        rooms.me = "priya"
+        try await rooms.accept(docRoom)
+        let member = GroupsModel(rooms: rooms)
+        member.docHosts = owner.docHosts
+        await member.load()
+        let doc = try #require(member.group(room)?.docs.first { $0.room == docRoom })
+        let state = try await member.openDocState(doc, in: try g(member, room)).state
+        let shared = SharedDocState.build(room: doc.room, history: state.replay.sanitizedHistory)
+        let record = try #require(shared.photos[photo.id])
+        let opened = try await record.opened { try #require(rooms.uploadedBlobs[$0]) }
+        #expect(opened.data == photo.data)
+
+        rooms.me = "zed"
+        let outsider = GroupsModel(rooms: rooms)
+        await #expect(throws: (any Error).self) { try await outsider.openDocState(doc, in: try g(member, room)) }
+    }
+}
+
+@MainActor @Suite(ScratchFolder()) struct DocAccessTwoUserTests {
+    @Test func offlinePermissionsAreForTheManagerOnlyAndDisappearOnRemoval() async throws {
+        let rooms = FakeRooms()
+        let account = UUID(), directory = ScratchFolder.root.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = try ContentRootKey.generate()
+        let store = SavedSnapshotStore.encrypted(rootKey: key, account: account.uuidString, baseDirectory: directory)
+        let owner = GroupsModel(rooms: rooms, accountID: account)
+        owner.snapshotStore = store
+        owner.savedIsRead = true
+        owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
+        let room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try g(owner, room)))
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(await owner.topUpDocPool(in: try g(owner, room)))
+        let id = try #require(await owner.createHostedDoc(kind: .reader, title: "Route notes", in: try g(owner, room)))
+        await owner.load()
+        let group = try g(owner, room)
+        let doc = try #require(group.docs.first { $0.room == id })
+        await owner.loadDocs(in: group)
+        let snapshot = try await owner.docAccessSnapshot(doc, in: group)
+        owner.rememberAccess(snapshot, in: group)
+        await owner.savingSaved?.value
+        rooms.unavailableReason = "Offline"
+        let reopened = GroupsModel(rooms: rooms, accountID: account)
+        reopened.snapshotStore = store
+        await reopened.restoreSaved()
+        let saved = try #require(reopened.savedGroup(room))
+        let rows = try #require(reopened.lastAccess(doc, in: saved))
+        #expect(rows.first { $0.role == .member }?.level == snapshot.access(for: .member))
+        #expect(!reopened.canManageAccess(of: doc, in: saved, accessLevel: 100))
+
+        let other = GroupsModel(rooms: rooms, accountID: UUID())
+        other.snapshotStore = store
+        await other.restoreSaved()
+        #expect(other.lastAccess(doc, in: saved) == nil)
+        rooms.rooms[id]?.joined.remove("mckay")
+        let removed = GroupsModel(rooms: rooms, accountID: account)
+        removed.snapshotStore = store
+        await removed.restoreSaved()
+        #expect(removed.savedGroups[room]?.accessRows?[id] == nil)
+        await removed.savingSaved?.value
+    }
+
     @Test("Owner removes a member from one doc, then restores group access")
     func ownerRestrictsAndRestores() async throws {
         let rooms = FakeRooms()
@@ -607,6 +726,45 @@ private struct ExportTwoUserMissing: Error {}
         #expect(member.agentRequests(in: theirs).count == 1)
     }
 
+    @Test("A standing grant answers only near windows, and three a day from one member")
+    func standingGrantIsLimited() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try #require(owner.group(room))))
+        rooms.me = "priya"
+        let member = GroupsModel(rooms: rooms)
+        await member.load()
+        await member.accept(try #require(member.invites.first))
+        member.busyTimes = { _, _ in [] }
+        await member.setStandingShare(true, in: try #require(member.group(room)))
+        rooms.me = "mckay"
+        await owner.load()
+        let group = try #require(owner.group(room))
+
+        func ask(_ title: String, days: Double) async throws {
+            rooms.me = "mckay"
+            let window = DateInterval(start: FreeBusy.quarterHour(atOrAfter: Date().addingTimeInterval(days * 86_400)), duration: 3600)
+            try await owner.startAgentJob(title: title, window: window, minutes: 30, people: ["priya"], includeMe: false, in: group)
+            rooms.me = "priya"
+            await member.load()
+        }
+        func waiting() -> [String] {
+            member.group(room).map { member.agentRequests(in: $0).map(\.title) } ?? []
+        }
+
+        try await ask("Next year", days: 70)
+        #expect(waiting() == ["Next year"])
+        for title in ["One", "Two", "Three", "Four"] { try await ask(title, days: 2) }
+        #expect(waiting() == ["Next year", "Four"])
+        await member.load()
+        #expect(waiting() == ["Next year", "Four"])
+        // A tap still answers either.
+        let theirs = try #require(member.group(room))
+        try await member.answer(try #require(member.agentRequests(in: theirs).last), with: .once, in: theirs)
+        #expect(waiting() == ["Next year"])
+    }
+
     @Test("Two-user live: free/busy search between two iPhones", .disabled("Waits for the second account on another iPhone."))
     func live() {}
 }
@@ -660,4 +818,279 @@ private struct ExportTwoUserMissing: Error {}
     @Test("Two-user live: hand a group over, close the new owner's app halfway, and finish",
           .disabled("Waits for the second account on another iPhone."))
     func live() {}
+}
+
+@MainActor
+@Suite(ScratchFolder()) struct OfflineDocsTwoUserTests {
+    @Test func replayRejectsForgedCommentChangesEvenFromOwnerAndRevokedAuthor() throws {
+        let add = try GroupDocCommentPost(text: "Bring the permit").encoded()
+        let replace = try GroupCommentChange(.edit, event: "comment", text: "Forged").encoded()
+        let delete = try GroupCommentChange(.delete, event: "comment").encoded()
+        var history = SharedRoomHistory(events: [
+            .roles(["ana": 100, "sam": 50]),
+            .post(id: "comment", sender: "sam", date: .now, body: add),
+            .post(id: "forge", sender: "ana", date: .now, body: replace),
+            .post(id: "remove", sender: "ana", date: .now, body: delete),
+            .roles(["ana": 100, "sam": 0]),
+            .post(id: "late", sender: "sam", date: .now, body: replace)
+        ], members: [], isEncrypted: true)
+        for id in ["comment", "forge", "remove", "late"] { history.messageTypes[id] = SharedRoomMarker.groupDocComment }
+        let replay = GroupDocReplay.replay(history, owner: "ana")
+        #expect(replay.comments.map(\.text) == ["Bring the permit"])
+        #expect(replay.refused == 3)
+    }
+
+    #if DEBUG
+    @Test func directDocumentLaunchHasItsOwnReplayAndActionableReply() throws {
+        for page in ["gfile", "comments", "m-comment"] {
+            let model = DebugGroupsPreview.documentModel(page: page, state: "sample", host: StubGroupDocHost(docKind: .reader))
+            #expect(model.snapshotStore == nil)
+            #expect(model.docHosts[.reader] != nil)
+            let history = try #require(model.debugDocHistory)
+            let replay = GroupDocReplay.replay(history, owner: "mckay")
+            #expect(replay.isComplete)
+            #expect(replay.comments.first { $0.author == model.ownUsername && $0.resolved != true }?.id == "agree")
+            #expect(history.events.contains { event in
+                if case .post(_, _, _, let body) = event {
+                    return body.contains("[Lake Blanche]") && body.contains("Dana is typing here")
+                }
+                return false
+            })
+        }
+    }
+
+    @Test func trailNotesAreInMemoryAndNeverOpenARoom() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let directory = ScratchFolder.root.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        model.snapshotStore = .encrypted(rootKey: try ContentRootKey.generate(), account: "test", baseDirectory: directory)
+        model.savedIsRead = true
+        for page in ["comments", "gfile", "m-comment"] {
+            for state in ["sample", "empty", "failed", "loading", "offline"] {
+                model.applyDebugDocs(state: state, page: page)
+                await model.load()
+                let group = try #require(model.groups.first)
+                model.ensureDocPoolTopUp(in: group)
+                await model.loadDocs(in: group)
+                let history = try #require(model.debugDocHistory)
+                let notes = try #require(group.docs.first { $0.room == "!sample-doc-notes:totality.app" })
+                #expect(model.canManageAccess(of: notes, in: group, accessLevel: 100))
+                let snapshot = try await model.docAccessSnapshot(notes, in: group)
+                #expect(snapshot == GroupsModel.sampleDocAccess(notes, in: group))
+                #expect(GroupDocAccessLine.words(members: snapshot.access(for: .member), guests: snapshot.access(for: .guest)) == "Members can edit, guests can view")
+                let replay = GroupDocReplay.replay(history, owner: "mckay")
+                #expect(replay.isComplete)
+                #expect(replay.comments.count == (state == "empty" ? 0 : 3))
+                #expect(replay.comments.filter { $0.resolved == true }.count == (state == "empty" ? 0 : 1))
+            }
+        }
+        #expect(rooms.rooms.isEmpty)
+        #expect(rooms.historyReads.isEmpty)
+        #expect(rooms.accessCheckReads.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
+    #endif
+}
+
+extension OfflineDocsTwoUserTests {
+    @Test func sampleFixturesAndLaunchArgumentsAreDebugOnly() throws {
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        for (path, marker) in [
+            ("Sources/TotalityGroups/Model/GroupsDebugSample.swift", "static func trailNotes"),
+            ("Sources/TotalityGroups/Views/DebugGroupsPreview.swift", "func documentModel"),
+            ("App/Totality/RootView.swift", "debugDocumentSheet"),
+            ("Sources/TotalityReader/Sharing/ReaderGroupDocHost.swift", "sampleCaret"),
+            ("Sources/TotalityGroups/Views/GroupDocsView.swift", "private func samplePost"),
+            ("Sources/TotalityGroups/Model/GroupsModel+Access.swift", "static func sampleDocAccess"),
+            ("Sources/TotalityReader/Sharing/ReaderGroupDocHost.swift", "DebugSampleAssets.page"),
+            ("Sources/TotalityUI/GroupDocComments.swift", "DebugSampleAssets.page"),
+            ("App/Totality/InstantOpenSupport.swift", "let docPages ="),
+            ("App/Totality/RootView.swift", "groups?.applyDebugDocs"),
+            ("Sources/TotalityCalendar/Views/CalendarDebugSample.swift", "sampleTravel = 24"),
+            ("Sources/TotalityTasks/Views/TasksDebugSample.swift", "struct TasksSample"),
+            ("Sources/TotalityTasks/Model/SharedListsModel.swift", "static func sampleLists"),
+            ("Sources/TotalityTasks/Database/DatabaseSample.swift", "static func gardenHistory")
+        ] {
+            let source = try String(contentsOf: repo.appending(path: path), encoding: .utf8)
+            var conditions: [String] = []
+            var found = false
+            for line in source.components(separatedBy: .newlines) {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("#if ") { conditions.append(trimmed) }
+                if trimmed.hasPrefix("#else"), !conditions.isEmpty { conditions[conditions.count - 1] = trimmed }
+                if trimmed.hasPrefix("#endif"), !conditions.isEmpty { conditions.removeLast() }
+                if line.contains(marker) {
+                    found = true
+                    #expect(conditions.contains("#if DEBUG"))
+                }
+            }
+            #expect(found)
+        }
+    }
+}
+
+@MainActor
+@Suite struct MemberRightsTwoUserTests {
+    @Test func guestCannotInviteChangeRolesOrRemove() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
+        #expect(try await owner.invite("ana", as: .guest, to: #require(owner.group(room))))
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        let guest = GroupsModel(rooms: rooms)
+        await guest.load()
+        let group = try #require(guest.group(room))
+        let dana = try #require(group.members.first { $0.role == .owner })
+        #expect(guest.ownRole(in: group) == .guest)
+        #expect(!guest.canInvite(to: group))
+        #expect(await guest.invite("leo", as: .member, to: group) == false)
+        #expect(await guest.inviteWithRole("leo", to: group) == false)
+        #expect(await guest.give(.base(.member), to: dana, in: group) == false)
+        #expect(await guest.remove(dana, from: group) == false)
+        #expect(rooms.rooms[room]?.invited.contains("leo") == false)
+        #expect(rooms.rooms[room]?.joined.contains(dana.username) == true)
+    }
+
+    @Test func demotionBlocksCopyEvenBeforeTheSheetReloads() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
+        #expect(try await owner.invite("ana", as: .admin, to: #require(owner.group(room))))
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        let account = UUID()
+        let admin = GroupsModel(rooms: rooms, accountID: account, inviteKeyStore: LinkKeys())
+        await admin.load()
+        let group = try #require(admin.group(room))
+        let url = InviteLink.generate().urlString
+        let link = StoredCreatedInviteLink(id: UUID().uuidString, groupRoomId: room, role: "member",
+                                           maxUses: 5, usesCount: 1, authorityGeneration: 1,
+                                           expiresAt: .distantFuture, createdAt: .now, originalURL: url)
+        admin.inviteKeychain?.saveCreatedLink(link, account: account)
+        admin.loadInviteLinks(for: group)
+        #expect(await admin.copyableURL(for: link) == url)
+        rooms.me = "mckay"
+        try await rooms.setLevel(GroupRole.member.rawValue, for: "ana", in: room)
+        rooms.me = "ana"
+        #expect(await admin.copyableURL(for: link) == nil)
+        await admin.load()
+        #expect(admin.originalInviteURL(for: link.id) == nil)
+    }
+
+    @Test func linkDoesNotRestoreEarlierAdminPower() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
+        try await rooms.invite("ana", level: GroupRole.admin.rawValue, to: room)
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        #expect(await owner.makeLinkMember("ana", mxid: "@ana:usetotality.com", in: room) == true)
+        rooms.me = "ana"
+        let member = GroupsModel(rooms: rooms)
+        await member.load()
+        let group = try #require(member.group(room))
+        #expect(member.ownRole(in: group) == .member)
+        #expect(!member.canInvite(to: group))
+    }
+}
+
+/// Stage 5: the group's Ask page. Two people, one group, a fake server.
+@MainActor
+@Suite("Group Ask sharing: two users")
+struct GroupAskSharingTwoUserTests {
+    private func pair() async throws -> (FakeRooms, owner: GroupsModel, member: GroupsModel, room: String, DateInterval) {
+        let rooms = FakeRooms()
+        rooms.me = "mckay"
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try #require(owner.group(room))))
+        rooms.me = "priya"
+        let member = GroupsModel(rooms: rooms, defaults: UserDefaults(suiteName: "ask.\(UUID().uuidString)")!)
+        await member.load()
+        await member.accept(try #require(member.invites.first))
+        rooms.me = "mckay"
+        await owner.load()
+        let window = DateInterval(start: FreeBusy.quarterHour(atOrAfter: Date().addingTimeInterval(86_400)), duration: 4 * 3600)
+        return (rooms, owner, member, room, window)
+    }
+
+    private func ask(_ title: String, _ rooms: FakeRooms, _ owner: GroupsModel, _ member: GroupsModel, _ room: String,
+                     _ window: DateInterval) async throws -> AgentJob {
+        rooms.me = "mckay"
+        try await owner.startAgentJob(title: title, window: window, minutes: 30, people: ["priya"], includeMe: false,
+                                      in: try #require(owner.group(room)))
+        rooms.me = "priya"
+        await member.load()
+        let theirs = try #require(member.group(room))
+        let known = member.agentJobs(in: theirs) + member.agentRequests(in: theirs) + Array(member.agentBoards[room]?.jobs.values ?? [:].values)
+        return try #require(known.first { $0.title == title })
+    }
+
+    @Test("A request answered twice sends once, and the other person gets busy blocks with no names")
+    func answeredTwice() async throws {
+        let (rooms, owner, member, room, window) = try await pair()
+        member.busyTimes = { _, _ in
+            try? await Task.sleep(for: .milliseconds(50))
+            return [DateInterval(start: window.start, duration: 3600)]
+        }
+        var logged: [AgentActivity] = []
+        member.onAgentActivity = { logged.append($0) }
+        let job = try await ask("Gear swap", rooms, owner, member, room, window)
+        let group = try #require(member.group(room))
+        async let first: Void = member.answer(job, with: .once, in: group)
+        async let second: Void = member.answer(job, with: .once, in: group)
+        _ = try await (first, second)
+        #expect(member.agentActivity.filter { $0.kind == .shared }.count == 1)
+        #expect(logged.map(\.logLine) == ["Shared busy times with Trail Crew"])
+        rooms.me = "mckay"
+        await owner.load()
+        let theirs = try #require(owner.group(room))
+        let answered = try #require(owner.agentJobs(in: theirs).first)
+        #expect(answered.replies["priya"] == [DateInterval(start: window.start, duration: 3600)])
+        #expect(owner.openings(for: answered).first?.free == 1)
+        #expect(owner.openings(for: answered).allSatisfy { $0.slot.start >= window.start.addingTimeInterval(3600) && $0.slot.end <= window.end })
+    }
+
+    @Test("The group's switch shares busy times only while it's on, and turning it off mid-read sends nothing")
+    func switchGrantsAndRevokes() async throws {
+        let (rooms, owner, member, room, window) = try await pair()
+        member.busyTimes = { _, _ in [] }
+        let first = try await ask("One", rooms, owner, member, room, window)
+        let group = try #require(member.group(room))
+        #expect(member.grant(for: group) == nil)
+        #expect(member.agentRequests(in: group).map(\.id) == [first.id])
+        await member.setStandingShare(true, in: group)
+        #expect(member.grant(for: group) != nil)
+        #expect(member.agentRequests(in: group).isEmpty)
+
+        // Revoked while the calendar is still being read.
+        member.busyTimes = { [weak member] _, _ in
+            member?.revokeGrant(room)
+            return []
+        }
+        let sharedBefore = member.agentActivity.filter { $0.kind == .shared }.count
+        _ = try await ask("Two", rooms, owner, member, room, window)
+        #expect(member.grant(for: group) == nil)
+        #expect(member.agentRequests(in: group).map(\.title) == ["Two"])
+        #expect(member.agentActivity.filter { $0.kind == .shared }.count == sharedBefore)
+
+        await member.setStandingShare(false, in: group)
+        #expect(member.agentActivity.filter { $0.kind == .revoked }.count == 1)
+    }
+
+    @Test("Focusing and event names never go into an automatic answer")
+    func focusStaysOut() async throws {
+        let (rooms, owner, member, room, window) = try await pair()
+        member.busyTimes = { _, _ in [] }
+        member.focusingUntil = { window.end }
+        await member.setStandingShare(true, in: try #require(member.group(room)))
+        _ = try await ask("Quiet", rooms, owner, member, room, window)
+        rooms.me = "mckay"
+        await owner.load()
+        let group = try #require(owner.group(room))
+        #expect(owner.agentJobs(in: group).first?.replies["priya"] == [])
+    }
 }

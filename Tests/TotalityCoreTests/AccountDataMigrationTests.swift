@@ -20,9 +20,9 @@ final class ListedKeys: ListableKeyStore, @unchecked Sendable {
 }
 
 /// An install from before content was per account moves, whole and still readable, to its owner.
-@Suite struct AccountDataMigrationTests {
+@Suite(ScratchFolder()) struct AccountDataMigrationTests {
     let owner = "account-mckay"
-    let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let base = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
     let content = ListedKeys()
     let google = ListedKeys()
 

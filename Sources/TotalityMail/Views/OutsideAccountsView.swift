@@ -6,7 +6,7 @@ import TotalityUI
 /// Google's own sign-in page, in the system's sign-in sheet. It shares Safari's sign-ins, so someone
 /// already signed in to Google there just picks their account.
 @MainActor
-private func webSignIn(_ session: WebAuthenticationSession) -> OutsideWebSignIn {
+func webSignIn(_ session: WebAuthenticationSession) -> OutsideWebSignIn {
     { page, scheme in
         try await session.authenticate(using: page, callbackURLScheme: scheme, preferredBrowserSession: .shared)
     }
@@ -20,6 +20,7 @@ struct OutsideAccountsView: View {
 
     @State private var adding = false
     @State private var removing: OutsideAccount?
+    @State private var renewing: OutsideAccount?
     /// What else removing `removing` ends, found before the question is asked.
     @State private var removingAlsoEnds: Set<GoogleUse> = []
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
@@ -68,6 +69,9 @@ struct OutsideAccountsView: View {
                 #if os(macOS)
                 .frame(minWidth: Space.s8 * 7, minHeight: Space.s8 * 7)
                 #endif
+        }
+        .sheet(item: $renewing) { account in
+            OutsideRenewView(model: model, account: account) { renewing = nil }
         }
         .confirmationDialog("Remove \(removing?.address ?? "this account")?", isPresented: isRemoving, titleVisibility: .visible, presenting: removing) { account in
             Button("Remove account", role: .destructive) {
@@ -130,6 +134,16 @@ struct OutsideAccountsView: View {
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
+            if account.provider == .gmail {
+                HeaderPill("Sign in again") {
+                    let signIn = webSignIn(webAuthenticationSession)
+                    Task { await model.allowChanges(account, signingIn: signIn) }
+                }
+                .disabled(isBusy)
+            } else {
+                HeaderPill("Sign in again") { renewing = account }
+                    .disabled(isBusy)
+            }
             if account.provider == .gmail, GmailPushSettings.shared.isOn, GmailWatchBook.shared.needsAllow(account.id) {
                 Text(OutsideWording.instantNeedsAllow)
                     .font(Typeface.caption)
@@ -181,6 +195,89 @@ struct OutsideAccountsView: View {
 
     private var isRemoving: Binding<Bool> {
         Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })
+    }
+}
+
+/// Where the provider makes an app password, and its help.
+private struct AppPasswordLinks: View {
+    let provider: OutsideProvider
+
+    var body: some View {
+        if let page = provider.appPasswordPage {
+            Link(destination: page) {
+                Label("Make an app password", systemImage: "key")
+                    .font(Typeface.callout)
+                    .padding(Space.s4)
+                    .frame(maxWidth: .infinity)
+            }
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
+        }
+        if let help = provider.appPasswordHelp {
+            Link("Apple's help on app passwords", destination: help)
+                .font(Typeface.caption)
+        }
+    }
+}
+
+/// A new app password for an account already here. Its address can't change, and its mail stays.
+struct OutsideRenewView: View {
+    let model: OutsideAccountsModel
+    let account: OutsideAccount
+    let onDone: () -> Void
+
+    @State private var password = ""
+    @State private var problem: String?
+
+    private var isBusy: Bool { model.busy.contains(account.id) }
+
+    var body: some View {
+        let theme = Theme.current
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    Text(account.address)
+                        .font(Typeface.headline)
+                        .foregroundStyle(theme.textPrimary.color)
+                    AppPasswordLinks(provider: account.provider)
+                    SecureField("App password", text: $password, prompt: .prompt("App password"))
+                        .autocorrectionDisabled()
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .raisedField()
+                        .disabled(isBusy)
+                        .onSubmit(save)
+                    if let problem {
+                        Text(problem)
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.danger.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if isBusy { ProgressView("Checking with \(account.provider.name)…").font(Typeface.caption) }
+                }
+                .padding(Space.s4)
+            }
+            .background(Backdrop())
+            .sheetHeader("Sign in again", close: "Cancel", isCloseDisabled: isBusy, onClose: close) {
+                HeaderPill("Sign in", isProminent: true, action: save).disabled(isBusy || password.isEmpty)
+            }
+        }
+        .tint(theme.accent.color)
+        .onDisappear { password = "" }
+    }
+
+    private func save() {
+        guard !isBusy, !password.isEmpty else { return }
+        let secret = password
+        problem = nil
+        Task {
+            problem = await model.renew(account, appPassword: secret)
+            if problem == nil { close() }
+        }
+    }
+
+    private func close() {
+        password = ""
+        onDone()
     }
 }
 
@@ -270,19 +367,7 @@ struct OutsideAddAccountView: View {
 
     @ViewBuilder
     private var appPasswordFields: some View {
-        if let page = provider.appPasswordPage {
-            Link(destination: page) {
-                Label("Make an app password", systemImage: "key")
-                    .font(Typeface.callout)
-                    .padding(Space.s4)
-                    .frame(maxWidth: .infinity)
-            }
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
-        }
-        if let help = provider.appPasswordHelp {
-            Link("Apple's help on app passwords", destination: help)
-                .font(Typeface.caption)
-        }
+        AppPasswordLinks(provider: provider)
         field {
             TextField("Address", text: $address, prompt: .prompt("Address"))
                 .textContentType(.emailAddress)

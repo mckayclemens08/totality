@@ -11,6 +11,8 @@ port = 8008
 
 # Accounts come only from Totality sign-in, once that's wired up. Nobody can register here directly.
 allow_registration = false
+# People sign in with the account server's one-minute passes, never a password.
+login_with_password = false
 
 # Phase 2 is closed, so this server talks to no other Matrix server yet.
 allow_federation = false

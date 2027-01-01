@@ -208,6 +208,8 @@ struct BacklinksSheet: View {
 struct TagBrowserSheet: View {
     let model: ReaderModel
     var currentItem: ReaderItem? = nil
+    /// The tag the list opens on; the first one otherwise.
+    var startTag: String? = nil
 
     private enum Phase {
         case loading
@@ -333,7 +335,7 @@ struct TagBrowserSheet: View {
             do {
                 let loaded = try await model.allTags()
                 phase = .loaded(loaded)
-                if selectedTagKey == nil { selectedTagKey = loaded.first?.key }
+                if selectedTagKey == nil { selectedTagKey = startTag ?? loaded.first?.key }
             } catch is CancellationError {
                 // Sheet closed before loading completed.
             } catch {
@@ -363,6 +365,9 @@ struct VersionHistorySheet: View {
     }
 
     @State private var phase = Phase.loading
+    @State private var shown: DocVersion?
+    @State private var restoring: DocVersion?
+    @State private var restoreFailed = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -382,30 +387,71 @@ struct VersionHistorySheet: View {
                     ReaderMessage(
                         systemImage: "clock.arrow.circlepath",
                         title: "No earlier versions yet",
-                        detail: "Versions are sealed, and stay on this device."
+                        detail: "Versions are sealed and sync across your devices."
                     )
                 case .loaded(let versions):
                     List {
-                        ForEach(versions) { version in
-                            NavigationLink {
-                                VersionView(item: item, version: version, model: model) {
-                                    await onRestored()
-                                    dismiss()
-                                }
-                            } label: {
-                                VersionRow(version: version, current: item)
-                            }
-                            .glassGroupRow(GlassGroupPosition(version, in: versions))
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            Text("Now").font(Typeface.headline)
+                            Text("You").font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
                         }
-                        ListNote("Versions are sealed and kept on this device. Recent ones are all here. Further back, fewer are kept.")
+                        .glassGroupRow(.first)
+                        ForEach(versions) { version in
+                            HStack(spacing: Space.s2) {
+                                Button { shown = version } label: {
+                                    VersionRow(version: version, current: item)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                HeaderPill("Restore") { restoring = version }
+                            }
+                            .glassGroupRow(version.id == versions.last?.id ? .last : .middle)
+                        }
+                        ListNote("Versions are sealed and sync across your devices. Recent ones are all here. Further back, fewer are kept.")
                     }
                     .contentMargins(.top, Space.s4, for: .scrollContent)
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Backdrop())
-            .sheetHeader("Version history", close: "Done", onClose: { dismiss() })
+            .safeAreaInset(edge: .top) {
+                ModuleHeader("Versions", backTitle: "Back", onBack: { dismiss() }) { EmptyView() }
+                    .padding(.horizontal, Space.s4)
+                    .padding(.top, Space.s2)
+            }
+            #if os(iOS)
+            .toolbar(.hidden, for: .navigationBar)
+            #endif
+            .navigationDestination(item: $shown) { version in
+                VersionView(item: item, version: version, model: model) {
+                    await onRestored()
+                    dismiss()
+                }
+            }
+            .confirmationDialog(
+                "Restore this version?", isPresented: Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } }),
+                titleVisibility: .visible, presenting: restoring
+            ) { version in
+                Button("Restore") {
+                    Task {
+                        if await model.restoreVersion(version, of: item.id) {
+                            await onRestored()
+                            dismiss()
+                        } else {
+                            restoreFailed = true
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("What the doc says now is kept as a version first.")
+            }
+            .alert("That version couldn't be restored", isPresented: $restoreFailed) {
+                Button("OK", role: .cancel) {}
+            }
         }
         .task {
             do {
@@ -417,8 +463,9 @@ struct VersionHistorySheet: View {
     }
 
     static func detail(_ version: DocVersion, current: ReaderItem) -> String {
-        let words = version.words == 1 ? "1 word" : "\(version.words.formatted()) words"
-        return version.title == current.title || version.title.isEmpty ? words : "\(words) · titled \(version.title)"
+        var parts = [version.author.flatMap { $0.isEmpty ? nil : $0 } ?? "You"]
+        if version.title != current.title && !version.title.isEmpty { parts.append("titled \(version.title)") }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -455,8 +502,8 @@ struct VersionRow: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s1) {
-            Text(version.savedAt.formatted(date: .abbreviated, time: .shortened))
-                .font(Typeface.body)
+            Text(VersionDate.label(version.savedAt))
+                .font(Typeface.headline)
                 .foregroundStyle(theme.textPrimary.color)
             Text(VersionHistorySheet.detail(version, current: current))
                 .font(Typeface.caption)

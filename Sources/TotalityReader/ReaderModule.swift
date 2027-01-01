@@ -85,7 +85,8 @@ extension ReaderModule: ReaderAttachmentSource {
         let (folders, items) = library.contents(of: folder?.id)
         var places = folders.map { ReaderPlace(id: $0.id, title: $0.displayTitle) }
         if folder == nil {
-            places += ((try? await drive?.drive.links()) ?? []).map {
+            let links = (try? await drive?.drive.links()) ?? []
+            places += links.filter { $0.file == nil }.map {
                 Self.place(of: DriveEntry(id: $0.folderID, name: $0.name, mime: DriveEntry.folderMime), account: $0.account)
             }
             places.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -94,7 +95,13 @@ extension ReaderModule: ReaderAttachmentSource {
                 Self.place(anywhere: GoogleDrive.mine, title: DrivePlace.myDrive.title, detail: accounts.count > 1 ? $0 : "Google Drive", account: $0)
             }
         }
-        return ReaderPage(folders: places, files: items.compactMap(Self.mailAttachment(for:)))
+        var attachments = items.compactMap(Self.mailAttachment(for:))
+        if folder == nil, let drive, let links = try? await drive.drive.links(), links.contains(where: { $0.file != nil }) {
+            let ids = Set(links.filter { $0.file != nil }.map(\.id))
+            attachments += ((try? await drive.drive.files()) ?? []).filter { ids.contains(GoogleDrive.key($0.account, $0.entry.id)) }
+                .compactMap(Self.mailAttachment(for:))
+        }
+        return ReaderPage(folders: places, files: attachments)
     }
 
     public func wholePage(in folder: ReaderPlace) async throws -> ReaderPage {
@@ -125,10 +132,23 @@ extension ReaderModule: ReaderAttachmentSource {
 
     private func contents(of file: DriveListedFile) async throws -> ReaderFile {
         guard let drive else { throw ReaderAttachmentError.missing }
-        let whole = try await drive.drive.shared(file, limit: drive.cacheLimit)
+        let whole = try await drive.drive.shared(file, limit: drive.effectiveLimit)
         // Someone else may have changed it while it was coming, so it's asked about again.
         if let item = Self.mailAttachment(for: file) { _ = try await listed(item) }
         return whole
+    }
+
+    public func writing(_ item: ReaderAttachment) async throws -> GroupDocText? {
+        guard let vault, item.makesPDF else { return nil }
+        do {
+            let opened = try await vault.writingNote(item.ref.id)
+            // The Journal never leaves.
+            guard opened.item.journal == nil else { throw ReaderAttachmentError.missing }
+            return GroupDocText.ofWriting(
+                title: opened.item.displayTitle, text: opened.text, photos: opened.photos, source: opened.item.id)
+        } catch ReaderError.notFound {
+            throw ReaderAttachmentError.missing
+        }
     }
 
     public func copy(_ item: ReaderAttachment) async throws -> URL {
@@ -144,7 +164,11 @@ extension ReaderModule: ReaderAttachmentSource {
                 let whole = try await contents(of: file)
                 try await Task.detached { try whole.write(to: place) }.value
             } else if item.makesPDF {
+                #if os(iOS)
                 try await mailAttachment(item, maxBytes: ReaderAttachment.largest).write(to: place, options: .completeFileProtectionUnlessOpen)
+                #else
+                try await mailAttachment(item, maxBytes: ReaderAttachment.largest).write(to: place)
+                #endif
             } else {
                 let file = try await vault.attachmentFile(item)
                 try await Task.detached { try file.write(to: place) }.value
@@ -156,6 +180,22 @@ extension ReaderModule: ReaderAttachmentSource {
             if let problem = error as? DriveProblem, problem == .offline || problem == .unreachable { throw URLError(.notConnectedToInternet) }
             throw error as? ReaderError == .notFound ? ReaderAttachmentError.missing : error
         }
+    }
+
+    /// A Drive file is asked about as it is now.
+    public func original(_ id: UUID) async throws -> ReaderAttachment? {
+        if let file = try await drive?.drive.current(id) { return Self.mailAttachment(for: file) }
+        guard let vault else { throw ReaderError.closed }
+        return try await vault.mailAttachments().first { $0.id == id }
+    }
+
+    /// One listing of the library, however many are asked about.
+    public func stamps(of items: [ReaderAttachment]) async throws -> [UUID: String] {
+        guard let vault else { throw ReaderError.closed }
+        let edited = Dictionary(try await vault.list().items.map { ($0.id, $0.updatedAt) }, uniquingKeysWith: { first, _ in first })
+        return Dictionary(items.map {
+            ($0.id, "\($0.byteCount)/\($0.revision ?? "")/\(edited[$0.id].map { String(Int($0.timeIntervalSince1970 * 1000)) } ?? "")")
+        }, uniquingKeysWith: { first, _ in first })
     }
 
     public func mailAttachment(_ item: ReaderAttachment, maxBytes: Int) async throws -> Data {
@@ -208,7 +248,7 @@ extension ReaderModule {
 
 extension ReaderModule: ModuleSearcher {
     public func search(_ query: String) async throws -> [SearchHit] {
-        try await vault?.search(query).map { hit in
+        try await vault?.homeSearch(query).map { hit in
             SearchHit(
                 module: .reader, itemID: hit.item.id.uuidString, title: hit.item.displayTitle,
                 detail: hit.item.detail, snippet: hit.snippet, date: hit.item.updatedAt

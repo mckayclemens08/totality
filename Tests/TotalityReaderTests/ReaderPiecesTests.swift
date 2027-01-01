@@ -6,26 +6,67 @@ import Testing
 import TotalityCore
 @testable import TotalityReader
 
-/// Everything these tests write goes in one folder for this run, removed when the run ends, so big test
-/// files never pile up on the Mac.
-private let scratchRoot: URL = {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("reader-pieces-tests-\(ProcessInfo.processInfo.processIdentifier)")
-    atexit { removeScratch() }
-    return root
-}()
+@Suite struct ScratchFolderTests {
+    private struct Stop: Error {}
 
-private func removeScratch() {
-    try? FileManager.default.removeItem(at: scratchRoot)
+    @Test("A nested folder is removed and the test keeps its own folder", ScratchFolder())
+    func nestedCleanup() async throws {
+        let outer = ScratchFolder.root
+        let place = Place()
+        try await ScratchFolder.with {
+            let inner = ScratchFolder.root
+            #expect(inner != outer)
+            place.set(inner)
+            let child = inner.appendingPathComponent("cache", isDirectory: true)
+            try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+            try Data(count: 1).write(to: child.appendingPathComponent("item"))
+        }
+        let removed = try #require(place.url)
+        #expect(!FileManager.default.fileExists(atPath: removed.path))
+        #expect(ScratchFolder.root == outer)
+        #expect(FileManager.default.fileExists(atPath: outer.path))
+    }
+
+    @Test("Each test's folder goes when it ends, thrown or not, with others running beside it")
+    func cleansUp() async throws {
+        let seen = await withTaskGroup(of: URL?.self) { group in
+            for number in 0..<8 {
+                group.addTask {
+                    let place = Place()
+                    try? await ScratchFolder.with {
+                        let file = try scratch("file")
+                        place.set(file.deletingLastPathComponent())
+                        try Data(count: 1000).write(to: file)
+                        await Task.yield()
+                        if number.isMultiple(of: 2) { throw Stop() }
+                    }
+                    return place.url
+                }
+            }
+            return await group.reduce(into: [URL]()) { all, url in if let url { all.append(url) } }
+        }
+        #expect(Set(seen).count == 8)
+        for folder in seen { #expect(!FileManager.default.fileExists(atPath: folder.path)) }
+        #expect(throws: (any Error).self) { try scratch("outside a test") }
+    }
+
+    private final class Place: @unchecked Sendable {
+        private let lock = NSLock()
+        private var kept: URL?
+        func set(_ url: URL) { lock.withLock { kept = url } }
+        var url: URL? { lock.withLock { kept } }
+    }
 }
 
-private func scratch(_ name: String) -> URL {
-    try? FileManager.default.createDirectory(at: scratchRoot, withIntermediateDirectories: true)
-    return scratchRoot.appendingPathComponent(name)
+private func scratch(_ name: String) throws -> URL {
+    // Refused rather than put somewhere nobody cleans: give the suite the ScratchFolder trait.
+    guard let folder = ScratchFolder.current else { throw CocoaError(.fileNoSuchFile) }
+    return folder.appendingPathComponent(name)
 }
 
 /// A folder of real files, which pieces need.
 private func fileStore() throws -> FileBlobStore {
-    try FileBlobStore(directory: scratch("pieces-\(UUID().uuidString)"))
+    try FileBlobStore(directory: try scratch("pieces-\(UUID().uuidString)"))
 }
 
 /// Bytes that don't repeat, so a piece swapped for another can't pass for it.
@@ -42,7 +83,7 @@ private func varied(_ count: Int) -> Data {
 }
 
 private func plainFile(_ data: Data, named name: String) throws -> URL {
-    let folder = scratch("plain-\(UUID().uuidString)")
+    let folder = try scratch("plain-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let url = folder.appendingPathComponent(name)
     try data.write(to: url)
@@ -78,7 +119,7 @@ func makeScannedPDF(pages: [String], side: Int = 900) throws -> Data {
     return data as Data
 }
 
-@Suite struct ReaderPiecesTests {
+@Suite(ScratchFolder()) struct ReaderPiecesTests {
     let store: FileBlobStore
     let key: ContentRootKey
     let vault: ReaderVault
@@ -300,7 +341,7 @@ func makeScannedPDF(pages: [String], side: Int = 900) throws -> Data {
 
     @Test("Up to 5 GB is taken, and more is refused before anything is read")
     func theRealLimit() async throws {
-        let url = scratch("huge-\(UUID().uuidString).pdf")
+        let url = try scratch("huge-\(UUID().uuidString).pdf")
         FileManager.default.createFile(atPath: url.path, contents: nil)
         // Sparse, so nothing is really written.
         let handle = try FileHandle(forWritingTo: url)
@@ -333,7 +374,7 @@ func makeScannedPDF(pages: [String], side: Int = 900) throws -> Data {
 
     private func sealedReader(_ data: Data) throws -> ChunkedCipher.Reader {
         let id = UUID()
-        let output = scratch("whole-\(UUID().uuidString)")
+        let output = try scratch("whole-\(UUID().uuidString)")
         try ReaderFile(data: data).reseal(to: output, key: key.objectKey(for: id, purpose: .readerPieces), objectID: id)
         return try ChunkedCipher.Reader(file: output, key: key.objectKey(for: id, purpose: .readerPieces), objectID: id)
     }
@@ -342,12 +383,12 @@ func makeScannedPDF(pages: [String], side: Int = 900) throws -> Data {
 /// The object with its file copied, as a download would arrive.
 private func copiedObject(_ object: SealedObject) throws -> SealedObject {
     let file = try #require(object.bodyFile)
-    let landed = scratch("incoming-\(UUID().uuidString)")
+    let landed = try scratch("incoming-\(UUID().uuidString)")
     try FileManager.default.copyItem(at: file.url, to: landed)
     return SealedObject(id: object.id, kind: object.kind, meta: object.meta, bodyFile: try SealedFile(reading: landed))
 }
 
-@Suite struct ReaderPiecesTwoUserTests {
+@Suite(ScratchFolder()) struct ReaderPiecesTwoUserTests {
     let store: FileBlobStore
     let vault: ReaderVault
 
@@ -383,7 +424,7 @@ private final class TestKeys: KeyStore, @unchecked Sendable {
     func delete(_ name: String) throws { _ = lock.withLock { secrets.removeValue(forKey: name) } }
 }
 
-@Suite struct ReaderPiecesKeyMoveTests {
+@Suite(ScratchFolder()) struct ReaderPiecesKeyMoveTests {
     @Test("A change of key moves every piece file, in the library and in Recently deleted")
     func keyMove() async throws {
         let files = try fileStore()
@@ -416,18 +457,18 @@ private final class Heard: @unchecked Sendable {
     var all: [Double] { lock.withLock { values } }
 }
 
-@Suite struct ChunkedWriterTests {
+@Suite(ScratchFolder()) struct ChunkedWriterTests {
     let key = try! ContentRootKey.generate().objectKey(for: UUID(), purpose: .readerPieces)
     let id = UUID()
 
-    private func output() -> URL {
-        scratch("writer-\(UUID().uuidString)")
+    private func output() throws -> URL {
+        try scratch("writer-\(UUID().uuidString)")
     }
 
     @Test("Bytes that arrive in any sizes seal the same as a file read whole")
     func anySizes() throws {
         let data = varied(10_500)
-        let url = output()
+        let url = try output()
         let writer = try ChunkedCipher.Writer(to: url, plainLength: data.count, key: key, objectID: id, chunkSize: 1_000)
         var start = 0
         for size in [1, 999, 2_500, 3, 7_000] where start < data.count {
@@ -442,9 +483,9 @@ private final class Heard: @unchecked Sendable {
 
     @Test("More than the length, or less, is refused")
     func wrongLength() throws {
-        let over = try ChunkedCipher.Writer(to: output(), plainLength: 10, key: key, objectID: id, chunkSize: 4)
+        let over = try ChunkedCipher.Writer(to: try output(), plainLength: 10, key: key, objectID: id, chunkSize: 4)
         #expect(throws: CryptoError.malformedCiphertext) { try over.append(Data(count: 11)) }
-        let short = try ChunkedCipher.Writer(to: output(), plainLength: 10, key: key, objectID: id, chunkSize: 4)
+        let short = try ChunkedCipher.Writer(to: try output(), plainLength: 10, key: key, objectID: id, chunkSize: 4)
         try short.append(Data(count: 9))
         #expect(throws: CryptoError.malformedCiphertext) { try short.finish() }
     }

@@ -39,7 +39,8 @@ enum WritingPage {
             ("bg", theme.bg), ("surface", theme.surface), ("sunken", theme.highlight),
             ("text", theme.textPrimary), ("text2", theme.textSecondary), ("text3", theme.textTertiary),
             ("accent", theme.accent), ("highlight", theme.highlight), ("highlight-strong", theme.highlightStrong),
-            ("shadow-dark", theme.shadowDark),
+            ("shadow-dark", theme.shadowDark), ("chip", theme.chip),
+            ("teal", theme.teal), ("gold", theme.gold), ("plum", theme.plum),
         ]
         return Dictionary(uniqueKeysWithValues: colours.map { ("--tl-\($0.0)", css($0.1)) })
     }
@@ -48,7 +49,7 @@ enum WritingPage {
     static func variables(theme: Theme = .current) -> String {
         let sizes: [(String, CGFloat)] = [
             ("s1", Space.s1), ("s2", Space.s2), ("s3", Space.s3), ("s4", Space.s4),
-            ("gutter", Space.s4), ("hairline", Space.hairline), ("radius-sm", Radius.sm),
+            ("gutter", Space.s4), ("hairline", Space.hairline), ("radius-sm", Radius.sm), ("radius-card", Radius.card),
             // The same reading width as the Reader's other pages.
             ("width", Space.s8 * 10), ("end-space", Space.s8 * 2),
         ]
@@ -67,6 +68,36 @@ enum WritingPage {
         return ":root{" + (colourLines + sizeLines + typeLines).joined(separator: ";") + "}"
     }
 
+    /// Geist, handed to the page as bytes once it's up. The page's policy lets it load no font at all, and
+    /// that stays so: nothing here is a load.
+    static let fontScript = """
+        for (const [family, weight, style, data] of fonts) {
+          const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+          const face = new FontFace(family, bytes.buffer, { weight, style });
+          document.fonts.add(face);
+          await face.load();
+        }
+        return document.fonts.size;
+        """
+
+    static let fonts: [[String]] = [
+        ("TLGeist", "400", "normal", "Geist-Regular"), ("TLGeist", "400", "italic", "Geist-Italic"),
+        ("TLGeist", "500", "normal", "Geist-Medium"), ("TLGeist", "700", "normal", "Geist-Bold"),
+        ("TLGeistSerif", "400", "normal", "GeistSerif-Regular"),
+    ].compactMap { family, weight, style, file in
+        guard let folder = BundledFonts.folder,
+              let data = try? Data(contentsOf: folder.appendingPathComponent(file + ".ttf"))
+        else { return nil }
+        return [family, weight, style, data.base64EncodedString()]
+    }
+
+    /// Without them the page still opens, in the system's type.
+    @MainActor
+    static func loadFonts(_ view: WKWebView) async {
+        let faces = await Task.detached(priority: .userInitiated) { WritingPage.fonts }.value
+        _ = try? await view.callAsyncJavaScript(fontScript, arguments: ["fonts": faces], in: nil, contentWorld: .page)
+    }
+
     static func css(_ token: ColorToken) -> String {
         let hex = String(token.hex, radix: 16)
         let padded = String(repeating: "0", count: max(0, 6 - hex.count)) + hex
@@ -75,7 +106,11 @@ enum WritingPage {
 
     /// The whole page in one string, policy first, so it's in force before anything else is read.
     static func document(script: String, style: String) -> String {
-        """
+        #if DEBUG
+        // Both marks run inside the page. A busy app may receive its ready message much later.
+        let script = "performance.mark('tl-start');\n" + script + "\n;performance.mark('tl-end');"
+        #endif
+        return """
         <!doctype html><html lang="en"><head><meta charset="utf-8">\
         <meta http-equiv="Content-Security-Policy" content="\(policy(script: script))">\
         <meta http-equiv="x-dns-prefetch-control" content="off">\
@@ -136,6 +171,8 @@ enum WritingMessage: Equatable {
     case matches(WritingMatches)
     /// A wiki link was followed to another doc, by its title, and maybe a heading in it.
     case wiki(target: String, heading: String)
+    /// A comment's words were tapped.
+    case mark(UUID)
     /// Where the person is: the cursor's place in the text, and how far down the page, from 0 to 1.
     case place(cursor: Int, scroll: Double)
     /// Active `/` slash-command trigger at the cursor.
@@ -146,6 +183,8 @@ enum WritingMessage: Equatable {
     case synced(room: String, index: Int)
     /// The source rooms the doc refers to now.
     case syncedRooms([String])
+    /// A tag written in the words was tapped.
+    case tag(String)
 
     /// A doc can be as large as an imported file, and no larger.
     static let maxText = ReaderVault.maxTextBytes
@@ -189,6 +228,12 @@ enum WritingMessage: Equatable {
             return .find
         case "matches":
             return .matches(WritingMatches(message))
+        case "tag":
+            guard let tag = message["tag"] as? String, tag.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_\/-]{0,63}/) != nil else { return nil }
+            return .tag(tag)
+        case "mark":
+            guard let id = (message["id"] as? String).flatMap(UUID.init(uuidString:)) else { return nil }
+            return .mark(id)
         case "synced":
             guard let room = message["room"] as? String, SyncedBlockText.referencedRoom(SyncedBlockText.reference(room: room)) == room,
                   let index = message["index"] as? Int, (0..<1000).contains(index)

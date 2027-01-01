@@ -108,8 +108,12 @@ extension MailModel {
         requestedReply = conversation
     }
 
-    /// Archive or Mark read from the home page, the same as in Mail, so Undo there takes it back.
-    /// Deleting isn't offered on the home page at all.
+    /// One batch keeps Undo atomic and excludes unreadable conversations.
+    public func markAllReadFromHome() async {
+        await perform(.markRead, on: homeUnreadConversations)
+    }
+
+    /// Archive or mark read using the same undo history as Mail.
     public func performFromHome(_ action: MailHomeAction, on conversation: MailConversation) async {
         switch action {
         case .archive: await perform(.archive, on: [conversation])

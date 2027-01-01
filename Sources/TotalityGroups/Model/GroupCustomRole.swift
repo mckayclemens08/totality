@@ -170,6 +170,18 @@ public struct GroupChannelRequest: Codable, Hashable, Sendable, Identifiable {
 }
 
 /// Someone a person with a custom role asked to have invited. Only an admin's or the owner's phone does it.
+extension GroupCustomRole {
+    /// The line under a role's name on the Roles page.
+    var summary: String? {
+        var can: [String] = []
+        if addsChannels { can.append("make channels") }
+        if docs == .edit { can.append("edit docs") }
+        if people != .neither { can.append(people == .invite ? "invite people" : "invite and remove people") }
+        guard !can.isEmpty else { return nil }
+        return "Can " + can.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+    }
+}
+
 public struct GroupRoleInvite: Codable, Hashable, Sendable {
     public let username: String
     public let by: String
@@ -243,6 +255,14 @@ public struct GroupRoles: Codable, Hashable, Sendable {
     }
 
     public init() {}
+
+    #if DEBUG
+    /// Roles for the sample screens.
+    init(sample list: [GroupCustomRole]) {
+        self.list = list
+        supports = ["mckay", "priya"]
+    }
+    #endif
 
     public func role(_ id: UUID?) -> GroupCustomRole? { id.flatMap { id in list.first { $0.id == id } } }
 

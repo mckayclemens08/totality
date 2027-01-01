@@ -1,4 +1,5 @@
 import Foundation
+import TotalityUI
 
 /// A point on the map. Every forecast request rounds it to two decimal places, about 1 km, before it leaves
 /// the iPhone (issue 203, section 4).
@@ -81,6 +82,9 @@ public struct Forecast: Codable, Equatable, Sendable {
         public var sunrise: Date?
         public var sunset: Date?
         public var uvMax: Double?
+        /// The day's strongest wind in km/h and its humidity, where the source says.
+        public var windMax: Double? = nil
+        public var humidity: Double? = nil
 
         public var id: Date { date }
     }
@@ -127,10 +131,18 @@ public struct Forecast: Codable, Equatable, Sendable {
         return Array(hours.filter { $0.time > start }.prefix(count))
     }
 
+    /// Six readings across ten hours. Keep the current observation in the first slot.
+    func homeHours(at date: Date) -> [Hour] {
+        let strip = hoursForStrip(at: date)
+        guard strip.count >= 11 else { return Array(strip.prefix(6)) }
+        return stride(from: 0, through: 10, by: 2).map { strip[$0] }
+    }
+
     /// The strip labels an in-progress hour “Now”, so use the same observation as the hero.
     func hoursForStrip(at date: Date) -> [Hour] {
         var visible = hours(from: date)
-        if let first = visible.first, first.time <= date {
+        // A stale observation isn't what it's like now: the forecast's own hour stands.
+        if let first = visible.first, first.time <= date, date.timeIntervalSince(fetchedAt) <= 3600 {
             visible[0].temperature = now.temperature
             visible[0].condition = now.condition
             visible[0].isDaylight = now.isDaylight
@@ -156,6 +168,36 @@ public struct Forecast: Codable, Equatable, Sendable {
     }
 
     /// Alerts not over yet.
+    /// The next two hours of rain or snow as 24 five-minute bars, in mm an hour or so: from the quarter hours
+    /// where the source has them, otherwise from the hours. Empty when neither covers the time.
+    public func rainBars(at date: Date) -> [Double] {
+        let bars = (0..<24).map { index -> Double? in
+            let time = date.addingTimeInterval(Double(index) * 300)
+            if let quarter = minutes.last(where: { $0.start <= time && time < $0.start.addingTimeInterval(900) }) {
+                return quarter.precipitation * 4
+            }
+            return hours.last { $0.time <= time && time < $0.time.addingTimeInterval(3600) }?.precipitation
+        }
+        return bars.allSatisfy { $0 == nil } ? [] : bars.map { $0 ?? 0 }
+    }
+
+    /// Whether rain or snow that isn't falling yet starts within the hour.
+    public func rainStartsSoon(at date: Date) -> Bool {
+        let bars = rainBars(at: date)
+        guard bars.count == 24, !now.condition.isWet else { return false }
+        return bars[0] < NextHour.wetEnough && bars[1..<12].contains { $0 >= NextHour.wetEnough }
+    }
+
+    /// The sky outside now, for the drawing behind the page.
+    public func sky(at date: Date) -> SkyScene {
+        let day = today(at: date)
+        let dusk = [day?.sunrise, day?.sunset].contains { $0.map { abs($0.timeIntervalSince(date)) < 3600 } ?? false }
+        var scene = SkyScene(systemImage: now.condition.systemImage(isDaylight: now.isDaylight))
+        scene.isNight = !now.isDaylight
+        scene.isDusk = dusk
+        return scene
+    }
+
     public func activeAlerts(at date: Date) -> [WeatherAlert] {
         alerts.filter { ($0.ends ?? .distantFuture) > date }
     }
@@ -225,10 +267,21 @@ public struct AirQuality: Codable, Equatable, Sendable {
     public var pm25: Double?
     public var pollen: [Pollen]
 
-    public init(usIndex: Int?, pm25: Double?, pollen: [Pollen]) {
+    /// The worst the source expects on one day.
+    public struct Day: Codable, Equatable, Sendable {
+        public var date: Date
+        public var usIndex: Int?
+        public var pollen: [Pollen]
+    }
+
+    /// Today and the days after, where the source gives them.
+    public var days: [Day]?
+
+    public init(usIndex: Int?, pm25: Double?, pollen: [Pollen], days: [Day]? = nil) {
         self.usIndex = usIndex
         self.pm25 = pm25
         self.pollen = pollen
+        self.days = days
     }
 
     /// The US index's band, such as "Good".

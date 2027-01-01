@@ -7,7 +7,7 @@ public enum GoogleCalendarProblem: Error, Equatable, Sendable {
     public var isPassing: Bool {
         switch self {
         case .offline, .unreachable, .unexpected: true
-        case .expired, .notAllowed, .notSetUp, .changedOnGoogle, .gone: false
+        case .expired, .notAllowed, .notSetUp, .changedOnGoogle, .cantSplit, .laterChanged, .gone: false
         }
     }
 
@@ -26,6 +26,10 @@ public enum GoogleCalendarProblem: Error, Equatable, Sendable {
     case unexpected
     /// The event changed in Google Calendar after it was opened here, so the change wasn't sent over it.
     case changedOnGoogle
+    /// Splitting this repeating event would lose something, like its guests.
+    case cantSplit
+    /// Later occurrences changed one by one would go back to the series, and the person hasn't agreed.
+    case laterChanged(Int)
     /// Already deleted at Google. Only used inside, where it means there's nothing left to do.
     case gone
 
@@ -46,6 +50,10 @@ public enum GoogleCalendarProblem: Error, Equatable, Sendable {
         return .unreachable
     }
 
+    public static func revertWarning(_ count: Int) -> String {
+        "\(count) later \(count == 1 ? "event" : "events") you changed will go back to the series\u{2019} details."
+    }
+
     public var message: String {
         switch self {
         case .offline: "You're offline. Google Calendar will update when you're back online."
@@ -55,6 +63,8 @@ public enum GoogleCalendarProblem: Error, Equatable, Sendable {
         case .notSetUp: "Totality isn't set up to read Google Calendar yet. That's on Totality's side, not your account's. Try again later."
         case .unexpected: "Google Calendar sent something Totality didn't understand. Pull down to try again."
         case .changedOnGoogle: "This event changed in Google Calendar. Check it and save again."
+        case .cantSplit: "\u{201C}This and later\u{201D} can't be saved for this event without losing guests or dates. Change this event or all, or use Google Calendar."
+        case .laterChanged(let count): Self.revertWarning(count)
         case .gone: "This event is no longer in Google Calendar."
         }
     }
@@ -151,7 +161,7 @@ public struct GoogleCalendarEvent: Codable, Hashable, Sendable {
 }
 
 /// What a create or an edit sends to Google: only these fields, and never guests (issue 88, decision 4).
-public struct GoogleEventBody: Equatable, Sendable {
+public struct GoogleEventBody: Codable, Equatable, Sendable {
     public var title: String
     public var location: String
     public var notes: String
@@ -206,7 +216,7 @@ public struct GoogleEventBody: Equatable, Sendable {
     }
 
     func rruleLine(_ rule: RepeatRule) -> String {
-        var line = "RRULE:FREQ=\(rule.frequency.rawValue.uppercased())"
+        var line = "RRULE:" + rule.rrule
         if let until = rule.until {
             if isAllDay {
                 line += ";UNTIL=" + String(format: "%04d%02d%02d", until.year, until.month, until.day)
@@ -367,9 +377,11 @@ struct GoogleCalendarAPI: Sendable {
     // MARK: Changing events (issue 88)
 
     /// Adds an event. Google emails nobody, because Totality never adds guests and says so.
-    func insert(_ body: GoogleEventBody, calendar: String, accessToken: String) async throws {
+    func insert(_ body: GoogleEventBody, id: String? = nil, calendar: String, accessToken: String) async throws {
         let url = try Self.eventsURL(calendar: calendar, event: nil)
-        _ = try await change("POST", url, body: body.json(), etag: nil, accessToken: accessToken)
+        var fields = body.json()
+        fields["id"] = id
+        _ = try await change("POST", url, body: fields, etag: nil, accessToken: accessToken)
     }
 
     /// Changes one event, or a whole repeating one by its series ID. Only if it's still the version
@@ -418,7 +430,7 @@ struct GoogleCalendarAPI: Sendable {
         return components.url!
     }
 
-    private func change(_ method: String, _ url: URL, body: [String: Any]?, etag: String?, accessToken: String) async throws -> Data {
+    nonisolated(nonsending) func change(_ method: String, _ url: URL, body: [String: Any]?, etag: String?, accessToken: String) async throws -> Data {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
@@ -438,6 +450,7 @@ struct GoogleCalendarAPI: Sendable {
         case 401: throw GoogleCalendarProblem.expired
         case 403: throw Self.refusal(data)
         case 404, 410: throw method == "DELETE" ? GoogleCalendarProblem.gone : GoogleCalendarProblem.changedOnGoogle
+        case 409: throw GoogleEventExists()
         case 412: throw GoogleCalendarProblem.changedOnGoogle
         case 429, 500...: throw GoogleCalendarProblem.unreachable
         default: throw GoogleCalendarProblem.unexpected

@@ -10,7 +10,6 @@ struct TemplatesView: View {
     @State private var reviewing: TripTemplate?
     /// Edit details waits for the review sheet to go before the editor opens.
     @State private var editAfterReview: TripTemplate?
-    @State private var pendingDelete: TripTemplate?
 
     var body: some View {
         VStack(spacing: 0) { content }
@@ -39,17 +38,7 @@ struct TemplatesView: View {
                 reviewing = nil
             }
         }
-        .confirmationDialog(
-            pendingDelete.map { "Delete “\($0.displayName)”?" } ?? "Delete this template?",
-            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-            titleVisibility: .visible,
-            presenting: pendingDelete
-        ) { template in
-            Button("Delete template", role: .destructive) { Task { await model.deleteTemplate(template) } }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("Trips already made from it stay in the Calendar and Tasks.")
-        }
+        .overlay(alignment: .bottom) { HeldUndoBar(model.held).padding(Space.s4) }
     }
 
     private func openRequested() {
@@ -66,7 +55,7 @@ struct TemplatesView: View {
     private var content: some View {
         switch model.templatesState {
         case .loading:
-            LoadingCard("Templates", status: "Opening templates…")
+            PageShape(.list)
                 .statePage()
         case .failed:
             EmptyCard("Couldn’t open templates", systemImage: "exclamationmark.triangle") {
@@ -112,7 +101,7 @@ struct TemplatesView: View {
             .buttonStyle(SoftPress())
             HeaderMenu("More", systemImage: "ellipsis") {
                 Button("Edit", systemImage: "pencil") { editing = template }
-                Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = template }
+                Button("Delete", systemImage: "trash", role: .destructive) { model.deleteTemplateWithUndo(template) }
             }
         }
         .itemCard()
@@ -268,6 +257,7 @@ struct TripTemplateEditor: View {
                 choosingRoute = false
             }
         }
+        .fullSheet()
     }
 
     private func label(_ text: String) -> some View {
@@ -326,25 +316,49 @@ private struct RoutePicker: View {
         }
         .padding(.top, Space.s2)
         .background(Backdrop())
+        .fullSheet()
     }
 }
 
 /// What a trip will make, before anything is made; then what was made, with Retry for what wasn't.
+/// "Plan again" on a past hike: the copy is reviewed here, and nothing is kept before the last button.
+struct PlanAgainSheet: View {
+    @Bindable var model: HikingModel
+    @State var template: TripTemplate
+    let onDone: () -> Void
+    @State private var editing = false
+
+    var body: some View {
+        if editing {
+            TripTemplateEditor(model: model, template: template) {
+                template = model.templates.first { $0.id == template.id } ?? template
+                editing = false
+            }
+        } else {
+            ReviewTripView(model: model, template: template, onDone: onDone) { editing = true }
+        }
+    }
+}
+
 struct ReviewTripView: View {
     @Bindable var model: HikingModel
     let template: TripTemplate
     let onDone: () -> Void
     let onEdit: () -> Void
-    @State private var day: Date
+    @State private var start: Date
     @State private var progress: TripProgress?
     @State private var working = false
+    /// The group whose calendar gets the event; nil is just yours.
+    @State private var group: String?
 
     init(model: HikingModel, template: TripTemplate, onDone: @escaping () -> Void, onEdit: @escaping () -> Void) {
         self.model = model
         self.template = template
         self.onDone = onDone
         self.onEdit = onEdit
-        _day = State(initialValue: Self.nextSaturday(after: Date()))
+        let saturday = Self.nextSaturday(after: Date())
+        _start = State(initialValue: Calendar.current.date(
+            bySettingHour: template.startHour, minute: template.startMinute, second: 0, of: saturday) ?? saturday)
     }
 
     static func nextSaturday(after now: Date, calendar: Calendar = .current) -> Date {
@@ -354,13 +368,25 @@ struct ReviewTripView: View {
         return calendar.date(byAdding: .day, value: ahead == 0 ? 7 : ahead, to: today) ?? today
     }
 
-    private var plan: TripPlan { TripPlan(template: template, day: day, calendar: .current, now: Date()) }
+    private var plan: TripPlan {
+        var chosen = template
+        let time = Calendar.current.dateComponents([.hour, .minute], from: start)
+        chosen.startHour = time.hour ?? template.startHour
+        chosen.startMinute = time.minute ?? template.startMinute
+        return TripPlan(template: chosen, day: start, calendar: .current, now: Date())
+    }
 
     var body: some View {
         VStack(spacing: Space.s3) {
-            ModuleHeader(progress == nil ? "Review trip" : "Trip", backTitle: progress == nil ? "Cancel" : "Done", onBack: onDone)
+            ModuleHeader(progress == nil ? "Plan \(template.displayName)" : "Trip", backTitle: progress == nil ? "Cancel" : "Done", onBack: onDone) {
+                if progress == nil {
+                    HeaderMenu("More", systemImage: "ellipsis") {
+                        Button("Edit details", systemImage: "pencil") { onEdit() }
+                    }
+                }
+            }
                 .padding(.horizontal, Space.s4)
-            .padding(.bottom, Space.s1)
+                .padding(.bottom, Space.s1)
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     if let progress {
@@ -374,50 +400,58 @@ struct ReviewTripView: View {
             }
             .topScrollFade()
         }
-        .padding(.top, Space.s2)
+        .headerTop()
         .background(Backdrop())
+        .task { await model.loadHikingGroups() }
+        .sheetFitsContent()
     }
 
     private var review: some View {
-        let theme = Theme.current
         let plan = plan
+        let things = template.packing.count
         return VStack(alignment: .leading, spacing: Space.s4) {
-            VStack(alignment: .leading, spacing: Space.s2) {
-                Text(template.displayName)
-                    .font(Typeface.title)
-                    .foregroundStyle(theme.textPrimary.color)
-                DateTimeField("Day", selection: $day, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: [.date])
-                    .font(Typeface.body)
-                Text(plan.start.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().hour().minute()))
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-            .itemCard()
-            VStack(alignment: .leading, spacing: Space.s3) {
-                SectionLabel("What will be created")
-                if template.trailName != nil {
-                    part("Hiking", TemplatesView.summary(TripTemplate(trailName: template.trailName, trailMetres: template.trailMetres,
-                                                                      startHour: template.startHour, startMinute: template.startMinute),
-                                                         units: model.units))
+            GlassGroup {
+                VStack(spacing: 0) {
+                    DateTimeField("Starts", selection: $start, in: Calendar.current.startOfDay(for: Date())...,
+                                  displayedComponents: [.date, .hourAndMinute])
+                        .font(Typeface.body)
+                        .padding(Space.s4)
+                    Divider()
+                    SettingsRow("Ends " + plan.end.formatted(.dateTime.weekday(.wide).hour().minute()), systemImage: "clock", hasChevron: false)
+                    if let trail = template.trailName {
+                        Divider()
+                        SettingsRow(trail, detail: template.trailMetres.map { model.units.distance($0) }, systemImage: "map", hasChevron: false)
+                    }
+                    Divider()
+                    let groups = model.hikingGroups.filter(\.canAddEvents)
+                    if !groups.isEmpty {
+                        Menu {
+                            Picker("With", selection: $group) {
+                                Text("Just me").tag(String?.none)
+                                ForEach(groups) { Text($0.name).tag(String?.some($0.room)) }
+                            }
+                        } label: {
+                            SettingsRow("With " + (groups.first { $0.room == group }?.name ?? "just me"), systemImage: "person.2")
+                        }
+                        .buttonStyle(SoftPress())
+                        Divider()
+                    }
+                    Button { onEdit() } label: {
+                        SettingsRow(things == 1 ? "Packing, 1 thing" : "Packing, \(things) things",
+                                    detail: things == 0 ? nil : ListFormatter.localizedString(byJoining: template.packing)
+                                        + " · Due " + plan.packingDue.formatted(.dateTime.weekday(.wide).hour().minute()),
+                                    systemImage: "checklist")
+                    }
+                    .buttonStyle(SoftPress())
                 }
-                part("Calendar", plan.start.formatted(date: .omitted, time: .shortened) + "–" + plan.end.formatted(date: .omitted, time: .shortened) + " · Totality")
-                if !template.packing.isEmpty {
-                    part("Tasks", (template.packing.count == 1 ? "1 item" : "\(template.packing.count) items")
-                         + " · Due " + plan.packingDue.formatted(.dateTime.weekday(.wide).hour().minute()))
-                    Text(ListFormatter.localizedString(byJoining: template.packing))
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
             }
-            .itemCard()
             if !plan.isAhead {
                 StateBanner("That start time has passed. Choose another day.", systemImage: "clock")
             }
-            HStack(spacing: Space.s3) {
-                HeaderPill("Create trip", isProminent: true, expands: true) { create(after: TripProgress()) }
-                    .disabled(working || !plan.isAhead)
-                HeaderPill("Edit details", expands: true) { onEdit() }
+            HeaderPill(things == 0 ? "Add event" : "Add event and tasks", isProminent: true, expands: true) {
+                create(after: TripProgress())
             }
+            .disabled(working || !plan.isAhead)
         }
     }
 
@@ -457,14 +491,6 @@ struct ReviewTripView: View {
         }
     }
 
-    private func part(_ module: String, _ detail: String) -> some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s1) {
-            Text(module).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
-            Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-        }
-    }
-
     private func status(_ text: String, ok: Bool) -> some View {
         let theme = Theme.current
         return Label(text, systemImage: ok ? "checkmark.circle" : "exclamationmark.circle")
@@ -476,7 +502,9 @@ struct ReviewTripView: View {
         working = true
         let plan = plan
         Task {
-            progress = await model.createTrip(plan, after: earlier)
+            // A copy of a past hike is kept only now, so its tasks have something to point back to.
+            if !model.templates.contains(where: { $0.id == template.id }) { await model.saveTemplate(template) }
+            progress = await model.createTrip(plan, after: earlier, with: group)
             working = false
         }
     }

@@ -2,11 +2,11 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// Favourites, Recently Deleted, and the albums the person made. Album names are sealed like the rest.
+/// Favorites, Videos and the albums the person made. Album names are sealed like the rest.
 struct AlbumsScreen: View {
     let model: PhotosModel
+    @Binding var naming: Bool
     let onOpen: (PhotosModel.Scope) -> Void
-    @State private var naming = false
     @State private var newName = ""
 
     var body: some View {
@@ -14,49 +14,17 @@ struct AlbumsScreen: View {
         let columns = [GridItem(.adaptive(minimum: Metric.albumCell), spacing: Space.s4)]
         ScrollView {
             LazyVGrid(columns: columns, alignment: .leading, spacing: Space.s5) {
-                AlbumCard(model: model, title: "Favourites", systemImage: "heart", items: model.summary(for: .favourites)) { onOpen(.favourites) }
+                AlbumCard(model: model, title: "Favorites", systemImage: "heart", items: model.summary(for: .favourites)) { onOpen(.favourites) }
                 AlbumCard(model: model, title: "Videos", systemImage: "video", items: model.summary(for: .videos)) { onOpen(.videos) }
                 ForEach(model.albums) { album in
                     AlbumCard(model: model, title: album.name, systemImage: "rectangle.stack", items: model.summary(for: .album(album.id))) {
                         onOpen(.album(album.id))
                     }
                 }
-                Button {
-                    newName = ""
-                    naming = true
-                } label: {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Image(systemName: "plus")
-                            .font(Typeface.title)
-                            .foregroundStyle(theme.accent.color)
-                            .frame(maxWidth: .infinity)
-                            .aspectRatio(1, contentMode: .fit)
-                            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
-                        Text("New album").font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
-                        Text(" ").font(Typeface.caption)
-                    }
-                }
-                .buttonStyle(.plain)
             }
             .padding(Space.s4)
 
-            Button { onOpen(.recentlyDeleted) } label: {
-                HStack(spacing: Space.s2) {
-                    Label("Recently deleted", systemImage: "trash")
-                    Spacer()
-                    Text("\(model.summary(for: .recentlyDeleted).count)").foregroundStyle(theme.textSecondary.color)
-                    Image(systemName: "chevron.right").foregroundStyle(theme.textTertiary.color)
-                }
-                .font(Typeface.body)
-                .foregroundStyle(theme.textPrimary.color)
-                .padding(Space.s4)
-                .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, Space.s4)
-            .padding(.bottom, Space.s6)
-
-            Text("Album names, captions, and favourites are sealed with your photos. The server can't read them.")
+            Text("Album names, captions, and favorites are sealed with your photos. The server can't read them.")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textTertiary.color)
                 .multilineTextAlignment(.center)
@@ -65,6 +33,7 @@ struct AlbumsScreen: View {
                 .padding(.bottom, Space.s5)
         }
         .refreshable { await model.load() }
+        .onChange(of: naming) { if naming { newName = "" } }
         .alert("New album", isPresented: $naming) {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
@@ -106,7 +75,7 @@ struct AlbumCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: Radius.md))
                 .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
                 Text(title).font(Typeface.callout).foregroundStyle(theme.textPrimary.color).lineLimit(1)
-                Text(items.count == 1 ? "1 photo" : "\(items.count) photos").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                Text("\(items.count)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
         }
         .buttonStyle(.plain)
@@ -120,6 +89,8 @@ struct AlbumCard: View {
 struct ScopeScreen: View {
     let model: PhotosModel
     let scope: PhotosModel.Scope
+    /// The system's own dismiss does nothing for an album that opened with Photos, as one from Home's search does.
+    let onBack: () -> Void
     let onOpen: (PhotoItem) -> Void
     let onAlbumDeleted: () -> Void
     @State private var renaming = false
@@ -148,21 +119,25 @@ struct ScopeScreen: View {
             }
         }
         .background(Backdrop())
-        .pushedHeader(model.title(of: scope)) {
+        .pageHeader(onBack: onBack) {
+            PageBar(onBack: onBack) {
+                PageBarTitle(model.title(of: scope), detail: countLine)
+            } trailing: {
             if case .album(let id) = scope, let album = model.album(id) {
                 HeaderMenu("Album", systemImage: "ellipsis") {
                     if model.sender != nil, !model.items(in: scope).isEmpty {
-                        Button("Share album", systemImage: "paperplane") { sharingAlbum = true }
+                        Button("Share a copy", systemImage: "square.and.arrow.up") { sharingAlbum = true }
                     }
                     Button("Rename", systemImage: "pencil") {
                         newName = album.name
                         renaming = true
                     }
-                    Button("Delete album", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                    Button("Delete album, keep photos", systemImage: "trash", role: .destructive) { confirmingDelete = true }
                 }
             }
             if scope == .recentlyDeleted, !model.items(in: scope).isEmpty {
                 HeaderButton("Delete permanently", systemImage: "trash") { confirmingEmpty = true }
+            }
             }
         }
         .sheet(isPresented: $sharingAlbum) {
@@ -196,6 +171,12 @@ struct ScopeScreen: View {
                                  isPresented: $confirmingEmpty) { Task { await model.emptyRecentlyDeleted() } }
     }
 
+    private var countLine: String? {
+        guard case .album = scope else { return nil }
+        let count = model.items(in: scope).count
+        return count == 1 ? "1 photo" : "\(count) photos"
+    }
+
     private var emptyImage: String {
         switch scope {
         case .favourites: "heart"
@@ -207,7 +188,7 @@ struct ScopeScreen: View {
 
     private var emptyTitle: String {
         switch scope {
-        case .favourites: "No favourites yet"
+        case .favourites: "No favorites yet"
         case .videos: "No videos yet"
         case .recentlyDeleted: "Nothing recently deleted"
         case .album(let id): model.album(id) == nil ? "This album is gone" : "This album is empty"

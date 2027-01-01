@@ -10,8 +10,18 @@ public struct CalendarAlertDefaults: Codable, Equatable, Sendable {
     public var allDay: [Int] = [0]
     /// Minutes after midnight that all-day alerts ring.
     public var allDayMinute = 9 * 60
+    /// Whether Google events nobody has chosen alerts for ring at these too. Off unless asked for.
+    public var google = false
 
     public init() {}
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        timed = try values.decodeIfPresent([Int].self, forKey: .timed) ?? [15]
+        allDay = try values.decodeIfPresent([Int].self, forKey: .allDay) ?? [0]
+        allDayMinute = try values.decodeIfPresent(Int.self, forKey: .allDayMinute) ?? 9 * 60
+        google = try values.decodeIfPresent(Bool.self, forKey: .google) ?? false
+    }
 
     public func defaults(allDay isAllDay: Bool) -> [Int] { isAllDay ? allDay : timed }
 }

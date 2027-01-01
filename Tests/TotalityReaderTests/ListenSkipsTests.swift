@@ -165,7 +165,7 @@ private func essayPDF(template: ExportTemplate) throws -> Data {
         // The next sentence waits out the pause.
         #expect(engine.spoken.count == 1)
         #expect(listen.sentence == 1)
-        try await Task.sleep(for: ListenController.skippedPause + .milliseconds(200))
+        await listen.gap?.value
         #expect(engine.spoken.last == "Mr. Bennet was among the earliest.")
 
         // Pausing during the gap holds it until play.

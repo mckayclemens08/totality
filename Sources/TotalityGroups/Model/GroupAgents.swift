@@ -351,14 +351,53 @@ public struct AgentActivity: Codable, Identifiable, Equatable, Sendable {
         case .askedUpdate: "Asked for an update"
         }
     }
+
+    /// The line in Ask's own log, which has to say which group without any names of events.
+    public var logLine: String {
+        switch kind {
+        case .shared: "Shared busy times with \(groupName)"
+        case .allowedFuture: "Always sharing busy times with \(groupName)"
+        case .declined: "Declined a request in \(groupName)"
+        case .revoked: "Stopped sharing busy times with \(groupName)"
+        case .requested: "Asked for busy times in \(groupName)"
+        case .invited: "Sent an invite from \(groupName)"
+        case .replied: "Sent a reply to \(groupName)"
+        case .askedUpdate: "Asked \(groupName) for an update"
+        }
+    }
+
+    /// Something left this phone.
+    public var leftThePhone: Bool {
+        switch kind {
+        case .shared, .requested, .invited, .replied, .askedUpdate, .declined: true
+        case .allowedFuture, .revoked: false
+        }
+    }
 }
 
 /// A group this phone shares free/busy with without asking each time.
+public struct AgentOpening: Equatable, Sendable {
+    public let slot: DateInterval
+    public let free: Int
+    public let total: Int
+}
+
 public struct AgentGrant: Codable, Identifiable, Equatable, Sendable {
     public var group: String
     public var groupName: String
     public var since: Date
     public var id: String { group }
+}
+
+/// A request a standing grant answered by itself, kept to count each member's requests in a day.
+struct StandingAnswer: Codable, Equatable {
+    var request: String
+    var from: String
+    var date: Date
+
+    /// Past this, a standing grant waits for a tap, so nobody can walk through a whole year.
+    static let furthest: TimeInterval = 60 * 86_400
+    static let perDay = 3
 }
 
 /// An invite as its author sent it, for this phone until the private message is read back.
@@ -430,6 +469,22 @@ struct AgentLocalStore {
         defaults?.set(Array(rooms).sorted(), forKey: pendingDocRequestsKey)
     }
 
+    /// Keyed by this account, then by the doc's room.
+    func declinedDocRequests() -> [String: GroupDocAccessDecline] {
+        guard let data = defaults?.data(forKey: "groups.docDeclines.\(account)") else { return [:] }
+        return (try? JSONDecoder().decode([String: GroupDocAccessDecline].self, from: data)) ?? [:]
+    }
+
+    func openedDocDates() -> [String: Date] {
+        defaults?.dictionary(forKey: "groups.docOpened.\(account)") as? [String: Date] ?? [:]
+    }
+
+    /// What older builds left in plain settings.
+    func removeDocNotes() {
+        defaults?.removeObject(forKey: "groups.docDeclines.\(account)")
+        defaults?.removeObject(forKey: "groups.docOpened.\(account)")
+    }
+
     private var availabilityKey: String { "groups.availability.\(account)" }
 
     func availability() -> [String: AvailabilitySharing] {
@@ -441,6 +496,12 @@ struct AgentLocalStore {
         defaults?.set(try? JSONEncoder().encode(sharing), forKey: availabilityKey)
     }
 
+    private var owedKey: String { "\(availabilityKey).owed" }
+
+    func availabilityOwed() -> Set<String> { Set(defaults?.stringArray(forKey: owedKey) ?? []) }
+
+    func saveAvailabilityOwed(_ rooms: Set<String>) { defaults?.set(Array(rooms), forKey: owedKey) }
+
     func grants() -> [AgentGrant] {
         guard let data = defaults?.data(forKey: grantsKey) else { return [] }
         return (try? JSONDecoder().decode([AgentGrant].self, from: data)) ?? []
@@ -448,6 +509,17 @@ struct AgentLocalStore {
 
     func saveGrants(_ grants: [AgentGrant]) {
         defaults?.set(try? JSONEncoder().encode(grants), forKey: grantsKey)
+    }
+
+    private var standingKey: String { "groups.agents.standing.\(account)" }
+
+    func standingAnswers() -> [StandingAnswer] {
+        guard let data = defaults?.data(forKey: standingKey) else { return [] }
+        return (try? JSONDecoder().decode([StandingAnswer].self, from: data)) ?? []
+    }
+
+    func saveStandingAnswers(_ answers: [StandingAnswer]) {
+        defaults?.set(try? JSONEncoder().encode(answers), forKey: standingKey)
     }
 
     func activity() -> [AgentActivity] {

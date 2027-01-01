@@ -9,6 +9,10 @@ extension MatrixMessagesService {
     /// An encrypted room where only the owner and the admins named here can post. The server enforces the
     /// power levels, so a modified app can't post either. Followers are invited afterwards.
     func startChannel(name: String, admins: [String]) async throws -> String {
+        try await startChannel(name: name, admins: admins, reactions: true)
+    }
+
+    func startChannel(name: String, admins: [String], reactions: Bool) async throws -> String {
         let people = admins.map { "@\($0):\(Self.serverName)" }.filter { $0 != userID }
         do {
             for person in people {
@@ -27,7 +31,7 @@ extension MatrixMessagesService {
                 kick: Int32(ChannelSettings.kick), redact: Int32(ChannelSettings.redact),
                 invite: Int32(ChannelSettings.invite), notifications: nil,
                 users: ChannelSettings.users(admins: people).mapValues(Int32.init),
-                events: ChannelSettings.followerEvents.mapValues(Int32.init)
+                events: ChannelSettings.events(reactions: reactions).mapValues(Int32.init)
             )
             let id = try await client.createRoom(request: CreateRoomParameters(
                 name: name, topic: ChannelMarker.topic, isEncrypted: true, isDirect: false, visibility: .private, preset: .privateChat,
@@ -62,7 +66,7 @@ extension MatrixMessagesService {
               ChannelPower.isChannel(eventsDefault: Int(levels.values().eventsDefault)) else { return nil }
         let level = levels.canOwnUserSendState(stateEvent: .roomPowerLevels) ? ChannelPower.owner
             : levels.canOwnUserSendMessage(message: .roomMessage) ? ChannelPower.admin : ChannelPower.follower
-        return ChannelAccess(level: level)
+        return ChannelAccess(level: level, reactions: levels.canOwnUserSendMessage(message: .reaction))
     }
 }
 #endif

@@ -33,7 +33,7 @@ final class FakeRooms: GroupRooms {
     var beforeDocClaimPost: (@MainActor (String, GroupPost) async -> Void)?
 
     func membershipChange(in room: String) async -> GroupMembershipChange? {
-        changes[me]?[room]
+        offline ? nil : changes[me]?[room]
     }
 
     var unknownMembership: Set<String> = []
@@ -288,7 +288,7 @@ final class FakeRooms: GroupRooms {
 
     func invite(_ username: String, level: Int, to room: String) async throws {
         guard !locked.contains(room), !failInvite.contains(room) else { throw SharedRoomError.failed("Invite failed.") }
-        guard var r = rooms[room], power(me, in: r) >= 75 else { throw SharedRoomError.notAllowed }
+        guard var r = rooms[room], power(me, in: r) >= 75, level <= power(me, in: r) else { throw SharedRoomError.notAllowed }
         // An admin can't change a doc's levels, so whoever they invite keeps theirs.
         let changesLevels = r.kind != .doc || power(me, in: r) >= 100
         guard changesLevels || r.levels[username] ?? 0 <= level else { throw SharedRoomError.notAllowed }
@@ -326,7 +326,7 @@ final class FakeRooms: GroupRooms {
         }
         guard !failLevel.contains(room), !failLevelFor.contains(username.lowercased()) else { throw SharedRoomError.failed("Level failed.") }
         // A doc's levels take its maker, as on the server. Any other room's take an admin.
-        guard var r = rooms[room], mayChangeLevels(in: r), power(username, in: r) < power(me, in: r) else { throw SharedRoomError.notAllowed }
+        guard var r = rooms[room], mayChangeLevels(in: r), power(username, in: r) < power(me, in: r), newLevel <= power(me, in: r) else { throw SharedRoomError.notAllowed }
         r.levels[username] = newLevel
         r.timeline.append(.roles(r.levels.merging([r.creator: 100]) { a, _ in a }))
         if r.kind == .doc {
@@ -446,6 +446,7 @@ final class FakeRooms: GroupRooms {
 
     func history(of room: String) async throws -> SharedRoomHistory {
         historyReads.append(room)
+        if failHistory.contains(room) { throw SharedRoomError.unavailable("Offline") }
         guard let r = rooms[room] else { throw SharedRoomError.failed("No room.") }
         let readableFrom = hidesEarlierPosts ? invitedAt[room]?[me] ?? 0 : 0
         let timeline = r.timeline.enumerated().map { index, event -> SharedRoomEvent in
@@ -502,6 +503,9 @@ final class FakeRooms: GroupRooms {
         if isShut { throw SharedRoomError.stillOpening }
     }
 
+    /// The next post goes through, and its answer is lost.
+    var loseNextReply = false
+
     func post(_ body: String, to room: String) async throws {
         try checkOpen()
         beforePost?()
@@ -519,6 +523,7 @@ final class FakeRooms: GroupRooms {
         let eid = UUID().uuidString
         rooms[room]!.timeline.append(.post(id: eid, sender: me, date: .now, body: body))
         if let kind = post?.kind, loseReceipt.remove(kind) != nil { throw SharedRoomError.deliveryUnknown }
+        if loseNextReply { loseNextReply = false; throw SharedRoomError.deliveryUnknown }
         afterPost?()
     }
 
@@ -564,6 +569,8 @@ final class FakeRooms: GroupRooms {
     }
 
     var counts: [String: Int] = [:]
+    /// Rooms whose history can't be read just now.
+    var failHistory: Set<String> = []
     func unreadCounts(_ rooms: [String]) async -> [String: Int] { counts.filter { rooms.contains($0.key) } }
 
     /// Someone else posting, as the server would let them.

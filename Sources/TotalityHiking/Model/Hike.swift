@@ -1,12 +1,14 @@
 import Foundation
 import TotalityCore
 
-/// One hike recorded on this iPhone. Sealed with the content key and never uploaded in v1 (issue 240).
+/// One hike recorded on this iPhone. Sealed with the content key and synced across devices.
 public struct Hike: Codable, Hashable, Sendable, Identifiable {
     public var id: UUID
     public var title: String
     public var startedAt: Date
     public var endedAt: Date
+    /// Last edit time (for sync conflict resolution). Nil for hikes saved before sync.
+    public var updatedAt: Date?
     /// Time spent moving, leaving out pauses.
     public var seconds: TimeInterval
     /// Each stretch between pauses, as points about 5 m or more apart.
@@ -15,6 +17,8 @@ public struct Hike: Codable, Hashable, Sendable, Identifiable {
     public var trailID: String?
     public var scoringDifficulty: SeasonDifficulty?
     public var recordedRoute: String?
+
+    public var effectiveUpdatedAt: Date { updatedAt ?? endedAt }
 
     var routeKey: String? {
         if let trailID { return trailID }
@@ -28,12 +32,13 @@ public struct Hike: Codable, Hashable, Sendable, Identifiable {
 
     public init(
         id: UUID = UUID(), title: String, startedAt: Date, endedAt: Date, seconds: TimeInterval,
-        segments: [[GeoPoint]], trailID: String? = nil
+        segments: [[GeoPoint]], trailID: String? = nil, updatedAt: Date? = nil
     ) {
         self.id = id
         self.title = title
         self.startedAt = startedAt
         self.endedAt = endedAt
+        self.updatedAt = updatedAt
         self.seconds = seconds
         self.segments = segments
         self.trailID = trailID
@@ -79,6 +84,18 @@ public struct TrackBuilder: Sendable, Equatable {
 
     public init() {}
 
+    public init(segments: [[GeoPoint]], movingSeconds: TimeInterval, isPaused: Bool) {
+        self.segments = segments.isEmpty ? [[]] : segments
+        self.movingSeconds = max(0, movingSeconds)
+        self.isPaused = isPaused
+        self.lastFix = self.segments.reversed().lazy.compactMap(\.last).first
+    }
+
+    #if DEBUG
+    /// A sample walk has just had a fix.
+    mutating func markDebugFix(at time: Date) { lastFixAt = time }
+    #endif
+
     /// Takes one fix. Returns whether it was kept.
     @discardableResult
     public mutating func add(_ point: GeoPoint, accuracy: Double, at time: Date) -> Bool {
@@ -107,4 +124,41 @@ public struct TrackBuilder: Sendable, Equatable {
     public var kept: [[GeoPoint]] { segments.filter { $0.count > 1 } }
     public var metres: Double { kept.reduce(0) { $0 + GeoLine.length($1) } }
     public var climb: Double { kept.reduce(0) { $0 + GeoLine.climb($1.compactMap(\.elevation)) } }
+}
+
+/// An in-progress hike saved sealed on this iPhone while walking so a crash or flat battery loses under a
+/// minute (GAP-75). Device-only: removed when the hike finishes or is discarded.
+public struct RecordingDraft: Codable, Equatable, Sendable {
+    public var id: UUID
+    public var startedAt: Date
+    public var updatedAt: Date
+    public var trail: Trail?
+    public var segments: [[GeoPoint]]
+    public var movingSeconds: TimeInterval
+    public var isPaused: Bool
+    public var includeOnBoards: Bool
+
+    public init(
+        id: UUID = UUID(),
+        startedAt: Date,
+        updatedAt: Date = Date(),
+        trail: Trail? = nil,
+        segments: [[GeoPoint]],
+        movingSeconds: TimeInterval,
+        isPaused: Bool = false,
+        includeOnBoards: Bool = false
+    ) {
+        self.id = id
+        self.startedAt = startedAt
+        self.updatedAt = updatedAt
+        self.trail = trail
+        self.segments = segments
+        self.movingSeconds = movingSeconds
+        self.isPaused = isPaused
+        self.includeOnBoards = includeOnBoards
+    }
+
+    public var title: String { trail?.name ?? "Hike" }
+    public var kept: [[GeoPoint]] { segments.filter { $0.count > 1 } }
+    public var metres: Double { kept.reduce(0) { $0 + GeoLine.length($1) } }
 }

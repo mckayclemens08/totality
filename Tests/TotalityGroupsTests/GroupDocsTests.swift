@@ -1519,7 +1519,7 @@ struct GroupDocsTests {
 }
 
 @MainActor
-@Suite("Group docs: two users")
+@Suite("Group docs: two users", ScratchFolder())
 struct GroupDocsTwoUserTests {
     @Test("Owner creates inherited and restricted docs; member access enforces view, comment, edit, and removal")
     func twoUserAccessProgression() async throws {
@@ -1559,6 +1559,8 @@ struct GroupDocsTwoUserTests {
         await member.load()
         let viewState = try await member.readDoc(restrictedListing, in: try current(member, room))
         #expect(!viewState.isVoided)
+        // What publishing asks first: the level as the room has it now.
+        #expect(await member.freshDocLevel(restrictedListing, group: try current(member, room)) == 0)
         await #expect(throws: SharedRoomError.notAllowed) {
             try await member.postDocComment("Can I reimburse parking?", in: restrictedListing, group: try current(member, room))
         }
@@ -1569,9 +1571,37 @@ struct GroupDocsTwoUserTests {
         #expect(await owner.setDocAccess(restrictedListing, grants: GroupDocGrants(userGrants: ["priya": .comment]), in: try current(owner, room)))
         rooms.me = "priya"
         await member.load()
+        #expect(await member.freshDocLevel(restrictedListing, group: try current(member, room)) == 25)
         try await member.postDocComment("Receipt uploaded for trail permit.", in: restrictedListing, group: try current(member, room))
         let afterComment = try await member.readDoc(restrictedListing, in: try current(member, room))
         #expect(afterComment.comments.map(\.text) == ["Receipt uploaded for trail permit."])
+
+        let event = try #require(afterComment.comments.first?.id)
+        let fix = try GroupCommentChange(.edit, event: event, text: "Permit paid.").encoded()
+        try await member.postDocCommentPayload(fix, in: restrictedListing, group: try current(member, room))
+        let edited = try await member.readDoc(restrictedListing, in: try current(member, room))
+        #expect(edited.comments.first?.text == "Permit paid.")
+        rooms.me = "mckay"
+        await owner.load()
+        for action in [GroupCommentChange.Action.edit, .delete] {
+            let forged = try GroupCommentChange(action, event: event, text: action == .edit ? "Changed" : nil).encoded()
+            await #expect(throws: SharedRoomError.notAllowed) {
+                try await owner.postDocCommentPayload(forged, in: restrictedListing, group: try current(owner, room))
+            }
+        }
+        try await owner.postDocCommentPayload(GroupCommentChange(.resolve, event: event).encoded(),
+                                             in: restrictedListing, group: try current(owner, room))
+        rooms.me = "priya"
+        let resolved = try await member.readDoc(restrictedListing, in: try current(member, room))
+        #expect(resolved.comments.first?.resolved == true)
+        try await member.postDocCommentPayload(GroupCommentChange(.reopen, event: event).encoded(),
+                                              in: restrictedListing, group: try current(member, room))
+        let reopened = try await member.readDoc(restrictedListing, in: try current(member, room))
+        #expect(reopened.comments.first?.resolved == false)
+        try await member.postDocCommentPayload(GroupCommentChange(.delete, event: event).encoded(),
+                                              in: restrictedListing, group: try current(member, room))
+        let deleted = try await member.readDoc(restrictedListing, in: try current(member, room))
+        #expect(deleted.comments.isEmpty)
 
         // Owner promotes to Can edit (50), then removes User 2 -> loses access.
         rooms.me = "mckay"
@@ -1582,14 +1612,71 @@ struct GroupDocsTwoUserTests {
         rooms.me = "priya"
         await member.load()
         await #expect(throws: SharedRoomError.notAllowed) {
+            try await member.postDocMutation(restrictedInit, in: restrictedListing, group: try current(member, room))
+        }
+        await #expect(throws: SharedRoomError.notAllowed) {
             _ = try await member.readDoc(restrictedListing, in: try current(member, room))
         }
+    }
+
+    @Test func revokedOfflineEditorKeepsAPrivateReaderCopyWithoutPosting() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
+        #expect(await owner.topUpDocPool(in: try current(owner, room)))
+        let id = UUID()
+        let initial = #"{"v":1,"kind":"doc","docID":"\#(id.uuidString)","title":"Route notes","blocks":[]}"#
+        let made = await owner.createDocImpl(kind: .reader, docID: id, restricted: true, grants: GroupDocGrants(), initialPayloads: { _ in [initial] }, in: try current(owner, room))
+        let docRoom = try #require(made)
+        #expect(await owner.invite("priya", as: .member, to: try current(owner, room)))
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        let member = GroupsModel(rooms: rooms)
+        await member.load()
+        let group = try current(member, room)
+        let doc = try #require(group.docs.first { $0.room == docRoom })
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(await owner.setDocAccess(doc, grants: GroupDocGrants(userGrants: ["priya": .edit]), in: try current(owner, room)))
+        rooms.me = "priya"
+        await member.load()
+        let access = try await member.openDocState(doc, in: try current(member, room))
+        #expect(access.accessLevel >= 50)
+        let directory = ScratchFolder.root.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SavedSnapshotStore.encrypted(rootKey: try ContentRootKey.generate(), account: "priya", baseDirectory: directory)
+        member.snapshotStore = store
+        let copy = PrivateDocCopies()
+        member.docHosts = [.reader: StubGroupDocHost(docKind: .reader, rescue: { _, text in
+            copy.texts.append(text)
+            return true
+        })]
+        let payload = #"{"v":1,"kind":"blocks","docID":"\#(id.uuidString)","blocks":[]}"#
+        let draft = GroupDocDraft(group: room, room: docRoom, docID: id, title: "Route notes", text: "Pack two maps.", payloads: [payload])
+        try await store.keepDraft(draft)
+        rooms.offline = true
+        await member.replayDocDrafts()
+        #expect(await store.docDrafts()[docRoom]?.id == draft.id)
+        #expect(copy.texts.isEmpty)
+        rooms.offline = false
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(await owner.setDocAccess(doc, grants: GroupDocGrants(userGrants: ["priya": .view]), in: try current(owner, room)))
+        rooms.me = "priya"
+        let before = rooms.rooms[docRoom]?.timeline.count
+        await member.replayDocDrafts()
+        await member.replayDocDrafts()
+        #expect(copy.texts == ["Pack two maps."])
+        #expect(await store.docDrafts().isEmpty)
+        #expect(rooms.rooms[docRoom]?.timeline.count == before)
     }
 
     @Test("Two-user live: group docs access progression and isolation",
           .disabled("Waits for the second account on another iPhone."))
     func live() {}
 }
+
+@MainActor private final class PrivateDocCopies { var texts: [String] = [] }
 
 private struct MissingGroup: Error {}
 

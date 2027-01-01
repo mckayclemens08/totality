@@ -49,12 +49,21 @@ public struct ModuleRegistry: Sendable {
     public let syncedBlocks: SyncedBlockLookup?
     /// Publishing group docs and public form links, when signed in.
     public let publishing: PublishingContext?
+    /// Module alert openers keyed by module ID (AlertRouter).
+    private let alertOpeners: [ModuleID: any AlertOpening]
 
     public init(handlers: [any ContentHandler], profiles: (any ProfileDirectory)? = nil, groupEvents: (any GroupEventSource)? = nil,
                 documentEditor: (any DocumentEditing)? = nil, groupTranscript: (any GroupTranscript)? = nil,
-                groupDocHosts: [any GroupDocHosting] = [], syncedBlocks: SyncedBlockLookup? = nil, publishing: PublishingContext? = nil) throws {
+                groupDocHosts: [any GroupDocHosting] = [], syncedBlocks: SyncedBlockLookup? = nil, publishing: PublishingContext? = nil,
+                alertOpeners: [any AlertOpening] = []) throws {
         self.syncedBlocks = syncedBlocks
         self.publishing = publishing
+        var openerMap: [ModuleID: any AlertOpening] = [:]
+        for handler in handlers {
+            if let opener = handler as? any AlertOpening { openerMap[opener.module] = opener }
+        }
+        for opener in alertOpeners { openerMap[opener.module] = opener }
+        self.alertOpeners = openerMap
         self.groupTranscript = groupTranscript
         self.documentEditor = documentEditor
         self.groupEvents = groupEvents
@@ -132,5 +141,17 @@ public struct ModuleRegistry: Sendable {
     /// Every module that can be searched, in the order they were registered.
     public var searchers: [any ModuleSearcher] {
         handlers.compactMap { $0 as? any ModuleSearcher }
+    }
+
+    /// Returns the registered alert opener for `module`, if any.
+    public func opener(for module: ModuleID) -> (any AlertOpening)? {
+        alertOpeners[module]
+    }
+
+    /// Opens an alert target through its owning module's single opener.
+    @MainActor
+    public func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
+        guard let opener = alertOpeners[target.module] else { return .notHere }
+        return await opener.open(target, request: request)
     }
 }

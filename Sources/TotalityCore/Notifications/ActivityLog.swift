@@ -23,9 +23,12 @@ public final class ActivityLog {
         public var read: Bool
         /// The body came from something end-to-end encrypted. Nil for entries kept before this was written down.
         public let isPrivate: Bool?
+        /// The username of the one person this is about. Nil when it isn't, and for older entries.
+        public let person: String?
 
         public init(id: String, module: ModuleID, kind: String, title: String, body: String, target: NotificationTarget, date: Date,
-                    read: Bool = false, isPrivate: Bool? = nil) {
+                    read: Bool = false, isPrivate: Bool? = nil, person: String? = nil) {
+            self.person = person
             self.id = id
             self.module = module
             self.kind = kind
@@ -86,6 +89,20 @@ public final class ActivityLog {
         prune()
     }
 
+    /// Loads the account's list off the main thread so opening Activity doesn't block the UI.
+    public func activateAsync(owner: String) async {
+        guard self.owner != owner else { return }
+        self.owner = owner
+        let url = file(owner)
+        let loaded: [Entry] = await Task.detached(priority: .userInitiated) {
+            guard let url, let data = try? Data(contentsOf: url) else { return [] }
+            return (try? JSONDecoder().decode([Entry].self, from: data)) ?? []
+        }.value
+        guard self.owner == owner else { return }
+        entries = loaded
+        prune()
+    }
+
     public func reset() {
         owner = nil
         entries = []
@@ -102,17 +119,29 @@ public final class ActivityLog {
         guard !fresh.isEmpty else { return }
         entries.append(contentsOf: fresh.map {
             Entry(id: $0.id, module: $0.kind.module, kind: $0.kind.key, title: $0.title,
-                  body: $0.isPrivate && !keepsPrivateText ? "" : $0.body, target: $0.target, date: $0.date, isPrivate: $0.isPrivate)
+                  body: $0.isPrivate && !keepsPrivateText ? "" : $0.body, target: $0.target, date: $0.date, isPrivate: $0.isPrivate,
+                  person: $0.person)
         })
         prune()
         save()
     }
 
     /// A reminder this phone scheduled itself (Tasks, Calendar, Health) that has gone off.
-    public func recordDelivered(id: String, title: String, body: String, target: NotificationTarget, kind: String, date: Date) {
+    public func recordDelivered(id: String, title: String, body: String, target: NotificationTarget, kind: String, date: Date, person: String? = nil) {
         guard let owner, target.owner == nil || target.owner == owner, !entries.contains(where: { $0.id == id }) else { return }
-        entries.append(Entry(id: id, module: target.module, kind: kind, title: title, body: body, target: target, date: date))
+        entries.append(Entry(id: id, module: target.module, kind: kind, title: title, body: body, target: target, date: date, person: person))
         prune()
+        save()
+    }
+
+    /// Retain the event ID for deduplication. An answered request now opens the person.
+    public func resolveRequest(_ id: String, profile: NotificationTarget) {
+        guard let index = entries.firstIndex(where: { $0.id == id }),
+              entries[index].target.kind == "request", entries[index].module == profile.module,
+              entries[index].target.item == profile.item, profile.kind == "profile", profile.owner == owner else { return }
+        let old = entries[index]
+        entries[index] = Entry(id: id, module: old.module, kind: old.kind, title: old.title,
+                               body: old.body, target: profile, date: old.date, read: true, isPrivate: old.isPrivate, person: old.person)
         save()
     }
 
@@ -122,10 +151,24 @@ public final class ActivityLog {
         save()
     }
 
-    public func markAllRead(module: ModuleID? = nil) {
-        var changed = false
+    /// Marks all entries (or those in one module) read and returns the IDs that changed, for Undo (ACT-03).
+    @discardableResult
+    public func markAllRead(module: ModuleID? = nil) -> Set<String> {
+        var changed: Set<String> = []
         for index in entries.indices where !entries[index].read && (module == nil || entries[index].module == module) {
             entries[index].read = true
+            changed.insert(entries[index].id)
+        }
+        if !changed.isEmpty { save() }
+        return changed
+    }
+
+    /// Restores the unread dot on entries previously marked read (ACT-03 Undo).
+    public func restoreUnread(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        var changed = false
+        for index in entries.indices where ids.contains(entries[index].id) && entries[index].read {
+            entries[index].read = false
             changed = true
         }
         if changed { save() }

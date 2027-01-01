@@ -15,7 +15,7 @@ extension HealthModel {
         contents.library.exercises.first { $0.id == id } ?? ExerciseCatalog.byID[id]
     }
 
-    public func exerciseName(_ id: String) -> String { exercise(id)?.name ?? "Exercise" }
+    public func exerciseName(_ id: String) -> String { exercise(id)?.shortName ?? "Exercise" }
 
     /// Starts a workout, empty or from a routine, with last time's sets ready to tick.
     @discardableResult
@@ -42,12 +42,29 @@ extension HealthModel {
         await updateActive(workout)
     }
 
-    /// Saves the workout in progress, so nothing is lost if the app closes.
+    /// Saves the workout in progress, so nothing is lost if the app closes. A workout that was finished
+    /// or discarded is never written back.
     public func updateActive(_ workout: Workout) async {
+        guard let index = contents.workouts.firstIndex(where: { $0.id == workout.id && !$0.isFinished }) else { return }
         var changed = workout
         changed.updatedAt = now()
-        guard await keep(.workout(changed)) else { return }
-        if let index = contents.workouts.firstIndex(where: { $0.id == changed.id }) { contents.workouts[index] = changed }
+        contents.workouts[index] = changed
+        await keep(.workout(changed))
+    }
+
+    /// Saves what's on the workout screen, one save after another so an older one can't land last.
+    @discardableResult
+    public func keepActive(_ workout: Workout) -> Task<Void, Never> {
+        let previous = saveTask
+        let task = Task {
+            await previous?.value
+            guard let stored = activeWorkout, stored.id == workout.id else { return }
+            var same = workout
+            same.updatedAt = stored.updatedAt
+            if same != stored { await updateActive(workout) }
+        }
+        saveTask = task
+        return task
     }
 
     /// Ticks a set done (or not). A tick starts the rest timer.
@@ -67,8 +84,9 @@ extension HealthModel {
 
     /// Ends the workout in progress. Unticked sets are dropped; with nothing done, it's thrown away.
     public func finishWorkout() async -> Workout? {
+        await saveTask?.value
         guard var workout = activeWorkout else { return nil }
-        restEnds = nil
+        skipRest()
         workout.entries = workout.entries.compactMap { entry in
             var kept = entry
             kept.sets = entry.doneSets
@@ -79,7 +97,7 @@ extension HealthModel {
             return nil
         }
         workout.endedAt = now()
-        if savesToHealth, connected, let source {
+        if saving.contains(.workouts), connected, let source {
             let record = HealthWorkoutRecord(
                 syncID: "totality.workout.\(workout.id.uuidString.lowercased())", kind: .strength,
                 start: workout.startedAt, end: workout.endedAt ?? workout.startedAt
@@ -99,7 +117,8 @@ extension HealthModel {
 
     public func discardWorkout() async {
         guard let workout = activeWorkout else { return }
-        restEnds = nil
+        skipRest()
+        await saveTask?.value
         await delete(workout)
     }
 
@@ -155,17 +174,40 @@ extension HealthModel {
     // MARK: Rest timer
 
     public func startRest() {
-        restEnds = now().addingTimeInterval(restLength)
+        setRest(now().addingTimeInterval(restLength))
     }
 
     public func adjustRest(by seconds: TimeInterval) {
         guard let ends = restEnds else { return }
-        restEnds = max(ends.addingTimeInterval(seconds), now())
         restLength = max(15, restLength + seconds)
+        let next = ends.addingTimeInterval(seconds)
+        setRest(next > now() ? next : nil)
     }
 
+    /// Ends the rest early and takes its alert back.
     public func skipRest() {
+        setRest(nil)
+    }
+
+    /// The rest ran out on screen. Its alert is left alone: it is ringing now.
+    func restRanOut() {
         restEnds = nil
+        restRings = false
+        defaults.removeObject(forKey: Self.restKey)
+    }
+
+    /// The end is also kept in defaults, so the card is still there after the app was closed.
+    func setRest(_ ends: Date?) {
+        restEnds = ends
+        restRings = false
+        if let ends { defaults.set(ends.timeIntervalSince1970, forKey: Self.restKey) } else { defaults.removeObject(forKey: Self.restKey) }
+        let previous = restTask
+        let alert = restAlert
+        restTask = Task {
+            await previous?.value
+            let rings = await alert(ends)
+            if restEnds == ends { restRings = rings && ends != nil }
+        }
     }
 
     // MARK: The week
@@ -220,9 +262,15 @@ extension HealthModel {
 
     // MARK: Hikes (issue 304, answer 10)
 
+    /// A hike's line in History. It says Apple Health has it only once a save there succeeded.
+    func activityDetail(_ activity: ActivityItem) -> String {
+        let time = HealthClock.minutes(activity.seconds)
+        return contents.library.savedHikes.contains(activity.id) ? "\(time) · In Apple Health" : time
+    }
+
     /// Saves hikes Hiking recorded to Apple Health as hiking workouts, once each.
     func saveHikesToHealth() async {
-        guard savesToHealth, connected, let source, vault != nil, !savingHikesToHealth else { return }
+        guard saving.contains(.hikes), connected, let source, vault != nil, !savingHikesToHealth else { return }
         let waiting = activities.filter { $0.kind == .hike && !contents.library.savedHikes.contains($0.id) }
         guard !waiting.isEmpty else { return }
         savingHikesToHealth = true

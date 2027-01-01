@@ -27,8 +27,10 @@ public struct CallRecord: Codable, Equatable, Sendable, Identifiable {
     public let duration: TimeInterval?
     /// Whether it was cut off, not hung up. Nil in calls kept before this was noted.
     public let dropped: Bool?
+    /// Older records and ordinary missed calls have no busy indication.
+    public let missedWhileBusy: Bool?
 
-    public init(id: UUID, room: String, name: String, direction: Direction, startedAt: Date, duration: TimeInterval?, dropped: Bool? = nil) {
+    public init(id: UUID, room: String, name: String, direction: Direction, startedAt: Date, duration: TimeInterval?, dropped: Bool? = nil, missedWhileBusy: Bool? = nil) {
         self.id = id
         self.room = room
         self.name = name
@@ -36,6 +38,7 @@ public struct CallRecord: Codable, Equatable, Sendable, Identifiable {
         self.startedAt = startedAt
         self.duration = duration
         self.dropped = dropped
+        self.missedWhileBusy = missedWhileBusy
     }
 
     /// The row the chat itself shows. Only a missed call and one that was cut off get one, since those are the
@@ -46,7 +49,7 @@ public struct CallRecord: Codable, Equatable, Sendable, Identifiable {
                                symbol: "exclamationmark.triangle", at: startedAt.addingTimeInterval(duration))
         }
         guard isMissed else { return nil }
-        return ChatCallRow(id: id, title: "Missed voice call", detail: startedAt.formatted(date: .omitted, time: .shortened),
+        return ChatCallRow(id: id, title: missedWhileBusy == true ? "Missed while on another call" : "Missed voice call", detail: startedAt.formatted(date: .omitted, time: .shortened),
                            symbol: "phone", at: startedAt)
     }
 
@@ -58,6 +61,26 @@ public struct CallRecord: Codable, Equatable, Sendable, Identifiable {
     }
 
     public var isMissed: Bool { direction == .missed }
+
+    /// The full Calls page gives the time for missed calls and the length for answered calls.
+    public func historyDetail(now: Date, calendar: Calendar) -> String {
+        let day = Self.day(startedAt, now: now, calendar: calendar)
+        if isMissed {
+            let reason = missedWhileBusy == true ? "Missed while on another call" : "Missed"
+            let time = DateFormatter()
+            time.locale = calendar.locale ?? .current
+            time.calendar = calendar
+            time.timeZone = calendar.timeZone
+            time.timeStyle = .short
+            let when = day == "Today" || day == "Yesterday" ? day.lowercased() : day
+            return "\(reason), \(when) \(time.string(from: startedAt))"
+        }
+        if let duration, direction == .incoming || direction == .outgoing {
+            let prefix = dropped == true ? "Call dropped, " : ""
+            return prefix + day + ", " + Self.minutes(duration)
+        }
+        return detail(now: now, calendar: calendar)
+    }
 
     /// "Outgoing · 2:14 · Today", "Missed · Yesterday", "Incoming · 12:40 · Mon".
     public func detail(now: Date, calendar: Calendar) -> String {
@@ -119,19 +142,19 @@ public struct CallHistory: MergedRecord {
     }
 }
 
-/// The call history, kept on this iPhone only and never synced, sealed with the content key like the
-/// cards. It lives beside the cards under its own suffix and purpose, so sync never sees it and it can't
-/// pass for a card.
+/// The call history, sealed with the content key and synced across the person's devices. It lives beside
+/// the contact cards under its own suffix, kind and key purpose so it can't pass for a card.
 public actor CallLog {
     public static let suffix = ".calls"
     /// How a key move finds the record to seal again.
     public static let sealedPurposes: [String: KeyPurpose] = [suffix: .callLog]
 
     private let record: SealedRecordStore<CallHistory>
+    private var pending: SealedRecordStore<CallHistory>.Pending?
 
     public init(store: any BlobStore, rootKey: ContentRootKey) {
         // The label gives the record's ID with the key. Never change it.
-        record = SealedRecordStore(store: store, rootKey: rootKey, kind: .contact, label: "call-log", suffix: Self.suffix, purpose: .callLog)
+        record = SealedRecordStore(store: store, rootKey: rootKey, kind: .callLog, label: "call-log", suffix: Self.suffix, purpose: .callLog)
     }
 
     /// Newest first. Empty when nothing's been kept, or when the record won't open.
@@ -147,4 +170,34 @@ public actor CallLog {
         try record.write(history)
         return history.calls
     }
+}
+
+extension CallLog: SyncArea {
+    public nonisolated var kinds: Set<ContentKind> { [.callLog] }
+
+    public func sealedObjectIDs() throws -> [UUID] { try record.ids() }
+
+    public func sealedHash(of id: UUID) throws -> String? { try record.object(id)?.hash }
+
+    public func sealedObject(_ id: UUID) throws -> SealedObject? { try record.object(id) }
+
+    public func verifiedObject(_ id: UUID) throws -> SealedObject? { try record.verified(id) }
+
+    public func store(_ object: SealedObject, ifLocalHash expected: String?) throws {
+        try record.take(object, ifLocalHash: expected, pending: &pending)
+    }
+
+    /// A server's word that the call log was deleted can't be proved, so it stays.
+    public func removeObject(_ id: UUID, ifLocalHash expected: String) throws {}
+
+    public func deletedObjectIDs() throws -> Set<UUID> { [] }
+
+    public func clearDeletion(_ id: UUID) throws {}
+
+    public func resolveConflict(local: SealedObject, remote: SealedObject) throws -> ConflictResolution {
+        pending = try record.conflict(local: local, remote: remote)
+        return .keepRemote
+    }
+
+    public func emptyOldTrash() throws {}
 }

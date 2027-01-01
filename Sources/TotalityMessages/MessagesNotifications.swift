@@ -97,7 +97,8 @@ public final class MessagesNotifications: NotificationSource {
                 isMutedChannel: muted.contains(chat.id), isMuteEverything: mutedByGroup.contains(chat.id), isDirectMention: mentioned
             ) else { continue }
             let who = MessagesUsername.display(sender)
-            let target = NotificationTarget(module: .messages, kind: "chat", item: chat.id)
+            let eventID = (mentioned && !lastMentions) ? (chat.mentionEventID ?? chat.lastEventID) : chat.lastEventID
+            let target = NotificationTarget(module: .messages, kind: "chat", item: chat.id, event: eventID, thread: chat.lastThreadID)
             if mentioned, !lastMentions {
                 // The mention is further up, so the alert doesn't put the newest message's words to it.
                 notes.append(AppNotification(
@@ -123,7 +124,7 @@ public final class MessagesNotifications: NotificationSource {
             notes.append(AppNotification(
                 id: "messages.request.\(chat.id)", kind: request, title: "Message request from \(who)",
                 body: "Open Messages to accept or decline.", thread: chat.id,
-                target: NotificationTarget(module: .messages, kind: "chat", item: chat.id), date: at
+                target: NotificationTarget(module: .messages, kind: "request", item: chat.id), date: at
             ))
         }
         return notes
@@ -166,6 +167,12 @@ public final class MessagesNotifications: NotificationSource {
         if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale) }
     }
 
+    /// Takes down every alert a room left on the screen, once this person is out of it.
+    public nonisolated static func clearAlerts(room: String) async {
+        await clearDelivered(readChats: [room])
+        await clearCallAlerts(room: room)
+    }
+
     nonisolated static func isCallAlert(_ info: [AnyHashable: Any], room: String) -> Bool {
         guard let target = NotificationTarget(userInfo: info) else { return false }
         return target.module == .messages && target.kind == "call" && target.item == room
@@ -182,6 +189,11 @@ public final class MessagesNotifications: NotificationSource {
 
     public func prepareToOpen(_ target: NotificationTarget) {
         guard target.kind == "chat" || target.kind == "call", !target.item.isEmpty else { return }
+        if let event = target.event, !event.isEmpty {
+            model.searchTarget = (room: target.item, event: event, thread: target.thread)
+        } else if target.kind == "call", let call = target.call, !call.isEmpty {
+            model.searchTarget = (room: target.item, event: call, thread: target.thread)
+        }
         model.requestedChat = target.item
     }
 

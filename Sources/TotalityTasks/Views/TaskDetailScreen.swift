@@ -21,6 +21,13 @@ struct TaskDetailScreen: View {
         .contentShape(Rectangle())
         .background(Backdrop())
         .edgeSwipeBack(onBack)
+        .hidesModuleBar(true)
+        .onChange(of: model.pendingDelete) { _, pending in
+            if pending?.tasks.contains(where: { $0.id == taskID }) == true { onBack() }
+        }
+        .onChange(of: model.movedToShared) { _, moved in
+            if moved.contains(taskID) { onBack() }
+        }
         .sheet(item: $scheduling) { target in
             ScheduleSheet(model: model, target: target) { scheduling = nil }
         }
@@ -65,10 +72,13 @@ struct TaskEditor: View {
     @State private var base: TaskItem
     @State private var newItem = ""
     @State private var newTag = ""
-    @State private var confirmingDelete = false
     @State private var editingRepeat = false
     @State private var editingReminders = false
     @State private var showsTags = false
+    @State private var showsNotes = false
+    @State private var showsSteps = false
+    @State private var addingLink = false
+    @State private var choosingPriority = false
     @State private var changingCompletion = false
     @State private var chatShare: ShareRequest?
     @Environment(\.chatSharePresenter) private var chatSharePresenter
@@ -131,19 +141,14 @@ struct TaskEditor: View {
         .sheet(isPresented: $editingRepeat) {
             RepeatSheet(model: model, taskID: task.id) { editingRepeat = false }
         }
+        .confirmationDialog("Priority", isPresented: $choosingPriority, titleVisibility: .visible) {
+            ForEach(TaskItem.Priority.allCases, id: \.self) { priority in
+                Button(priority.name) { draft.priority = priority }
+            }
+        }
         .chatShareSheet(item: $chatShare)
         .sheet(isPresented: $editingReminders) {
             RemindersSheet(model: model, taskID: task.id) { editingReminders = false }
-        }
-        .confirmationDialog("Delete this task?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            Button("Delete Task", role: .destructive) {
-                Task {
-                    await model.delete(task.id)
-                    if !model.tasks.contains(where: { $0.id == task.id }) { onBack() }
-                }
-            }
-        } message: {
-            Text("It's removed from all your devices.")
         }
     }
 
@@ -163,7 +168,13 @@ struct TaskEditor: View {
                 if chatSharePresenter != nil {
                     Button("Send in a chat", systemImage: "bubble.left") { chatShare = draft.messageShare(in: model.calendar) }
                 }
-                Button("Delete", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                Button("Delete", systemImage: "trash", role: .destructive) {
+                    Task {
+                        // What was just typed is kept, so Undo brings it back too.
+                        await save()
+                        await model.delete(tasks: [task.id])
+                    }
+                }
             }
         }
         .padding(.horizontal, Space.s4)
@@ -182,7 +193,7 @@ struct TaskEditor: View {
             HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
                 TickBox(
                     isDone: task.isCompleted, title: draft.displayTitle,
-                    diameter: Space.s6, action: toggleCompletion
+                    diameter: Space.s6, tint: TaskTint.of(task), action: toggleCompletion
                 )
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + Space.s3 }
                 .disabled(changingCompletion)
@@ -194,17 +205,19 @@ struct TaskEditor: View {
                     .accessibilityLabel("Task title")
                     .accessibilityAddTraits(.isHeader)
             }
-            statusPills
-            schedule
-            checklist
-            notes
+            if draft.priority != .none {
+                GlassChip("\(draft.priority.name) priority")
+            }
+            facts
+            if draft.hasNotes || showsNotes { notes }
+            if !draft.checklist.isEmpty || showsSteps { checklist }
             if task.repeatRule != nil {
                 RepeatCard(model: model, task: task) { editingRepeat = true }
             }
             if let source = task.source {
                 SourceCard(model: model, task: task, source: source)
             }
-            LinkedCard(model: model, task: task)
+            LinkedCard(model: model, task: task, adding: $addingLink)
             if showsTags || !draft.tags.isEmpty {
                 GlassGroup {
                     SectionLabel("Tags")
@@ -213,61 +226,102 @@ struct TaskEditor: View {
                 }
                 .id(Focus.newTag)
             }
-            HeaderPill(task.isCompleted ? "Mark not done" : "Mark done", isProminent: true, expands: true, action: toggleCompletion)
-                .disabled(changingCompletion)
+            extras
         }
     }
 
-    @ViewBuilder private var statusPills: some View {
-        let deadline = task.isCompleted ? nil : task.deadline
-        let list = model.list(task.listID)
-        if deadline != nil || draft.priority != .none || list != nil {
-            FlowRow {
-                if let deadline {
-                    deadlinePill(
-                        TaskText.deadline(deadline, today: model.today, in: model.calendar),
-                        isWarning: TaskRules.deadlineIsNear(task, today: model.today, in: model.calendar)
-                    )
+    /// What isn't filled in yet, one tap from being added.
+    private var extras: some View {
+        FlowRow {
+            if !draft.hasNotes, !showsNotes {
+                HeaderPill("Notes", systemImage: "text.alignleft") { showsNotes = true; focus = .notes }
+            }
+            if draft.checklist.isEmpty, !showsSteps {
+                HeaderPill("Steps", systemImage: "checklist") { showsSteps = true; focus = .newItem }
+            }
+            HeaderPill("Tag", systemImage: "number") { showsTags = true }
+            HeaderPill("Priority", systemImage: "flag") { choosingPriority = true }
+            if model.linkSearch != nil, task.links.count < TaskItem.linkLimit {
+                HeaderPill("Link", systemImage: "link") { addingLink = true }
+            }
+            PillMenu("Repeat", systemImage: "repeat") {
+                RepeatMenuItems(model: model, taskID: task.id) { editingRepeat = true }
+            }
+            .menuOrder(.fixed)
+            if task.deadline == nil {
+                HeaderPill("Deadline", systemImage: "calendar.badge.exclamationmark") {
+                    onSchedule(ScheduleTarget(id: task.id, kind: .deadline))
                 }
-                if draft.priority != .none {
-                    GlassChip("\(draft.priority.name) priority")
-                }
-                if let list {
-                    GlassChip(list.displayName)
-                }
+            }
+            if task.reminders.isEmpty {
+                HeaderPill("Remind me", systemImage: "bell") { editingReminders = true }
             }
         }
     }
 
-    private func deadlinePill(_ text: String, isWarning: Bool) -> some View {
-        let theme = Theme.current
-        return Text(text)
-            .font(Typeface.micro)
-            .foregroundStyle(isWarning ? theme.danger.color : theme.textPrimary.color)
-            .padding(.horizontal, Space.s2)
-            .frame(minHeight: Space.s5)
-            .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
-    }
-
-    private var schedule: some View {
+    /// When, what will remind, and which list.
+    private var facts: some View {
         let calendar = model.calendar
+        let theme = Theme.current
         return GlassGroup {
-            detailRow("Due", value: deadlineText) {
-                onSchedule(ScheduleTarget(id: task.id, kind: .deadline))
+            fact(dayText, detail: draft.time.map { TaskText.time($0, in: calendar) } ?? "Any time", systemImage: "calendar", icon: theme.blue.color) {
+                onSchedule(ScheduleTarget(id: task.id, kind: .when))
             }
-            detailRow("Remind me", value: reminderText) { editingReminders = true }
-            detailRow("Repeat", value: task.repeatRule?.shortSummary(in: calendar) ?? "Never") { editingRepeat = true }
-            if let day = task.when {
-                detailRow("Scheduled", value: TaskText.day(day, today: model.today, in: calendar) + (task.isEvening ? " evening" : "")) {
-                    onSchedule(ScheduleTarget(id: task.id, kind: .when))
+            if let deadline = task.deadline {
+                let near = !task.isCompleted && TaskRules.deadlineIsNear(task, today: model.today, in: calendar)
+                fact(TaskText.deadline(deadline, today: model.today, in: calendar), detail: deadlineText,
+                     systemImage: "flag", tint: near ? theme.danger.color : nil) {
+                    onSchedule(ScheduleTarget(id: task.id, kind: .deadline))
                 }
-                TaskTimeControl(time: $draft.time, calendar: calendar)
-            } else if task.place == .someday {
-                detailRow("Scheduled", value: "Someday") {
-                    onSchedule(ScheduleTarget(id: task.id, kind: .when))
-                }
+            }
+            if !task.reminders.isEmpty {
+                fact(reminderText, detail: nil, systemImage: remindsByPlace ? "mappin.and.ellipse" : "bell",
+                     icon: remindsByPlace ? theme.ringWarm.color : theme.gold.color) { editingReminders = true }
+            }
+            fact(model.list(task.listID)?.displayName ?? (task.place == .inbox ? "Inbox" : "No list"), detail: nil, systemImage: "folder", icon: theme.gold.color) {
+                onSchedule(ScheduleTarget(id: task.id, kind: .move))
             }
         }
+    }
+
+    private var remindsByPlace: Bool {
+        if case .place? = task.reminders.first?.kind { true } else { false }
+    }
+
+    private var dayText: String {
+        if let day = task.when {
+            return TaskText.day(day, today: model.today, in: model.calendar) + (task.isEvening ? " evening" : "")
+        }
+        return task.place == .someday ? "Someday" : "No day"
+    }
+
+    private func fact(_ title: String, detail: String?, systemImage: String, tint: Color? = nil, icon: Color? = nil, action: @escaping () -> Void) -> some View {
+        let theme = Theme.current
+        return Button(action: action) {
+            HStack(spacing: Space.s3) {
+                Image(systemName: systemImage)
+                    .font(Typeface.callout)
+                    .foregroundStyle(tint ?? icon ?? theme.textSecondary.color)
+                    .fixedIcon()
+                    .frame(width: Space.s6)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                    Text(title).font(Typeface.tileRow).foregroundStyle(tint ?? theme.textPrimary.color)
+                    if let detail {
+                        Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    }
+                }
+                Spacer(minLength: Space.s2)
+                Image(systemName: "chevron.right")
+                    .font(Typeface.micro)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: Metric.headerButton)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityElement(children: .combine)
     }
 
     private var deadlineText: String {
@@ -285,13 +339,6 @@ struct TaskEditor: View {
             return description
         }
         return "\(task.reminders.count) reminders"
-    }
-
-    private func detailRow(_ title: String, value: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { SettingsRow(title, value: value, hasChevron: false) }
-        .buttonStyle(SoftPress())
-        .accessibilityLabel(title)
-        .accessibilityValue(value)
     }
 
     private var notes: some View {
@@ -447,13 +494,19 @@ struct TaskEditor: View {
 }
 
 /// The optional time, added and cleared in place.
-private struct TaskTimeControl: View {
+struct TaskTimeControl: View {
     @Binding var time: TaskTime?
     let calendar: Calendar
 
     var body: some View {
         if let time {
             HStack(spacing: 0) {
+                Image(systemName: "clock")
+                    .foregroundStyle(Theme.current.blue.color)
+                    .frame(width: Space.s5)
+                    .fixedIcon()
+                    .accessibilityHidden(true)
+                    .padding(.trailing, Space.s3)
                 Text("Time")
                     .font(Typeface.tileRow)
                     .foregroundStyle(Theme.current.textPrimary.color)
@@ -483,7 +536,7 @@ private struct TaskTimeControl: View {
             Button {
                 time = TaskTime(hour: 9)
             } label: {
-                SettingsRow("Time", value: "Any time", hasChevron: false)
+                SettingsRow("Time", value: "Any time", systemImage: "clock", iconColor: Theme.current.blue.color, hasChevron: false)
             }
             .buttonStyle(SoftPress())
             .accessibilityElement(children: .ignore)

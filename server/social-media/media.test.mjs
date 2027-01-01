@@ -5,7 +5,7 @@ import { mkdtemp, readdir, readFile, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { ACCOUNT_CAP, DISK_FLOOR, MAX_FILE, MAX_VIDEO, STORY_LIFETIME, MediaGate, MediaStore, articleCovers, mediaAccess, accountFrom, corsHeaders, rememberingSignIns, serve } from './media.mjs'
+import { ACCOUNT_CAP, DISK_FLOOR, MAX_FILE, MAX_VIDEO, STORY_LIFETIME, STORY_READABLE, MediaGate, MediaStore, articleCovers, mediaAccess, accountFrom, corsHeaders, rememberingSignIns, serve } from './media.mjs'
 
 const GiB = 1024 ** 3
 const MCKAY = { name: 'mckayclemens', id: randomUUID() }
@@ -320,6 +320,39 @@ describe('stories', () => {
     assert.equal(await stories.used(MCKAY.id), 0)
   })
 
+  test('from 24 hours on nobody is given a story file, sweep or no sweep, and no copy outlives it', async () => {
+    const { gate, stories } = await storyGate({ canRead: async () => true })
+    const id = randomUUID()
+    const start = Date.now()
+    assert.equal((await putStory(gate, MCKAY, id, jpeg())).status, 201)
+    const read = async (token) => {
+      const reply = await call(gate, 'GET', storyPath(MCKAY, id), { token })
+      reply.body?.destroy?.()
+      return reply
+    }
+    stories.clock = () => start + STORY_READABLE - 60_000
+    for (const token of ['token-mckay', 'token-dana']) {
+      const reply = await read(token)
+      assert.equal(reply.status, 200)
+      const seconds = Number(/^private, max-age=(\d+)$/.exec(reply.headers['Cache-Control'])[1])
+      assert.ok(seconds > 0 && seconds <= 61, String(seconds))
+    }
+    stories.clock = () => start + STORY_READABLE + 1_000
+    for (const token of ['token-mckay', 'token-dana']) assert.equal((await read(token)).status, 404)
+    assert.notEqual(await stories.find(MCKAY.id, id), null, 'still on disk until the sweep')
+  })
+
+  // The words of a story live in the database, which these tests can't run: hold its rules in place.
+  test('the database filters stories by time on every read, with or without the sweep', async () => {
+    const folder = new URL('../../supabase/migrations/', import.meta.url)
+    const all = (await Promise.all((await readdir(folder)).sort().map((name) => readFile(new URL(name, folder), 'utf8')))).join('\n')
+    assert.equal(all.match(/policy social_stories_select\b/g).length, 1)
+    assert.match(all, /policy social_stories_select on public\.social_stories for select to authenticated\s+using \(expires_at > now\(\) and/)
+    assert.match(all, /where s\.expires_at > now\(\)/)
+    assert.match(all, /new\.expires_at := now\(\) \+ case when tg_table_name = 'social_stories' then interval '24 hours'/)
+    assert.match(all, /cron\.schedule\('social-expire-stories', '\*\/15 \* \* \* \*'/)
+  })
+
   test('a fresh story file is kept by the sweep, and post files never expire', async () => {
     const { gate, store, stories } = await storyGate()
     const post = randomUUID()
@@ -455,4 +488,23 @@ test('a password alone is refused once two-factor is on (docs/two-factor-securit
   assert.ok(accountFrom({ ...user, factors: [{ status: 'unverified' }] }, token({ aal: 'aal1' })), 'not finished setting up')
   assert.ok(accountFrom(on, token({ aal: 'aal2' })))
   for (const bad of [token({ aal: 'aal1' }), token({}), token(null), 'not-a-token', undefined]) assert.equal(accountFrom(on, bad), null, String(bad))
+})
+
+test('admin account deletion removes posts and stories folders and returns explicit ack (GAP-05)', async () => {
+  const secret = 'm'.repeat(32)
+  const root = await mkdtemp(join(tmpdir(), 'totality-media-gone-'))
+  const store = new MediaStore(join(root, 'posts'))
+  const stories = new MediaStore(join(root, 'stories'), { lifetime: STORY_LIFETIME })
+  const gate = new MediaGate({ checkSignIn: async (token) => tokens.get(token) ?? null, store, stories, diskFree: async () => 40 * GiB })
+  gate.deletionSecret = secret
+  const mediaID = randomUUID()
+  const storyID = randomUUID()
+  assert.equal((await put(gate, MCKAY, mediaID, jpeg(), 'image/jpeg')).status, 201)
+  assert.equal((await call(gate, 'PUT', `/social/stories/${MCKAY.id}/${storyID}`, { token: 'token-mckay', type: 'image/jpeg', body: jpeg() })).status, 201)
+  assert.equal((await call(gate, 'DELETE', `/social/media/admin/accounts/${MCKAY.id}`, { token: 'wrong' })).status, 401)
+  const ok = await call(gate, 'DELETE', `/social/media/admin/accounts/${MCKAY.id}`, { token: secret })
+  assert.equal(ok.status, 200)
+  assert.deepEqual(JSON.parse((await readAll(ok.body)).toString('utf8')), { deleted: true, store: 'social_media', account: MCKAY.id })
+  assert.equal(await store.find(MCKAY.id, mediaID), null)
+  assert.equal(await stories.find(MCKAY.id, storyID), null)
 })

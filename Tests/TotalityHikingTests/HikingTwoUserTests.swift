@@ -30,7 +30,8 @@ import TotalityCore
         try await a.saveGroups([group])
         let imported = try GPXImport.trail(from: Data(garminGPX.utf8), fallbackName: "x", now: Date(), groupID: group.id)
         try await a.save(imported.trail)
-        #expect(await a.groups() == [group])
+        #expect(await a.groups().map(\.id) == [group.id])
+        #expect(await a.groups().map(\.name) == [group.name])
         #expect(await a.savedTrails().first?.groupID == group.id)
 
         let b = HikeLog(store: store, rootKey: try ContentRootKey.generate())
@@ -38,7 +39,8 @@ import TotalityCore
         #expect(await b.savedTrails().isEmpty)
         // Its own groups don't touch the first account's.
         try await b.saveGroups([HikeGroup(name: "Mine")])
-        #expect(await a.groups() == [group])
+        #expect(await a.groups().map(\.id) == [group.id])
+        #expect(await a.groups().map(\.name) == [group.name])
         for blob in store.all.values {
             let text = String(decoding: blob, as: UTF8.self)
             #expect(!text.contains("Wasatch") && !text.contains("Mount Olympus"))

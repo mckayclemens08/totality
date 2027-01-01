@@ -42,9 +42,54 @@ extension View {
         kinds: ChooserKinds = .photos,
         limit: Int = 1,
         oneAtATime: Bool = false,
+        sources: [AttachRow] = [],
         onChoose: @escaping @MainActor ([ChosenMedia]) async -> Void
     ) -> some View {
-        modifier(PhotoChooserModifier(isPresented: isPresented, kinds: kinds, limit: max(1, limit), oneAtATime: oneAtATime, onChoose: onChoose))
+        modifier(PhotoChooserModifier(isPresented: isPresented, kinds: kinds, limit: max(1, limit), oneAtATime: oneAtATime, sources: sources, onChoose: onChoose))
+    }
+}
+
+/// One more place to add from, under the photos on the Add sheet.
+public struct AttachRow: Identifiable {
+    public enum Tint { case clay, blue, pine, teal, gold }
+
+    let title: String
+    let detail: String?
+    let systemImage: String
+    let tint: Tint
+    let opensPage: Bool
+    let action: @MainActor () -> Void
+
+    public var id: String { title }
+
+    public init(_ title: String, detail: String? = nil, systemImage: String, tint: Tint, opensPage: Bool = false, action: @escaping @MainActor () -> Void) {
+        self.title = title
+        self.detail = detail
+        self.systemImage = systemImage
+        self.tint = tint
+        self.opensPage = opensPage
+        self.action = action
+    }
+
+    public init(_ source: AttachSource, action: @escaping @MainActor () -> Void) {
+        let tint: Tint = switch source {
+        case .camera, .photos: .clay
+        case .files: .blue
+        case .reader, .drive: .pine
+        }
+        self.init(source.title, detail: source == .reader ? "Drive included" : nil, systemImage: source.systemImage, tint: tint,
+                  opensPage: source == .camera || source == .reader, action: action)
+    }
+
+    @MainActor var color: Color {
+        let theme = Theme.current
+        return switch tint {
+        case .clay: theme.clay.color
+        case .blue: theme.blue.color
+        case .pine: theme.pine.color
+        case .teal: theme.teal.color
+        case .gold: theme.gold.color
+        }
     }
 }
 
@@ -59,7 +104,10 @@ private struct PhotoChooserModifier: ViewModifier {
     let kinds: ChooserKinds
     let limit: Int
     let oneAtATime: Bool
+    let sources: [AttachRow]
     let onChoose: @MainActor ([ChosenMedia]) async -> Void
+    /// Runs once the sheet has gone, because what it opens is a sheet too.
+    @State private var next: (@MainActor () -> Void)?
     @Environment(\.photoChooser) private var chooser
     @State private var direct = false
     @State private var directItems: [PhotosPickerItem] = []
@@ -74,17 +122,25 @@ private struct PhotoChooserModifier: ViewModifier {
         content
             .onChange(of: isPresented) { _, now in
                 // Without the Photos library there's nothing to show first, so the iPhone's picker opens.
-                if now, library == nil {
+                if now, library == nil, sources.isEmpty {
                     isPresented = false
                     direct = true
                 }
             }
-            .sheet(isPresented: $isPresented) {
-                if let library {
-                    PhotoChooserSheet(library: library, kinds: kinds, limit: limit, oneAtATime: oneAtATime) { media in
+            .sheet(isPresented: $isPresented, onDismiss: {
+                let open = next
+                next = nil
+                open?()
+            }) {
+                if library != nil || !sources.isEmpty {
+                    PhotoChooserSheet(library: library, kinds: kinds, limit: limit, oneAtATime: oneAtATime, sources: sources, onSource: {
+                        next = $0.action
+                        isPresented = false
+                    }) { media in
                         if !oneAtATime { isPresented = false }
                         await onChoose(media)
                     } onCancel: { isPresented = false }
+                    .presentationDragIndicator(sources.isEmpty ? .automatic : .visible)
                 }
             }
             .photosPicker(
@@ -171,10 +227,17 @@ struct ChosenMovie: Transferable {
 
 /// The Photos library as a grid, with "From iPhone" at the top.
 struct PhotoChooserSheet: View {
-    let library: any PhotoChoosing
+    static var selectedSource: some View {
+        PillFace(title: "Totality", systemImage: nil, isProminent: true)
+            .accessibilityAddTraits(.isSelected)
+    }
+
+    let library: (any PhotoChoosing)?
     let kinds: ChooserKinds
     let limit: Int
     let oneAtATime: Bool
+    var sources: [AttachRow] = []
+    var onSource: (AttachRow) -> Void = { _ in }
     let onChoose: @MainActor ([ChosenMedia]) async -> Void
     let onCancel: () -> Void
 
@@ -188,43 +251,52 @@ struct PhotoChooserSheet: View {
     @State private var cameraRefused = false
     @Environment(\.openURL) private var openURL
 
-    private var shown: [ChoosablePhoto] { library.choices.filter { kinds.allows(isVideo: $0.isVideo) } }
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: Space.s2), count: 3)
+    @State private var showsAll = false
+
+    private var shown: [ChoosablePhoto] { library?.choices.filter { kinds.allows(isVideo: $0.isVideo) } ?? [] }
+    /// The Add sheet starts with the newest six, so the other places stay in reach.
+    private var inGrid: [ChoosablePhoto] { sources.isEmpty || showsAll ? shown : Array(shown.prefix(6)) }
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: Space.s1 / 2), count: 3)
 
     var body: some View {
         let theme = Theme.current
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    Button { fromIPhone = true } label: {
-                        Label("From iPhone", systemImage: "iphone")
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.accent.color)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, Space.s3)
-                            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                    }
-                    .buttonStyle(SoftPress())
-                    .disabled(working)
-                    Toggle("Also keep copies in Photos", isOn: $saveCopies)
-                        .font(Typeface.callout)
-                        .tint(theme.accent.color)
-                    Text(saveCopies
-                         ? "What you take, or pick from the iPhone, is saved, sealed, in your Photos library."
-                         : "What you take, or pick from the iPhone, is used once. No copy is added to your Photos library.")
-                        .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     if shown.isEmpty {
-                        EmptyCard(kinds == .videos ? "No videos yet" : "No photos yet", systemImage: kinds == .videos ? "video" : "photo")
+                        if sources.isEmpty || library != nil {
+                            EmptyCard(kinds == .videos ? "No videos yet" : "No photos yet", systemImage: kinds == .videos ? "video" : "photo")
+                        }
                     }
-                    if CameraPicker.isAvailable || !shown.isEmpty {
-                        LazyVGrid(columns: columns, spacing: Space.s2) {
-                            if CameraPicker.isAvailable { cameraTile }
-                            ForEach(shown) { photo in
-                                ChooserCell(library: library, photo: photo, order: selected.firstIndex(of: photo.id).map { $0 + 1 }, showsNumber: limit > 1) {
-                                    tap(photo)
+                    if !inGrid.isEmpty || CameraPicker.isAvailable && sources.isEmpty {
+                        LazyVGrid(columns: columns, spacing: Space.s1 / 2) {
+                            if CameraPicker.isAvailable, sources.isEmpty { cameraTile }
+                            if let library {
+                                ForEach(inGrid) { photo in
+                                    ChooserCell(library: library, photo: photo, order: selected.firstIndex(of: photo.id).map { $0 + 1 }, showsNumber: limit > 1) {
+                                        tap(photo)
+                                    }
                                 }
                             }
                         }
+                    }
+                    HStack(spacing: Space.s2) {
+                        // This library is what's on the screen, and the iPhone's opens over it.
+                        if library != nil { Self.selectedSource }
+                        HeaderPill("iPhone") { fromIPhone = true }.disabled(working)
+                        Spacer(minLength: 0)
+                        if inGrid.count < shown.count { HeaderPill("All photos") { showsAll = true } }
+                    }
+                    if !sources.isEmpty {
+                        GlassGroup {
+                            ForEach(Array(sources.enumerated()), id: \.element.id) { index, source in
+                                if index > 0 { RowLine() }
+                                sourceRow(source)
+                            }
+                        }
+                    }
+                    if library != nil {
+                        GlassGroup { SwitchRow("Keep copies in Photos", isOn: $saveCopies) }
                     }
                     if let problem {
                         Text(problem).font(Typeface.caption).foregroundStyle(theme.danger.color)
@@ -242,12 +314,12 @@ struct PhotoChooserSheet: View {
                         .transition(.opacity)
                 }
             }
-            .sheetHeader(kinds == .videos ? "Choose a video" : "Choose photos", close: "Cancel", onClose: onCancel) {
+            .sheetHeader(!sources.isEmpty ? "Add" : kinds == .videos ? "Choose a video" : "Choose photos", close: "Cancel", onClose: onCancel) {
                 if !selected.isEmpty { GlassChip("\(selected.count) selected", isSelected: true) }
             }
             .motion(Motion.snappy, value: selected.isEmpty)
             .overlay { if working { ProgressView().padding(Space.s5).neumorphic(.raised, in: Circle()) } }
-            .task { await library.refreshChoices() }
+            .task { await library?.refreshChoices() }
         }
         .photosPicker(
             isPresented: $fromIPhone, selection: $iPhoneItems, maxSelectionCount: limit,
@@ -276,6 +348,27 @@ struct PhotoChooserSheet: View {
         }
     }
 
+    private func sourceRow(_ source: AttachRow) -> some View {
+        let theme = Theme.current
+        return Button { onSource(source) } label: {
+            HStack(spacing: Space.s3) {
+                TileIconSquare(source.systemImage, color: source.color)
+                VStack(alignment: .leading, spacing: Space.hairline) {
+                    Text(source.title).font(Typeface.tileRow.weight(.medium)).foregroundStyle(theme.textPrimary.color)
+                    if let detail = source.detail {
+                        Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    }
+                }
+                Spacer(minLength: 0)
+                if source.opensPage { Chevron() }
+            }
+            .padding(.vertical, Space.s2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .disabled(working)
+    }
+
     private var cameraTile: some View {
         Button {
             if CameraPicker.isRefused { cameraRefused = true } else { usingCamera = true }
@@ -292,7 +385,7 @@ struct PhotoChooserSheet: View {
 
     /// What the camera took joins whatever was already chosen, so nothing picked is lost.
     private func deliver(taken: ChosenMedia) async {
-        if saveCopies { await library.keep([taken]) }
+        if saveCopies { await library?.keep([taken]) }
         if oneAtATime || selected.isEmpty {
             await onChoose([taken])
             if oneAtATime, !selected.isEmpty { await finish(selected) } else if oneAtATime { onCancel() }
@@ -314,6 +407,7 @@ struct PhotoChooserSheet: View {
 
     /// Opens each chosen photo on this device, in the order they were tapped.
     private func finish(_ ids: [UUID], adding taken: ChosenMedia? = nil) async {
+        guard let library else { return }
         working = true
         problem = nil
         var media: [ChosenMedia] = []
@@ -352,7 +446,7 @@ struct PhotoChooserSheet: View {
         if oneAtATime {
             for item in items {
                 let media = await ChooserLoading.load([item])
-                if saveCopies { await library.keep(media) }
+                if saveCopies { await library?.keep(media) }
                 await onChoose(media)
             }
             working = false
@@ -365,7 +459,7 @@ struct PhotoChooserSheet: View {
             problem = "That couldn't be opened. Try another."
             return
         }
-        if saveCopies { await library.keep(media) }
+        if saveCopies { await library?.keep(media) }
         await onChoose(media)
     }
 }
@@ -418,6 +512,7 @@ private struct PhotoChooserModifier: ViewModifier {
     let kinds: ChooserKinds
     let limit: Int
     let oneAtATime: Bool
+    let sources: [AttachRow]
     let onChoose: @MainActor ([ChosenMedia]) async -> Void
     func body(content: Content) -> some View { content }
 }

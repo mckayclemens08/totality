@@ -15,11 +15,15 @@ struct ChatInfoView: View {
     @State private var loaded = false
     @State private var photo: Data?
     @State private var editing = false
+    @State private var showingSettings = false
+    @State private var showingAllMembers = false
     @State private var adding = false
     @State private var confirmingLeave = false
     @State private var reporting = false
     @State private var reported = false
-    @State private var pendingSetting: Disappearing?
+    @State private var person: ChatMember?
+    @State private var removingMember: ChatMember?
+    @State private var showingTimer = false
     @State private var problem: String?
 
     private var isChannel: Bool { chat.channelAccess != nil }
@@ -35,25 +39,36 @@ struct ChatInfoView: View {
 
     var body: some View {
         let theme = Theme.current
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    header
-                    if let problem {
-                        Text(problem).font(Typeface.caption).foregroundStyle(theme.danger.color)
-                    }
-                    if reported {
-                        Banner(text: "Reported. Thank you. Nothing from this chat was sent with it.")
-                    }
-                    protection
-                    peopleCard
-                    settingsCard
-                    dangerCard
+        ScrollView {
+            VStack(alignment: .leading, spacing: Metric.tileGap) {
+                header
+                if let problem {
+                    Text(problem).font(Typeface.caption).foregroundStyle(theme.danger.color)
                 }
-                .padding(Space.s4)
+                if reported {
+                    Banner(text: "Reported. Thank you. Nothing from this chat was sent with it.")
+                }
+                changeCard
+                peopleCard
+                if showingSettings {
+                    settingsCard
+                    protection
+                }
+                HeaderPill(isChannel ? "Leave channel" : "Leave chat", expands: true, isDestructive: true) { confirmingLeave = true }
             }
-            .background(Backdrop())
-            .sheetHeader(isChannel ? "Channel info" : "Group info", close: "Done", onClose: onDone)
+            .padding(Space.s4)
+        }
+        .pushedHeader(chat.title) {
+            HeaderMenu("More", systemImage: "ellipsis") {
+                Button(showingSettings ? "Hide chat settings" : "Chat settings", systemImage: "gearshape") {
+                    showingSettings.toggle()
+                }
+                if !isChannel {
+                    Button(showingAllMembers ? "Show fewer members" : "All members (\(people.count))", systemImage: "person.3") {
+                        showingAllMembers.toggle()
+                    }
+                }
+            }
         }
         .tint(theme.accent.color)
         .task { await reload() }
@@ -67,190 +82,143 @@ struct ChatInfoView: View {
         .sheet(isPresented: $adding, onDismiss: { Task { await reload() } }) {
             InviteToChannelView(model: messages, chat: chat.chatID, members: members.isEmpty ? chat.channelMembers : members.count, invited: invitedPeople.count, isGroup: !isChannel) { adding = false }
         }
-        .confirmationDialog(
-            isChannel ? "Leave this channel?" : "Leave this group?", isPresented: $confirmingLeave, titleVisibility: .visible
-        ) {
-            Button("Leave", role: .destructive) {
-                Task { if await messages.leave(chat.chatID) { onLeft() } }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text([permissions.leaveWarning, "It goes from your list, and you won't get new messages from it unless someone adds you again."]
-                .compactMap { $0 }.joined(separator: " "))
+        .sheet(item: $person, onDismiss: { Task { await reload() } }) { member in
+            ChatPersonCard(id: member.id, messages: messages, chat: chat, onBlocked: {})
         }
-        .confirmationDialog("Report this \(isChannel ? "channel" : "group")?", isPresented: $reporting, titleVisibility: .visible) {
-            ForEach(ReportReason.allCases) { reason in
-                Button(reason.label) { Task { await send(report: reason) } }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(ChatInfoLabels.reportDetail)
+        .sheet(isPresented: $confirmingLeave) {
+            LeaveChatSheet(chat: chat, messages: messages, onLeft: onLeft)
         }
+        .sheet(isPresented: $reporting) {
+            UnifiedReportSheet(
+                target: .chat(name: chat.title),
+                onReport: { reason in
+                    await send(report: reason.sentence)
+                },
+                onImpersonation: { await send(report: "Reported for impersonation") },
+                onClose: { reporting = false }
+            )
+        }
+        .sheet(isPresented: $showingTimer) { DisappearingSheet(chat: chat, messages: messages) }
         .confirmationDialog(
-            "Disappearing messages: \(pendingSetting?.label.lowercased() ?? "")?",
-            isPresented: Binding(get: { pendingSetting != nil }, set: { if !$0 { pendingSetting = nil } }),
-            titleVisibility: .visible, presenting: pendingSetting
-        ) { setting in
-            Button("Turn on for everyone here") { Task { await chat.setDisappearing(setting) } }
+            removingMember.map { "Remove \(displayName($0.id)) from this group?" } ?? "",
+            isPresented: Binding(get: { removingMember != nil }, set: { if !$0 { removingMember = nil } }),
+            titleVisibility: .visible, presenting: removingMember
+        ) { member in
+            Button("Remove", role: .destructive) { Task { await removeMember(member) } }
             Button("Cancel", role: .cancel) {}
-        } message: { setting in
-            Text("\(setting.explanation) Everyone in this chat sees that you turned it on.")
+        } message: { _ in
+            Text("They stop receiving new messages from this group right away.")
         }
     }
 
     // MARK: Pieces
 
-    private var header: some View {
+    @ViewBuilder private var header: some View {
         let theme = Theme.current
-        return VStack(spacing: Space.s2) {
-            Group {
-                if let photo {
-                    OpenedImage(data: photo).scaledToFill()
-                } else if isChannel {
-                    Image(systemName: "megaphone.fill")
-                        .font(Typeface.title)
-                        .foregroundStyle(theme.accent.color)
-                } else {
-                    Text(chat.title.first.map { String($0).uppercased() } ?? "?")
-                        .font(Typeface.display)
-                        .foregroundStyle(theme.textSecondary.color)
+        let size = Space.s8
+        VStack(spacing: Space.s2) {
+            if let photo {
+                OpenedImage(data: photo).scaledToFill().frame(width: size, height: size).clipShape(Circle())
+            } else if isChannel {
+                TileIconSquare("speaker.wave.2", color: theme.gold.color, size: size)
+            } else {
+                // Everyone else first, as the chat shows them.
+                HStack(spacing: -Space.s3) {
+                    ForEach(people.filter { $0.id != ownID }.prefix(3)) { member in
+                        PersonFace(photo: messages.people.profile(ofMatrixID: member.id)?.photo, name: displayName(member.id), diameter: size)
+                            .overlay { Circle().strokeBorder(theme.surface.color, lineWidth: Metric.selectionOutline) }
+                    }
                 }
+                .frame(minHeight: size)
             }
-            .frame(width: Space.s8 * 1.5, height: Space.s8 * 1.5)
-            .background(theme.surface.color)
-            .clipShape(Circle())
-            .accessibilityHidden(true)
-            Text(chat.title)
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-                .multilineTextAlignment(.center)
-                .accessibilityAddTraits(.isHeader)
-            Text(subtitle)
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-            if !isChannel, !chat.isManaged {
-                Label(GroupLabels.notEncrypted, systemImage: "lock.open")
+            if isChannel {
+                Text("Broadcast channel · \(ChannelLabels.followers(followerCount))")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
-                    .multilineTextAlignment(.center)
-            }
-            if permissions.canRename {
-                HeaderPill("Change name and photo") { editing = true }
             }
         }
+        .accessibilityHidden(!isChannel)
         .frame(maxWidth: .infinity)
-        .padding(.top, Space.s2)
     }
 
-    private var subtitle: String {
-        if isChannel { return "Broadcast channel · \(ChannelLabels.followers(followerCount))" }
-        return "Group" + (loaded ? " · \(ChatInfoLabels.memberCount(members.count - invitedPeople.count))" : "")
-    }
+    private var people: [ChatMember] { ChatRoster.ordered(members, name: displayName) }
 
-    private var protection: some View {
-        let theme = Theme.current
-        return card {
-            Label(isChannel ? ChatInfoLabels.channelEncrypted : ChatInfoLabels.groupEncrypted, systemImage: "lock.fill")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-            if isChannel { Text(ChannelLabels.nameNotEncrypted).font(Typeface.caption).foregroundStyle(theme.textSecondary.color) }
+    @ViewBuilder private var changeCard: some View {
+        if permissions.canRename || permissions.canAddPeople {
+            GlassGroup {
+                if permissions.canRename {
+                    Button { editing = true } label: { SettingsRow("Name and photo", value: chat.title, hasChevron: false) }
+                        .buttonStyle(SoftPress())
+                }
+                if permissions.canRename && permissions.canAddPeople { RowLine() }
+                if permissions.canAddPeople {
+                    Button { adding = true } label: {
+                        SettingsRow(isChannel ? "Invite followers" : "Add people",
+                                    value: loaded ? "\(members.count) of \(isChannel ? ChannelLimits.maxMembers : GroupMembers.limit)" : nil,
+                                    hasChevron: false)
+                    }
+                    .buttonStyle(SoftPress())
+                }
+            }
         }
+    }
+
+    /// What's sealed and who can see what, said where people look for it.
+    private var protection: some View {
+        VStack(alignment: .leading, spacing: Space.s1) {
+            Text(chat.channelAccess?.canReact == false ? "Posts are end-to-end encrypted. Reactions are off for followers." : isChannel ? ChatInfoLabels.channelEncrypted : ChatInfoLabels.groupEncrypted)
+            Text(isChannel ? ChannelLabels.nameNotEncrypted : "The name and photo aren't end-to-end encrypted.")
+            Text(isChannel ? ChannelLabels.followersVisible : ChatInfoLabels.groupMembersVisible)
+        }
+        .font(Typeface.caption)
+        .foregroundStyle(Theme.current.textSecondary.color)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private var peopleCard: some View {
-        let theme = Theme.current
-        let admins = ChatRoster.admins(members)
-        card {
-            if isChannel {
-                SectionLabel("Followers")
-                Text(ChannelLabels.followers(followerCount))
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
-                Text(ChannelLabels.followersVisible)
+        if !loaded {
+            GlassGroup { ProgressView().frame(maxWidth: .infinity).padding(.vertical, Space.s3) }
+        } else {
+            if isChannel, !invitedPeople.isEmpty, permissions.canAddPeople {
+                SectionLabel("Invited", sentenceCase: true)
+                rows(invitedPeople)
+                Text("Invited people count toward the \(ChannelLimits.maxMembers)-person limit until they accept or you take the invite back.")
                     .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                if !invitedPeople.isEmpty && permissions.canAddPeople {
-                    SectionLabel("Invited (\(invitedPeople.count))")
-                    ForEach(invitedPeople) { member in row(member) }
-                    Text("Invited people count toward the \(ChannelLimits.maxMembers)-person limit until they accept or you take the invite back.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-                SectionLabel("Admins")
+                    .foregroundStyle(Theme.current.textSecondary.color)
+            }
+            if isChannel { SectionLabel("Admins", sentenceCase: true) }
+            if isChannel {
+                rows(ChatRoster.admins(members))
             } else {
-                SectionLabel("Admins")
+                let others = people.filter { $0.id != ownID }
+                rows(showingAllMembers ? people : Array(others.prefix(3)))
             }
-            if !loaded {
-                ProgressView().frame(maxWidth: .infinity)
-            } else if admins.isEmpty {
-                Text("No one else runs this \(isChannel ? "channel" : "group").")
-                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-            } else {
-                ForEach(admins) { member in row(member) }
-            }
-            Text(ChatInfoLabels.adminsNote(canManage: permissions.canManageAdmins))
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-            if !isChannel {
-                SectionLabel("Members")
-                if loaded {
-                    ForEach(ChatRoster.ordered(members, name: displayName)) { member in row(member) }
-                    Text(ChatInfoLabels.groupMembersVisible)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
+        }
+    }
+
+    @ViewBuilder private func rows(_ list: [ChatMember]) -> some View {
+        if !list.isEmpty {
+            GlassGroup {
+                ForEach(Array(list.enumerated()), id: \.element.id) { index, member in
+                    if index > 0 { RowLine() }
+                    row(member)
                 }
-            }
-            if permissions.canAddPeople {
-                Button { adding = true } label: {
-                    Label(isChannel ? "Invite followers" : "Add people", systemImage: "person.badge.plus")
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.accent.color)
-                }
-                .buttonStyle(TextPress())
             }
         }
     }
 
     private var settingsCard: some View {
-        let theme = Theme.current
-        return card {
-            HStack(spacing: Space.s2) {
-                Text("Disappearing messages").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                Spacer(minLength: Space.s2)
-                TimerChip(setting: chat.disappearing) { setting in
-                    if setting == .off {
-                        Task { await chat.setDisappearing(.off) }
-                    } else if setting != chat.disappearing {
-                        pendingSetting = setting
-                    }
-                }
-            }
-            Toggle(isOn: Binding(get: { messages.isRoomMuted(chat.chatID) }, set: { on in
+        GlassGroup {
+            Button { showingTimer = true } label: {
+                SettingsRow("Disappearing messages", value: chat.disappearing.label)
+            }.buttonStyle(SoftPress())
+            RowLine()
+            SwitchRow("Mute notifications", isOn: Binding(get: { messages.isRoomMuted(chat.chatID) }, set: { on in
                 Task { await messages.setMuted(chat.chatID, on) }
-            })) {
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    Text("Mute notifications").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                    Text(ChatInfoLabels.muteDetail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                }
-            }
-        }
-    }
-
-    private var dangerCard: some View {
-        let theme = Theme.current
-        return card {
-            Button { confirmingLeave = true } label: {
-                Label(isChannel ? "Leave channel" : "Leave group", systemImage: "rectangle.portrait.and.arrow.right")
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.danger.color)
-            }
-            .buttonStyle(TextPress())
-            Button { reporting = true } label: {
-                Label(isChannel ? "Report channel" : "Report group", systemImage: "exclamationmark.bubble")
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.danger.color)
-            }
-            .buttonStyle(TextPress())
+            }))
+            RowLine()
+            Button { reporting = true } label: { SettingsRow(isChannel ? "Report channel" : "Report chat") }
+                .buttonStyle(SoftPress())
         }
     }
 
@@ -259,19 +227,22 @@ struct ChatInfoView: View {
         let own = member.id == ownID
         let name = own ? "You" : displayName(member.id)
         return HStack(spacing: Space.s3) {
-            PersonFace(photo: messages.people.profile(ofMatrixID: member.id)?.photo, name: name, diameter: Space.s6 + Space.s1)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(name).font(Typeface.body).foregroundStyle(theme.textPrimary.color).lineLimit(1)
-                Text("@\(MessagesUsername.display(member.id))")
-                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(1)
-            }
+            Button { person = member } label: {
+                HStack(spacing: Space.s3) {
+                    PersonFace(photo: messages.people.profile(ofMatrixID: member.id)?.photo, name: name)
+                    Text(name).font(Typeface.tileRow.weight(.semibold)).foregroundStyle(theme.textPrimary.color).lineLimit(1)
+                }
+            }.buttonStyle(SoftPress()).disabled(own || member.invited)
+                .accessibilityHint("@\(MessagesUsername.display(member.id))")
             Spacer(minLength: Space.s2)
-            Text(member.role).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            if member.isOwner || member.isAdmin || member.invited {
+                Text(member.isOwner && !isChannel ? "Admin" : member.role).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            }
             if member.invited, isChannel, permissions.canAddPeople {
                 Menu {
                     Button("Cancel invite", systemImage: "xmark.circle", role: .destructive) { Task { await cancelInvite(member) } }
                 } label: {
-                    ToolbarGlyph(systemImage: "ellipsis")
+                    Chevron().touchTarget()
                 }
                 .accessibilityLabel("Manage invite for \(name)")
             } else if permissions.canManageAdmins, !own, !member.isOwner, !member.invited {
@@ -281,20 +252,20 @@ struct ChatInfoView: View {
                     } else {
                         Button("Make admin", systemImage: "person.badge.shield.checkmark") { Task { await setAdmin(member, to: true) } }
                     }
+                    if !isChannel {
+                        Divider()
+                        Button("Remove from group", systemImage: "person.fill.xmark", role: .destructive) {
+                            removingMember = member
+                        }
+                    }
                 } label: {
-                    ToolbarGlyph(systemImage: "ellipsis")
+                    Chevron().touchTarget()
                 }
                 .accessibilityLabel("Manage \(name)")
             }
         }
+        .padding(.vertical, Space.s2)
         .accessibilityElement(children: .contain)
-    }
-
-    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: Space.s3, content: content)
-            .padding(Space.s4)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
 
     // MARK: Actions
@@ -329,34 +300,25 @@ struct ChatInfoView: View {
         }
     }
 
-    private func send(report reason: ReportReason) async {
-        if await chat.report(reason.sentence) {
-            reported = true
+    private func removeMember(_ member: ChatMember) async {
+        if await chat.cancelInvite(member.id) {
             problem = nil
+            await reload()
         } else {
             problem = chat.notice
             chat.notice = nil
         }
     }
-}
 
-/// Why someone reports a chat. The server's admins read the sentence, nothing else.
-enum ReportReason: CaseIterable, Identifiable {
-    case spam, abuse, other
-
-    var id: Self { self }
-    var label: String {
-        switch self {
-        case .spam: "Spam"
-        case .abuse: "Abuse or harassment"
-        case .other: "Something else"
-        }
-    }
-    var sentence: String {
-        switch self {
-        case .spam: "Reported as spam"
-        case .abuse: "Reported for abuse or harassment"
-        case .other: "Reported by a member"
+    private func send(report reason: String) async -> Bool {
+        if await chat.report(reason) {
+            reported = true
+            problem = nil
+            return true
+        } else {
+            problem = chat.notice
+            chat.notice = nil
+            return false
         }
     }
 }

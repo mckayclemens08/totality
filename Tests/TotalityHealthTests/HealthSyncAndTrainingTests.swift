@@ -42,6 +42,29 @@ private struct FakeFoodLookup: FoodLookup {
     func barcode(_ code: String) async throws -> FoodItem? { barcodeResults[code] }
 }
 
+private actor SearchedWords: FoodLookup {
+    private(set) var asked: [String] = []
+    func search(_ query: String) async throws -> [FoodItem] {
+        asked.append(query)
+        return []
+    }
+    func barcode(_ code: String) async throws -> FoodItem? { nil }
+}
+
+/// EXT-08: who gets the words is said under the field, with no question first, and only the words go.
+@MainActor
+@Suite struct FoodSearchDisclosureTests {
+    @Test func theFirstSearchGoesAtOnceAndSendsOnlyTheWords() async throws {
+        let lookup = SearchedWords()
+        let model = HealthModel(vault: HealthVault(store: MemoryBlobStore(), rootKey: try .generate()), book: nil,
+                                source: RecordingHealthSource(), foods: lookup, defaults: isolatedDefaults())
+        await model.load()
+        _ = try await model.searchFoods(" yogurt ")
+        #expect(await lookup.asked == ["yogurt"])
+        #expect(AddFoodSheet.searchDisclosure.contains("Open Food Facts") && AddFoodSheet.searchDisclosure.contains("USDA"))
+    }
+}
+
 private func isolatedDefaults() -> UserDefaults {
     UserDefaults(suiteName: "health-sync-tests-\(UUID().uuidString)")!
 }
@@ -496,5 +519,16 @@ extension HealthModelFoodAndTrainingTests {
         await model.delete(workout)
         model.requestWorkout(ref)
         #expect(model.takeRequestedWorkout() == nil)
+    }
+}
+
+struct HikeInHealthTests {
+    @Test func aHikeIsInAppleHealthOnlyOnceWritten() async throws {
+        let vault = HealthVault(store: MemoryBlobStore(), rootKey: try .generate())
+        let module = HealthModule(vault: vault)
+        #expect(await !module.hasSaved(activity: "a"))
+        try await vault.save(.library(HealthLibrary(savedHikes: ["a"])))
+        #expect(await module.hasSaved(activity: "a"))
+        #expect(await !module.hasSaved(activity: "b"))
     }
 }

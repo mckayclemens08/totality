@@ -9,8 +9,9 @@ import { markdown, markdownLanguage, markdownKeymap } from "@codemirror/lang-mar
 import { syntaxHighlighting, HighlightStyle } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import { Strikethrough, Subscript, Superscript, Table, TaskList } from "@lezer/markdown";
-import { livePreview, setCitationText, refreshCitations, setWikiDocs, setNotePhotos } from "./livePreview.js";
+import { livePreview, setCitationText, refreshCitations, setWikiDocs, setNotePhotos, setTagFollow } from "./livePreview.js";
 import { wikiSyntax, wikiInsert, docSet, titleKey } from "./wiki.js";
+import { marksField, marksTap, setMarks } from "./marks.js";
 import { synced, syncedTools, onSyncedTap, referencedRooms } from "./synced.js";
 import { exportModel } from "./exportModel.js";
 import { patch, keepingEnd } from "./theirs.js";
@@ -57,6 +58,22 @@ const pageTheme = EditorView.theme({
 });
 
 const editable = new Compartment();
+
+/// A doc this person can only read: nothing they touch changes it, a link opens on a tap, and words can
+/// still be chosen.
+const reading = (post) => [
+  EditorState.readOnly.of(true),
+  EditorState.transactionFilter.of((tr) => (tr.docChanged && !tr.annotation(fromSwift) ? [] : tr)),
+  EditorView.contentAttributes.of({ tabindex: "0", "aria-readonly": "true" }),
+  EditorView.domEventHandlers({
+    click(event, view) {
+      const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+      const url = pos == null ? "" : formatState(view.state.update({ selection: { anchor: pos } }).state).link;
+      if (url) post({ type: "open", url });
+      return false;
+    },
+  }),
+];
 const focusing = new Compartment();
 const centring = new Compartment();
 const punctuation = new Compartment();
@@ -295,6 +312,7 @@ function create(text, options) {
       EditorView.lineWrapping,
       EditorState.allowMultipleSelections.of(true),
       editable.of(EditorView.editable.of(!options.readOnly)),
+      options.readOnly ? reading(post) : [],
       markdown({ base: markdownLanguage, extensions: [Strikethrough, Subscript, Superscript, Table, TaskList, scholarlySyntax, wikiSyntax] }),
       scholarlyIndex,
       bibliography,
@@ -302,6 +320,8 @@ function create(text, options) {
       pageTheme,
       preview.of(settings.source ? [] : livePreview),
       synced,
+      marksField,
+      marksTap(post),
       folding,
       findSupport,
       focusing.of(settings.focus ? focusMode : []),
@@ -397,6 +417,7 @@ const formatting = {
 
 /// Commands that act on the view and answer Swift with a result.
 onSyncedTap((room, index) => post({ type: "synced", room, index }));
+setTagFollow((tag) => post({ type: "tag", tag }));
 
 /// The rooms the doc refers to, sent when they change, so Swift fetches only those cards.
 let lastRooms = null;
@@ -503,6 +524,22 @@ const tools = {
     return true;
   },
   /// A horizontal rule: on an empty line, or after the cursor's line.
+  /// An empty table of two columns, on lines of its own, with the cursor in the first cell.
+  table: () => {
+    const state = view.state;
+    const line = state.doc.lineAt(state.selection.main.head);
+    const before = line.text.trim() ? "\n\n" : "";
+    const from = line.text.trim() ? line.to : line.from;
+    const head = "| Column 1 | Column 2 |\n| --- | --- |\n| ";
+    view.dispatch({
+      changes: { from, to: line.to, insert: before + head + " |  |\n" },
+      selection: { anchor: from + before.length + head.length },
+      scrollIntoView: true,
+      userEvent: "input.format",
+    });
+    view.focus();
+    return true;
+  },
   divider: () => {
     const state = view.state;
     const line = state.doc.lineAt(state.selection.main.head);
@@ -561,7 +598,7 @@ const tools = {
       view.focus();
       return true;
     }
-    if (id === "callout" || id === "codeBlock" || id === "divider") return tools[id]();
+    if (["callout", "codeBlock", "divider", "table", "footnote"].includes(id)) return tools[id]();
     view.focus();
     return true;
   },
@@ -629,6 +666,7 @@ const tools = {
   library: (items) => useLibrary(items),
   /// The titles of every doc, so a link to one that doesn't exist yet reads differently.
   docs: (titles) => (useDocs(titles), true),
+  marks: (list) => (view.dispatch({ effects: setMarks.of(list) }), true),
   /// A link to another doc where the cursor is. A selection becomes what the link reads as.
   wikilink: (title) => {
     const range = view.state.selection.main;
@@ -698,9 +736,10 @@ window.totality = Object.freeze({
     lastMention = "";
     photoRange = null;
     setNotePhotos(options && options.photos);
+    // CodeMirror can reuse the first widgets, including their original click handler.
+    setWikiDocs(docSet(options && options.docs), followWiki);
     create(typeof text === "string" ? text : "", options || {});
     tools.settings(options && options.settings);
-    useDocs(options && options.docs);
     useLibrary(options && options.library);
     sendFormat();
     sendCounts();

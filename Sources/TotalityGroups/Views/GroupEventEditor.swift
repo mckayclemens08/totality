@@ -75,7 +75,7 @@ struct GroupEventEditor: View {
                     .onChange(of: allDay) {
                         if let minutes, !AlertOffset.presets(allDay: allDay).contains(minutes) { self.minutes = nil }
                     }
-                    Toggle("Ask for RSVPs", isOn: $ask).frame(minHeight: Metric.headerButton)
+                    Toggle("Ask for RSVPs", isOn: $ask).toggleStyle(GlassToggleStyle()).frame(minHeight: Metric.headerButton)
                     if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
                 }
                 .font(Typeface.body)

@@ -14,7 +14,7 @@ private final class WidgetKeys: KeyStore, @unchecked Sendable {
     func delete(_ name: String) throws { _ = lock.withLock { items.removeValue(forKey: name) } }
 }
 
-@Suite struct WidgetStoreTests {
+@Suite(ScratchFolder()) struct WidgetStoreTests {
     func snapshot(_ account: String = "a1") -> WidgetSnapshot {
         WidgetSnapshot(
             account: account, updatedAt: Date(), tasksToday: 2, unreadMessages: 5,
@@ -25,7 +25,7 @@ private final class WidgetKeys: KeyStore, @unchecked Sendable {
 
     @Test("The snapshot is sealed: the App Group file holds no titles or names")
     func sealed() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("widgets-\(UUID().uuidString)")
+        let folder = ScratchFolder.root.appendingPathComponent("widgets-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = WidgetStore(folder: folder, keys: WidgetKeys())
         try store.write(snapshot())
@@ -37,7 +37,7 @@ private final class WidgetKeys: KeyStore, @unchecked Sendable {
 
     @Test("Signed out, another account, nothing yet, and locked after a restart each read as such")
     func states() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("widgets-\(UUID().uuidString)")
+        let folder = ScratchFolder.root.appendingPathComponent("widgets-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let keys = WidgetKeys()
         let store = WidgetStore(folder: folder, keys: keys)

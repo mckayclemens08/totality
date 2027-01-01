@@ -31,6 +31,7 @@ enum AccountSetup {
     private(set) static var devicePublicKey: (@Sendable () throws -> Data)?
     private(set) static var signWithDeviceKey: (@Sendable (Data) throws -> Data)?
     private(set) static var registerDevice: (@Sendable () async throws -> Void)?
+    private(set) static var bindMessagesDevice: (@Sendable (UUID, String) async throws -> Void)?
 
     static func makeModel(content: any ContentKeyAccess) -> AccountModel? {
         guard let config = AccountConfig.fromBundle() else { return nil }
@@ -49,6 +50,7 @@ enum AccountSetup {
         devicePublicKey = { try service.devicePublicKey() }
         signWithDeviceKey = { try service.signWithDeviceKey($0) }
         registerDevice = { try await service.registerDevice() }
+        bindMessagesDevice = { try await service.bindNativeDevice(owner: $0, matrix: $1) }
         photoRows = { service.photoRows(for: $0) }
         let sealedStore = SealedStoreClient(token: { try await service.accessToken() })
         storageUsage = { try await sealedStore.usage() }
@@ -60,7 +62,10 @@ enum AccountSetup {
                   let key = try? await content.rootKey() else { return nil }
             return key.matrixRecoverySecret()
         }
-        let backup = BackupModel(service: service, content: content)
+        let backup = BackupModel(
+            service: service, content: content,
+            saved: SavedRecoveryKeys(store: KeychainKeyStore(syncedService: "app.totality.recovery-key"))
+        )
         let model = AccountModel(service: service, backup: backup, sync: SyncModel(), syncRemote: service.syncRemote)
         // A browser is only ever given a key the recovery key can also restore.
         model.pairing = PairBrowserModel(

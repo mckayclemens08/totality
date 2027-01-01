@@ -12,7 +12,12 @@ export function bookStyle(options) {
     ? `
     body, body *:not(svg, svg *) { color: ${text} !important; background-color: transparent !important; }`
     : "";
+  const marks = ["yellow", "blue", "pink", "green", "red", "purple"]
+    .filter((name) => colours[`mark-${name}`])
+    .map((name) => `::highlight(tl-mark-${name}) { background-color: ${colours[`mark-${name}`]}; color: ${colours.markText || "#111111"}; }`)
+    .join("\n    ");
   return `
+    ${marks}
     html { font-size: ${scale * 100}% !important; background: ${colours.bg || "#fff"}; color: ${text}; }${dark}
     html.tl-paged { height: 100vh; overflow: hidden; }
     html.tl-paged body { box-sizing: border-box; height: 100vh; margin: 0; padding: ${pad}px ${pad}px;

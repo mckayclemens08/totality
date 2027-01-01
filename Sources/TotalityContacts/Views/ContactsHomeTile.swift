@@ -23,7 +23,7 @@ public struct ContactsHomeTile: View {
 
     public var body: some View {
         Group {
-            if model.live.isEmpty {
+            if model.live.isEmpty && model.calls.isEmpty {
                 quiet
             } else {
                 switch size {
@@ -51,7 +51,7 @@ public struct ContactsHomeTile: View {
         return favourites.isEmpty ? Array(model.live.prefix(4)) : Array(favourites.prefix(4))
     }
 
-    private func open(_ card: ContactCard?) {
+    func open(_ card: ContactCard?) {
         model.requestedCard = card?.id
         onOpen()
     }
@@ -60,53 +60,47 @@ public struct ContactsHomeTile: View {
         TileQuiet("People", line: "No contacts yet")
     }
 
-    // MARK: Small
+    // MARK: Small (approved mockup, 2026-12-26: overlapping 50pt faces + next birthday)
 
     @ViewBuilder
     private var small: some View {
         let theme = Theme.current
-        if let next = model.upcoming.first, next.daysAway <= 14 {
-            Button { open(next.card) } label: {
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    TileHeader("Birthday · \(Birthdays.when(next, in: model.calendar).capitalizedFirst)", systemImage: "birthday.cake", isTinted: true)
-                    PersonFace(photo: next.card.photo, name: next.card.shownName, diameter: Space.s7)
-                        .padding(.top, Space.s2)
-                    Spacer(minLength: 0)
-                    Text(next.card.shownName)
-                        .font(Typeface.callout.weight(.bold))
+        let stackPeople = Array(people.prefix(3))
+        let birthday = model.upcoming.first
+        VStack(alignment: .leading, spacing: 10) {
+            TileHeader("People", systemImage: "person.crop.circle")
+            if !stackPeople.isEmpty {
+                HStack(spacing: -8) {
+                    ForEach(Array(stackPeople.enumerated()), id: \.element.id) { index, card in
+                        PersonFace(photo: card.photo, name: card.shownName, diameter: 50)
+                            .overlay(Circle().strokeBorder(theme.surface.color, lineWidth: 2))
+                            .tileLink(card.shownName) { open(card) }
+                            .zIndex(Double(stackPeople.count - index))
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+            if let birthday {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(birthday.card.shortName)’s birthday")
+                        .font(.custom("Geist", size: 15, relativeTo: .subheadline).weight(.semibold))
                         .foregroundStyle(theme.textPrimary.color)
                         .lineLimit(1)
-                    Text(next.turning.map { "Turning \($0) · \(Birthdays.dayMonth(next.date, in: model.calendar))" } ?? Birthdays.dayMonth(next.date, in: model.calendar))
-                        .font(Typeface.tileDetail)
+                    Text(Birthdays.when(birthday, in: model.calendar).capitalizedFirst)
+                        .font(.custom("Geist", size: 14, relativeTo: .footnote))
                         .foregroundStyle(theme.textSecondary.color)
                         .lineLimit(1)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(SoftPress())
-        } else {
-            VStack(alignment: .leading, spacing: Space.s2) {
-                TileHeader("People", systemImage: "person.crop.circle")
-                ForEach(people.prefix(2)) { card in
-                    Button { open(card) } label: {
-                        HStack(spacing: Space.s2) {
-                            PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s5 + Space.s1)
-                            Text(card.shownName)
-                                .font(Typeface.tileLabel.weight(.semibold))
-                                .foregroundStyle(theme.textPrimary.color)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, Space.s2)
-                        .padding(.vertical, Space.s1)
-                        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-                    }
-                    .buttonStyle(SoftPress())
-                    .accessibilityLabel(card.shownName)
-                }
+                .tileLink("\(birthday.card.shortName)’s birthday") { open(birthday.card) }
+            } else if let first = stackPeople.first {
+                Text(first.shownName)
+                    .font(.custom("Geist", size: 15, relativeTo: .subheadline).weight(.semibold))
+                    .foregroundStyle(theme.textPrimary.color)
+                    .lineLimit(1)
+                    .tileLink(first.shownName) { open(first) }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     // MARK: With calls

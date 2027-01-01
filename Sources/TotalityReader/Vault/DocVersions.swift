@@ -1,13 +1,35 @@
 import Foundation
 
 /// One earlier version of a doc, as its list shows it. The text is sealed separately, under the version's
-/// own ID, and both stay on the device where the version was made.
+/// own ID, and both sync sealed across the person's devices.
 public struct DocVersion: Codable, Sendable, Equatable, Identifiable, Hashable {
     public let id: UUID
     public let savedAt: Date
     public let title: String
     public let words: Int
     public let byteCount: Int
+    /// Who saved this version (e.g. "You"), optional for versions saved before sync.
+    public let author: String?
+
+    public init(id: UUID, savedAt: Date, title: String, words: Int, byteCount: Int, author: String? = nil) {
+        self.id = id
+        self.savedAt = savedAt
+        self.title = title
+        self.words = words
+        self.byteCount = byteCount
+        self.author = author
+    }
+}
+
+/// Sync envelope for a doc's version list, keyed under a derived row ID separate from the doc's own ID.
+struct SyncedDocVersions: Codable, Sendable, Equatable {
+    let docID: UUID
+    let versions: [DocVersion]
+}
+
+/// Sync metadata envelope for a single sealed version body.
+struct SyncedDocVersionMeta: Codable, Sendable, Equatable {
+    let versionID: UUID
 }
 
 /// Which versions a doc keeps. Every recent one stays. Further back, one an hour for a day, one a day

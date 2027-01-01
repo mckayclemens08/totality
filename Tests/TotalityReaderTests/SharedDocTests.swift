@@ -1,10 +1,19 @@
 import Foundation
+import SwiftUI
 import Testing
 import TotalityCore
 @testable import TotalityReader
 
 @Suite("Shared docs: blocks")
 struct DocBlocksTests {
+    @Test func groupPreviewDistinguishesWarningsFromOrdinaryQuotations() throws {
+        let warning = "> [!WARNING]\n> No fires above 10,000 feet."
+        let text = DocBlocks.join(["Route notes", warning])
+        let last = try #require(DocBlocks.split(text).last)
+        #expect(ReaderGroupDocHost.warningText(last) == "No fires above 10,000 feet.")
+        #expect(ReaderGroupDocHost.warningText("> A quotation") == nil)
+    }
+
     @Test func splitsOnBlankLinesAndKeepsFencesWhole() {
         let text = "# Moab\n\nLeave Friday.\nGas in Green River.\n\n\n```\ncode\n\nmore\n```\n\nEnd."
         #expect(DocBlocks.split(text) == ["# Moab", "Leave Friday.\nGas in Green River.", "```\ncode\n\nmore\n```", "End."])
@@ -131,7 +140,7 @@ struct DocBlocksTests {
 }
 
 @MainActor
-@Suite("Shared docs: two users")
+@Suite("Shared docs: two users", ScratchFolder())
 struct SharedDocTwoUserTests {
     let server = FakeServer()
 
@@ -160,6 +169,55 @@ struct SharedDocTwoUserTests {
         await friend.refresh()
         await friend.accept(friend.invites[0])
         return (owner, friend, room)
+    }
+
+    @Test func twoPeopleCommentOnADocSharedOutsideAGroup() async throws {
+        let (owner, friend, room) = await pair()
+        await owner.reload(room)
+        let text = owner.doc(room)?.text
+        #expect(await friend.comment(try GroupDocCommentPost(text: "Gas first?").encoded(), in: room))
+        await owner.reload(room)
+        let first = try #require(owner.doc(room)?.comments.first)
+        #expect(first.author == "jonah" && first.text == "Gas first?")
+        // Only its writer edits or deletes; the owner may resolve.
+        #expect(await owner.comment(try GroupCommentChange(.edit, event: first.id, text: "No").encoded(), in: room) == false)
+        #expect(await owner.comment(try GroupCommentChange(.delete, event: first.id).encoded(), in: room) == false)
+        #expect(await friend.comment(try GroupCommentChange(.edit, event: first.id, text: "Gas in Green River?").encoded(), in: room))
+        #expect(await owner.comment(try GroupCommentChange(.resolve, event: first.id).encoded(), in: room))
+        await friend.reload(room)
+        #expect(friend.doc(room)?.comments.first?.text == "Gas in Green River?")
+        #expect(friend.doc(room)?.comments.first?.resolved == true)
+        #expect(await friend.comment(try GroupCommentChange(.delete, event: first.id).encoded(), in: room))
+        await owner.reload(room)
+        #expect(owner.doc(room)?.comments.isEmpty == true)
+        // Comments are never part of the doc, so an app without them opens it as before.
+        #expect(owner.doc(room)?.text == text)
+        #expect(SharedDocPost.decode(try GroupDocCommentPost(text: "x").encoded()) == nil)
+    }
+
+    @Test func aViewerCommentsAndSomeoneRemovedCannot() async throws {
+        let (owner, friend, room) = await pair()
+        await owner.reload(room)
+        await owner.setRole(.viewer, for: "jonah", in: room)
+        #expect(await friend.comment(try GroupDocCommentPost(text: "Looks good").encoded(), in: room))
+        await owner.remove("jonah", from: room)
+        // Jonah's phone hasn't heard yet: the check before sending is what stops it.
+        #expect(friend.doc(room) != nil)
+        #expect(await friend.comment(try GroupDocCommentPost(text: "Still here").encoded(), in: room) == false)
+        #expect(friend.doc(room) == nil)
+        await owner.reload(room)
+        #expect(owner.doc(room)?.comments.map(\.text) == ["Looks good"])
+    }
+
+    @Test func acceptingFromTheListOpensTheDoc() async throws {
+        let owner = SharedDocsModel(rooms: server.device(for: "mckay"))
+        let friend = SharedDocsModel(rooms: server.device(for: "jonah"))
+        await owner.refresh()
+        _ = await owner.share(title: "Cabin rules", text: "Boots off.", with: ["jonah": .editor])
+        await friend.refresh()
+        await friend.acceptAndOpen(friend.invites[0])
+        #expect(friend.invites.isEmpty)
+        #expect(friend.requestedLinkedRoom == friend.docs.first?.room && friend.docs.count == 1)
     }
 
     @Test func aSharedDocReachesTheFriend() async throws {
@@ -347,9 +405,59 @@ struct SharedDocTwoUserTests {
         #expect(owner.doc(room)?.title == "Moab, March")
     }
 
+    #if DEBUG
+    @MainActor @Test func trailPreviewDecoratesOnlyTheCollaboratorParagraph() throws {
+        let room = "!sample-doc-notes:totality.app"
+        let block = SharedBlock(order: 2, text: "Dana is typing here and the turn is easy to miss.")
+        #expect(ReaderGroupDocHost.sampleCaret(room: room, state: "sample", block: block))
+        #expect(!ReaderGroupDocHost.sampleCaret(room: room, state: nil, block: block))
+        #expect(!ReaderGroupDocHost.sampleCaret(room: "other", state: "sample", block: block))
+        let text = SharedBlockText.attributed("Leave the [Lake Blanche](https://maps.apple.com/?q=Lake%20Blanche%20Utah) lot")
+        let link = try #require(text.runs.first { $0.link != nil })
+        #expect(String(text[link.range].characters) == "Lake Blanche")
+        #expect(link.underlineStyle != nil)
+    }
+    #endif
+
     @Test func viewerLinksOnlyKeepWebAddresses() {
         let text = SharedBlockText.attributed("[safe](https://usetotality.com) and [bad](javascript:alert(1))")
         let links = text.runs.compactMap(\.link)
         #expect(links == [URL(string: "https://usetotality.com")!])
+    }
+}
+
+extension SharedDocTwoUserTests {
+    @Test func offlineGroupParagraphKeepsBothEditsAfterSealedReplay() async throws {
+        let directory = ScratchFolder.root.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = try ContentRootKey.generate()
+        let store = SavedSnapshotStore.encrypted(rootKey: key, account: "dana", baseDirectory: directory)
+        let id = UUID(), block = SharedBlock(order: 1, text: "Meet at the bridge on Friday.")
+        let start = SharedDocPost(kind: .doc, docID: id, title: "Route", blocks: [block])
+        func edit(_ text: String) throws -> String {
+            let changes = DocBlocks.changes(from: [block], to: text, current: [block.id: block])
+            return try SharedDocPost(kind: .blocks, docID: id, blocks: changes).encoded()
+        }
+        let text = "Meet at the bridge on Saturday."
+        let draft = GroupDocDraft(group: "crew", room: "route", docID: id, title: "Route", text: text, payloads: [try edit(text)])
+        try await store.keepDraft(draft)
+        let reopened = SavedSnapshotStore.encrypted(rootKey: key, account: "dana", baseDirectory: directory)
+        let pending = try #require(await reopened.docDrafts()["route"])
+        let history = SharedRoomHistory(events: [
+            .roles(["sam": 100, "dana": 50]),
+            .post(id: "start", sender: "sam", date: .now, body: try start.encoded()),
+            .post(id: "first", sender: "sam", date: .now, body: try edit("Meet at the trailhead on Friday.")),
+            .post(id: "second", sender: "dana", date: .now, body: pending.payloads[0])
+        ], members: [], isEncrypted: true)
+        let replay = GroupDocReplay.replay(history, expectedDocID: id, owner: "sam")
+        let state = SharedDocState.build(room: "route", history: replay.sanitizedHistory)
+        #expect(state.text == "Meet at the trailhead on Saturday.")
+        #expect(state.editors[block.id]?.0 == "dana")
+        let newer = GroupDocDraft(group: "crew", room: "route", docID: id, title: "Route", text: "Keep this too", payloads: [])
+        try await reopened.keepDraft(newer)
+        try await reopened.finishDraft(pending)
+        #expect(await reopened.docDrafts()["route"]?.id == newer.id)
+        let other = SavedSnapshotStore.encrypted(rootKey: key, account: "sam", baseDirectory: directory)
+        #expect(await other.docDrafts().isEmpty)
     }
 }

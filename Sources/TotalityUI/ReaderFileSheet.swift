@@ -11,6 +11,9 @@ public struct ReaderFileSheet: View {
     private let fits: @MainActor (ReaderAttachment) -> Bool
     private let onPick: @MainActor (ReaderAttachment) async throws -> Void
     private let onPickFolder: (@MainActor (ReaderPlace) async -> String?)?
+    private let foundSoFar: Int?
+    /// Your own writing opens a question of how to add it, so its row leads on instead of adding.
+    private let asksAboutWriting: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var picking = ReaderPicking()
@@ -21,7 +24,7 @@ public struct ReaderFileSheet: View {
     public init(
         _ title: String, action: String, source: (any ReaderAttachmentSource)?, tooLarge: String = "",
         fits: @escaping @MainActor (ReaderAttachment) -> Bool = { _ in true },
-        onPickFolder: (@MainActor (ReaderPlace) async -> String?)? = nil,
+        onPickFolder: (@MainActor (ReaderPlace) async -> String?)? = nil, asksAboutWriting: Bool = false, foundSoFar: Int? = nil,
         onPick: @escaping @MainActor (ReaderAttachment) async throws -> Void
     ) {
         self.title = title
@@ -31,19 +34,22 @@ public struct ReaderFileSheet: View {
         self.fits = fits
         self.onPick = onPick
         self.onPickFolder = onPickFolder
+        self.foundSoFar = foundSoFar
+        self.asksAboutWriting = asksAboutWriting
     }
 
     public var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    SearchBox("Search docs and files", text: $query)
+                    SearchBox("Find a book, doc or file", text: $query)
                     level(nil, query: query)
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .sheetHeader(title, close: "Cancel", onClose: {
+            .safeAreaInset(edge: .bottom) { confirm }
+            .sheetHeader(title, onClose: {
                 picking.chosen = nil
                 picking.folder = nil
                 dismiss()
@@ -51,6 +57,7 @@ public struct ReaderFileSheet: View {
             .navigationDestination(for: ReaderPlace.self) { place in
                 ScrollView { level(place, query: "").padding(Space.s4) }
                     .background(Backdrop())
+                    .safeAreaInset(edge: .bottom) { confirm }
                     .pushedHeader(place.title, isBackDisabled: picking.folder != nil) { folderButton(place) }
             }
         }
@@ -84,11 +91,30 @@ public struct ReaderFileSheet: View {
             }
             picking.chosen = nil
         }
+        .fullSheet()
+    }
+
+    /// A row is picked first, then this takes it.
+    private var confirm: some View {
+        HeaderPill(action, isProminent: true, expands: true) {
+            picking.problem = nil
+            picking.chosen = picking.selected
+        }
+        .disabled(picking.selected == nil || picking.isBusy)
+        .padding(Space.s4)
     }
 
     @ViewBuilder private func folderButton(_ place: ReaderPlace) -> some View {
         if picking.folder == place {
-            ProgressView().accessibilityLabel("Reading the folder")
+            HStack(spacing: Space.s2) {
+                // Only what's been found: how many there are isn't known until it's all read.
+                if let foundSoFar {
+                    Text("Found \(foundSoFar.formatted()) so far")
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                }
+                ProgressView().accessibilityLabel("Reading the folder")
+            }
         } else if onPickFolder != nil {
             HeaderPill("Add folder", isProminent: true) {
                 picking.problem = nil
@@ -99,13 +125,14 @@ public struct ReaderFileSheet: View {
     }
 
     private func level(_ place: ReaderPlace?, query: String) -> some View {
-        ReaderFileLevel(place: place, query: query, action: action, source: source, tooLarge: tooLarge, fits: fits, picking: picking, retry: retry)
+        ReaderFileLevel(place: place, query: query, action: action, source: source, tooLarge: tooLarge, fits: fits, picking: picking, retry: retry, asksAboutWriting: asksAboutWriting)
     }
 }
 
 /// What's been chosen, shared by every folder that's open.
 @MainActor @Observable private final class ReaderPicking {
     var chosen: ReaderAttachment?
+    var selected: ReaderAttachment?
     var folder: ReaderPlace?
     var problem: String?
     var isBusy: Bool { chosen != nil || folder != nil }
@@ -121,6 +148,7 @@ private struct ReaderFileLevel: View {
     let fits: @MainActor (ReaderAttachment) -> Bool
     let picking: ReaderPicking
     let retry: Int
+    let asksAboutWriting: Bool
     @State private var page: ReaderPage?
     @State private var found: ReaderPage?
     @State private var loadError = false
@@ -167,13 +195,28 @@ private struct ReaderFileLevel: View {
         LazyVStack(spacing: 0) {
             ForEach(page.folders) { folder in
                 if folder.id != page.folders.first?.id { Divider().padding(.horizontal, Space.s4) }
-                NavigationLink(value: folder) { row(folder.title, folder.detail, icon: "folder") { chevron } }
+                NavigationLink(value: folder) { row(folder.title, folder.detail, icon: "folder", color: Theme.current.gold.color) { chevron } }
                     .buttonStyle(SoftPress())
                     .disabled(picking.isBusy)
             }
             ForEach(page.files) { file in
                 if file.id != page.files.first?.id || !page.folders.isEmpty { Divider().padding(.horizontal, Space.s4) }
-                row(file.ref.preview.title, detail(of: file), icon: icon(for: file)) { button(for: file) }
+                if asksAboutWriting, file.makesPDF {
+                    Button { picking.chosen = file } label: { row(file.ref.preview.title, "Your writing", icon: "doc.text", color: color(for: file)) { chevron } }
+                        .buttonStyle(SoftPress())
+                        .disabled(picking.isBusy)
+                } else {
+                    Button {
+                        picking.problem = nil
+                        picking.selected = file
+                    } label: {
+                        row(file.ref.preview.title, detail(of: file), icon: icon(for: file), color: color(for: file)) { mark(for: file) }
+                    }
+                    .buttonStyle(SoftPress())
+                    .disabled(picking.isBusy || !fits(file))
+                    .accessibilityLabel("\(action) \(file.ref.preview.title), \(detail(of: file))")
+                    .accessibilityAddTraits(picking.selected == file ? .isSelected : [])
+                }
             }
         }
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card))
@@ -186,15 +229,11 @@ private struct ReaderFileLevel: View {
             .accessibilityHidden(true)
     }
 
-    private func row(_ title: String, _ detail: String?, icon: String, @ViewBuilder trailing: () -> some View) -> some View {
+    private func row(_ title: String, _ detail: String?, icon: String, color: Color, @ViewBuilder trailing: () -> some View) -> some View {
         HStack(spacing: Space.s3) {
-            Image(systemName: icon)
-                .font(Typeface.headline)
-                .fixedIcon()
-                .frame(width: Space.s5)
-                .accessibilityHidden(true)
+            TileIconSquare(icon, color: color)
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text(title).font(Typeface.callout).lineLimit(2).multilineTextAlignment(.leading)
+                Text(title).font(Typeface.headline).lineLimit(2).multilineTextAlignment(.leading)
                 if let detail { Text(detail).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color) }
             }
             Spacer(minLength: 0)
@@ -206,17 +245,19 @@ private struct ReaderFileLevel: View {
         .contentShape(Rectangle())
     }
 
-    @ViewBuilder private func button(for file: ReaderAttachment) -> some View {
+    @ViewBuilder private func mark(for file: ReaderAttachment) -> some View {
         if picking.chosen == file {
             ProgressView().accessibilityLabel("Adding")
-        } else if fits(file) {
-            HeaderPill(action, isProminent: true) {
-                picking.problem = nil
-                picking.chosen = file
-            }
-            .disabled(picking.isBusy)
-            .accessibilityLabel("\(action) \(file.ref.preview.title)")
+        } else if picking.selected == file {
+            Image(systemName: "checkmark").font(Typeface.headline).accessibilityHidden(true)
         }
+    }
+
+    private func color(for file: ReaderAttachment) -> Color {
+        let theme = Theme.current
+        if file.mimeType.hasPrefix("image/") { return theme.teal.color }
+        if file.mimeType == "application/pdf", !file.makesPDF { return theme.clay.color }
+        return icon(for: file) == "book.closed" ? theme.pine.color : theme.blue.color
     }
 
     /// Google's own formats have no size until they're made into a PDF.
@@ -251,8 +292,11 @@ private struct ReaderFileLevel: View {
 }
 
 public typealias GroupFilePresenter = @MainActor @Sendable (ReaderAttachment) -> AnyView
+/// Picks a group and makes a doc there with these words, as a group doc of its own.
+public typealias GroupDocPresenter = @MainActor @Sendable (_ writing: GroupDocText) -> AnyView
 
 extension EnvironmentValues {
     /// Puts something from the Reader in a group's Docs. Nil where there are no groups to add to.
     @Entry public var groupFilePresenter: GroupFilePresenter? = nil
+    @Entry public var groupDocPresenter: GroupDocPresenter? = nil
 }

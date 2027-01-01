@@ -15,7 +15,7 @@ final class MusicMemoryStore: BlobStore, @unchecked Sendable {
     func exists(_ name: String) throws -> Bool { lock.withLock { blobs[name] != nil } }
 }
 
-private final class MusicMemoryKeyStore: KeyStore, @unchecked Sendable {
+final class MusicMemoryKeyStore: KeyStore, @unchecked Sendable {
     private let lock = NSLock()
     private var items: [String: Data] = [:]
 
@@ -25,7 +25,7 @@ private final class MusicMemoryKeyStore: KeyStore, @unchecked Sendable {
 }
 
 @MainActor
-@Suite("Totality Music")
+@Suite("Totality Music", ScratchFolder())
 struct MusicTests {
     private func makeWAVData(seconds: Double = 0.25) -> Data {
         let sampleRate: UInt32 = 22_050
@@ -58,7 +58,7 @@ struct MusicTests {
     }
 
     @Test func importsEncryptsPlaysBackAndDeletesUploadedAudioAndPlaylists() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("music-vault-\(UUID().uuidString)")
+        let dir = ScratchFolder.root.appendingPathComponent("music-vault-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
@@ -116,7 +116,7 @@ struct MusicTests {
     }
 
     @Test func twoUserIsolationUser2CannotDecryptUser1MusicOrReadTokens() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("music-twouser-\(UUID().uuidString)")
+        let dir = ScratchFolder.root.appendingPathComponent("music-twouser-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
@@ -175,7 +175,7 @@ struct MusicTests {
         let token = OAuthTokenBundle(accessToken: "fixture-token", expiresAt: Date().addingTimeInterval(600),
                                      scopes: "user-library-read")
         try provider.saveToken(token, to: keyStore, name: "spotify.oauth")
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let vault = MusicVault(store: MusicMemoryStore(), rootKey: try .generate(), cacheDirectory: directory)
         let model = MusicModel(vault: vault, providers: provider)
@@ -485,4 +485,43 @@ extension MusicTests {
         let playlist = URL(string: "https://music.apple.com/us/playlist/my-library/pl.example?i=1523890123")
         #expect(MusicProviderManager.appleCatalogSongID(playingID: "i.local", providerURL: playlist) == nil)
     }
+}
+
+@Test @MainActor func albumsAndLikedComeFromTheLibraryAndATabLeavesConnections() throws {
+    let model = MusicModel(vault: MusicVault(store: MusicMemoryStore(), rootKey: try ContentRootKey.generate(), cacheDirectory: nil))
+    model.catalog.tracks = [
+        MusicTrack(title: "One", artist: "A", album: "First", source: .upload, sourceID: "1", isLiked: true),
+        MusicTrack(title: "Two", artist: "A", album: "First", source: .spotify, sourceID: "2"),
+        MusicTrack(title: "Three", artist: "B", source: .upload, sourceID: "3"),
+    ]
+    #expect(model.albums.map(\.name) == ["First"])
+    #expect(model.albums.first?.tracks.count == 2)
+    #expect(model.likedTracks.map(\.title) == ["One"])
+    #expect(MusicFilterTab.allCases.map(\.rawValue) == ["Library", "Playlists", "Liked", "Albums"])
+    model.showingConnections = true
+    model.selectTab(.liked)
+    #expect(!model.showingConnections)
+}
+
+@Test func aRowSaysWhichServiceASongIsFrom() {
+    func detail(_ source: MusicSourceKind, _ artist: String = "The Pines") -> String {
+        MusicTrack(title: "Slow Water", artist: artist, source: source, sourceID: "1").rowDetail
+    }
+    #expect(detail(.appleMusic) == "The Pines · Apple Music")
+    #expect(detail(.upload) == "The Pines · your file")
+    #expect(detail(.openSubsonic) == "The Pines · your server")
+    #expect(detail(.spotify, "") == "Spotify")
+}
+
+@Test @MainActor func disconnectingAppleMusicForgetsOnlyItsSongs() async throws {
+    let model = MusicModel(vault: MusicVault(store: MusicMemoryStore(), rootKey: try ContentRootKey.generate(), cacheDirectory: nil),
+                           providers: MusicProviderManager(spotifyStore: MusicMemoryKeyStore()))
+    model.catalog.tracks = [
+        MusicTrack(title: "One", source: .appleMusic, sourceID: "1"),
+        MusicTrack(title: "Two", source: .upload, sourceID: "2"),
+    ]
+    await model.disconnectAppleMusic()
+    #expect(model.catalog.tracks.map(\.title) == ["Two"])
+    #expect(model.connections.first { $0.provider == .appleMusic }?.isConnected == false)
+    #expect(model.notice?.contains("iPhone Settings") == true)
 }

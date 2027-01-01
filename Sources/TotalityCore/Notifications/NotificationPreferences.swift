@@ -21,6 +21,46 @@ public struct NotificationPreferences: Codable, Equatable, Sendable {
         }
     }
 
+    /// The six top-level notification categories (NOTE-01).
+    public enum TopGroup: String, CaseIterable, Identifiable, Sendable {
+        case messages, social, mail, calendarAndTasks, health, clockAndWeather
+
+        public var id: String { rawValue }
+        public var name: String {
+            switch self {
+            case .messages: "Messages & calls"
+            case .social: "Social"
+            case .mail: "Mail"
+            case .calendarAndTasks: "Calendar & Tasks"
+            case .health: "Health"
+            case .clockAndWeather: "Clock & Weather"
+            }
+        }
+        public var systemImage: String {
+            switch self {
+            case .messages: "bubble.left.and.bubble.right"
+            case .social: "person.2"
+            case .mail: "envelope"
+            case .calendarAndTasks: "calendar"
+            case .health: "heart"
+            case .clockAndWeather: "alarm"
+            }
+        }
+        public var modules: [ModuleID] {
+            switch self {
+            case .messages: [.messages, .calls]
+            case .social: [.social]
+            case .mail: [.mail]
+            case .calendarAndTasks: [.calendar, .tasks]
+            case .health: [.health]
+            case .clockAndWeather: [.clock, .weather]
+            }
+        }
+    }
+
+    /// Plain, complete explanation of everything that breaks through quiet hours (NOTE-02, GAP-74).
+    public static let quietHoursNote = "Alerts arrive quietly in Notification Center with no sound or banner. Alarms, timers, task reminders and severe weather warnings still ring through quiet hours."
+
     /// Modules turned off entirely.
     public var modulesOff: Set<ModuleID> = []
     /// Kinds switched away from where they start: off for ones that start on, on for ones that start off.
@@ -30,7 +70,8 @@ public struct NotificationPreferences: Codable, Equatable, Sendable {
     public var quietStart = 22 * 60
     public var quietEnd = 7 * 60
     public var closeFriendsBreakThrough = false
-    public var grouping: Grouping = .module
+    /// Fixed at "by chat or post" (NOTE-03). Kept as a field so older saved preferences decode cleanly.
+    public var grouping: Grouping = .thread
     /// Show text from encrypted content in alerts. Off, they say only who it's from.
     public var showsPrivateText = true
     public var badgesOff: Set<ModuleID> = []
@@ -48,7 +89,7 @@ public struct NotificationPreferences: Codable, Equatable, Sendable {
         quietStart = try c.decodeIfPresent(Int.self, forKey: .quietStart) ?? 22 * 60
         quietEnd = try c.decodeIfPresent(Int.self, forKey: .quietEnd) ?? 7 * 60
         closeFriendsBreakThrough = try c.decodeIfPresent(Bool.self, forKey: .closeFriendsBreakThrough) ?? false
-        grouping = try c.decodeIfPresent(Grouping.self, forKey: .grouping) ?? .module
+        grouping = try c.decodeIfPresent(Grouping.self, forKey: .grouping) ?? .thread
         showsPrivateText = try c.decodeIfPresent(Bool.self, forKey: .showsPrivateText) ?? true
         badgesOff = try c.decodeIfPresent(Set<ModuleID>.self, forKey: .badgesOff) ?? []
         calendarAlerts = try c.decodeIfPresent(CalendarAlertDefaults.self, forKey: .calendarAlerts) ?? CalendarAlertDefaults()
@@ -135,13 +176,7 @@ public struct PlannedAlert: Equatable, Sendable {
         guard preferences.isOn(note.kind) else { return nil }
         let quiet = note.isQuiet
             || preferences.isQuiet(at: now, in: calendar) && !(note.fromCloseFriend && preferences.closeFriendsBreakThrough)
-        let thread: String = switch preferences.grouping {
-        // Mail's thread is the account it came to, and each account is a group of its own even by app.
-        case .module where note.target.module == .mail: note.target.module.rawValue + "." + note.thread
-        case .module: note.target.module.rawValue
-        case .thread: note.target.module.rawValue + "." + note.thread
-        case .off: ""
-        }
+        let thread = note.target.module.rawValue + "." + note.thread
         let body = note.isPrivate && !preferences.showsPrivateText ? "" : note.body
         var userInfo = note.target.userInfo
         if let owner { userInfo["totality.owner"] = owner }

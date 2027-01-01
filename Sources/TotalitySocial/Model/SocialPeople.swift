@@ -92,7 +92,7 @@ public final class FollowList {
 
     public let username: String
     public var showingFollowers: Bool {
-        didSet { if showingFollowers != oldValue { people = []; hasMore = false; phase = .loading } }
+        didSet { if showingFollowers != oldValue { discard() } }
     }
     public private(set) var phase: Phase = .loading
     public private(set) var people: [SocialPerson] = []
@@ -101,6 +101,18 @@ public final class FollowList {
     private(set) var query = ""
     private let social: SocialModel
     private var loadingMore = false
+    private var generation = 0
+    private(set) var restricted = false
+    private(set) var profile: SocialProfile?
+
+    func discard() {
+        generation += 1
+        people = []
+        photos = [:]
+        hasMore = false
+        restricted = false
+        phase = .loading
+    }
 
     public init(social: SocialModel, username: String, showingFollowers: Bool) {
         self.social = social
@@ -118,17 +130,25 @@ public final class FollowList {
 
     func reload(query: String, reportNotice: Bool) async -> RefreshOutcome {
         let query = query.trimmingCharacters(in: .whitespaces)
-        if query != self.query { people = [] }
+        if !isMine || query != self.query { discard() }
+        generation += 1
+        let ticket = generation
+        let viewer = social.me
+        #if DEBUG
+        if social.usesHomeSample && social.phase == .loading { return .done }
+        #endif
         self.query = query
         if people.isEmpty { phase = .loading }
         do {
-            let page = try await fetch(after: nil)
+            let page = try await fetch(after: nil, ticket: ticket)
+            guard ticket == generation, viewer == social.me, !Task.isCancelled else { return .done }
             people = page
             hasMore = page.count == Self.pageSize
             phase = .ready
             await loadPhotos(page)
             return .done
         } catch {
+            guard ticket == generation, !Task.isCancelled else { return .done }
             // A refresh that fails keeps what's on screen, with a note; a first load shows the error.
             if people.isEmpty {
                 phase = .failed(SocialModel.message(error))
@@ -145,7 +165,10 @@ public final class FollowList {
         loadingMore = true
         defer { loadingMore = false }
         do {
-            let page = try await fetch(after: PeopleCursor(after: last))
+            let ticket = generation
+            let viewer = social.me
+            let page = try await fetch(after: PeopleCursor(after: last), ticket: ticket)
+            guard ticket == generation, viewer == social.me, !Task.isCancelled else { return }
             let known = Set(people.map(\.username))
             people += page.filter { !known.contains($0.username) }
             hasMore = page.count == Self.pageSize
@@ -155,15 +178,39 @@ public final class FollowList {
         }
     }
 
-    private func fetch(after cursor: PeopleCursor?) async throws -> [SocialPerson] {
-        try await social.server.people(of: username, followers: showingFollowers, query: query.isEmpty ? nil : query,
+    private func fetch(after cursor: PeopleCursor?, ticket: Int) async throws -> [SocialPerson] {
+        #if DEBUG
+        if social.usesHomeSample {
+            profile = try await social.profile(username)
+            return social.samplePeople.filter {
+                (showingFollowers ? $0.followsMe : $0.iFollow) &&
+                (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.username.localizedCaseInsensitiveContains(query))
+            }
+        }
+        #endif
+        guard let viewer = social.me else { throw SocialError.signedOut }
+        if !isMine {
+            let current = try await social.profile(username)
+            guard ticket == generation, social.me == viewer, !Task.isCancelled else { throw CancellationError() }
+            profile = current
+            if current.isClosed || (!current.iFollow && current.confirmedPublicAccount != true) {
+                restricted = true
+                people = []
+                photos = [:]
+                hasMore = false
+                return []
+            }
+        }
+        return try await social.server.people(of: username, followers: showingFollowers, query: query.isEmpty ? nil : query,
                                        after: cursor, limit: Self.pageSize)
     }
 
     private func loadPhotos(_ page: [SocialPerson]) async {
+        let ticket = generation
         let wanted = page.filter { $0.photoKey != nil && photos[$0.username] == nil }.map(\.username)
         guard let profiles = social.profiles, !wanted.isEmpty,
               let found = try? await profiles.profiles(of: wanted, photos: [:]) else { return }
+        guard ticket == generation, !Task.isCancelled else { return }
         for (name, profile) in found { if let photo = profile.photo { photos[name] = photo } }
     }
 
@@ -173,7 +220,9 @@ public final class FollowList {
     /// by the view.
     public func setFollowing(_ follow: Bool, _ person: SocialPerson) async {
         guard await social.setFollowing(follow, person.username) else { return }
-        await refreshRow(person.username)
+        if !follow && isMine && !showingFollowers {
+            people.removeAll { $0.username == person.username }
+        } else { await refreshRow(person.username) }
     }
 
     /// Your Followers tab only: they stop following you, and leave your Friends and Close-friends rooms.

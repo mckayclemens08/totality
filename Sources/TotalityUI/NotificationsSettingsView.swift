@@ -12,17 +12,21 @@ public struct NotificationsSettingsView: View {
     @Bindable private var calls = CallSettings.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var permission: UNAuthorizationStatus?
+    @State private var selectedGroup: NotificationPreferences.TopGroup?
+
+    @Environment(\.calendarAlertsEditor) private var calendarAlertsEditor
+    @State private var editingCalendarAlerts = false
 
     public init(hub: NotificationHub = .shared) {
         self.hub = hub
     }
 
     private static let names: [ModuleID: String] = [
-        .social: "Social", .messages: "Messages", .mail: "Mail", .tasks: "Tasks", .calendar: "Calendar", .clock: "Clock", .weather: "Weather",
+        .social: "Social", .messages: "Messages", .calls: "Calls", .mail: "Mail", .tasks: "Tasks", .calendar: "Calendar", .health: "Health", .clock: "Clock", .weather: "Weather",
     ]
     private static let icons: [ModuleID: String] = [
-        .social: "person.2", .messages: "bubble.left.and.bubble.right", .mail: "envelope", .tasks: "checklist",
-        .calendar: "calendar", .clock: "alarm", .weather: "cloud.bolt",
+        .social: "person.2", .messages: "bubble.left.and.bubble.right", .calls: "phone", .mail: "envelope", .tasks: "checklist",
+        .calendar: "calendar", .health: "heart", .clock: "alarm", .weather: "cloud.bolt",
     ]
 
     public var body: some View {
@@ -37,31 +41,50 @@ public struct NotificationsSettingsView: View {
                     permissionCard
                 }
 
+                if hub.deferredAlertsCount > 0 {
+                    note("\(hub.deferredAlertsCount) reminders are waiting for earlier alerts to fire.")
+                }
+
+                // REM-02: keep the working SnoozedView live here until Tasks → Upcoming embeds it.
                 SnoozedView { target in
                     Task { await hub.respond(to: target, action: nil, text: nil) }
                 }
 
-                if calls.isAvailable {
-                    group("Calls") {
-                        toggle("Ring like a phone call", detail: nil, isOn: $calls.ringsLikePhone)
-                        if calls.ringsLikePhone {
-                            toggle("Show in the Phone app’s Recents", detail: "Recents can sync through your iCloud account",
-                                   isOn: $calls.showsInRecents)
+                // Six top-level rows so the first screen fits without scrolling (NOTE-01).
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    SectionLabel("Alerts")
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(NotificationPreferences.TopGroup.allCases.enumerated()), id: \.element.id) { index, topGroup in
+                            if index > 0 {
+                                Divider().overlay(theme.line.color).padding(.horizontal, Space.s4)
+                            }
+                            topGroupRow(topGroup)
                         }
                     }
+                    .padding(.vertical, Space.s1)
+                    .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                 }
 
-                VStack(alignment: .leading, spacing: Space.s3) {
-                    SectionLabel("Alerts by module")
-                    ForEach(modules, id: \.self) { module in
-                        moduleCard(module)
-                    }
-                }
-
-                if modules.contains(.calendar), hub.preferences.isOn(.calendar) {
-                    VStack(alignment: .leading, spacing: Space.s3) {
-                        SectionLabel("Calendar reminder defaults")
-                        calendarDefaults
+                // NOTE-05: the Calendar's defaults are edited in one place, the Calendar's own sheet.
+                if modules.contains(.calendar), hub.preferences.isOn(.calendar), calendarAlertsEditor != nil {
+                    group("Calendar") {
+                        Button {
+                            editingCalendarAlerts = true
+                        } label: {
+                            HStack(spacing: Space.s2) {
+                                Text("Default alerts").font(Typeface.body)
+                                Spacer(minLength: Space.s2)
+                                Image(systemName: "chevron.right").font(Typeface.caption).accessibilityHidden(true)
+                            }
+                            .foregroundStyle(Theme.current.textPrimary.color)
+                            .padding(.horizontal, Space.s4)
+                            .frame(minHeight: Metric.headerButton)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        if !eventAlertsOn {
+                            note("Event alerts are off. Turn them on above so new events ring.")
+                        }
                     }
                 }
 
@@ -74,21 +97,13 @@ public struct NotificationsSettingsView: View {
                         }
                         .padding(.horizontal, Space.s4)
                         .padding(.bottom, Space.s2)
-                        note("Alerts still arrive, quietly in Notification Centre, with no sound or banner. Task reminders ring as usual. Calendar alerts arrive quietly.")
+                        note(NotificationPreferences.quietHoursNote)
                         toggle("Close friends break through", detail: "Their messages and posts ring even in quiet hours",
                                isOn: $hub.preferences.closeFriendsBreakThrough)
                     }
                 }
 
                 group("On the lock screen") {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("Group alerts")
-                            .font(Typeface.body)
-                            .foregroundStyle(theme.textPrimary.color)
-                        FilterPills(NotificationPreferences.Grouping.allCases, selection: $hub.preferences.grouping, wraps: true) { $0.name }
-                    }
-                    .padding(.horizontal, Space.s4)
-                    .padding(.vertical, Space.s3)
                     toggle("Show message text", detail: "For encrypted messages and Close-friends posts. Off shows only who it's from.",
                            isOn: $hub.preferences.showsPrivateText)
                 }
@@ -105,12 +120,99 @@ public struct NotificationsSettingsView: View {
         }
         .background(Backdrop())
         .pushedHeader("Notifications")
+        .sheet(isPresented: $editingCalendarAlerts) {
+            if let calendarAlertsEditor {
+                calendarAlertsEditor { editingCalendarAlerts = false }
+                    .presentationDetents([.medium, .large])
+            }
+        }
+        .sheet(item: $selectedGroup) { topGroup in
+            topGroupSheet(topGroup)
+        }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
             await hub.updateBadge()
         }
         .onChange(of: hub.preferences) { Task { await hub.updateBadge() } }
+    }
+
+    private func isGroupOn(_ topGroup: NotificationPreferences.TopGroup) -> Bool {
+        topGroup.modules.contains { hub.preferences.isOn($0) }
+    }
+
+    private func topGroupRow(_ topGroup: NotificationPreferences.TopGroup) -> some View {
+        let theme = Theme.current
+        let on = Binding<Bool>(
+            get: { isGroupOn(topGroup) },
+            set: { enabled in
+                Haptics.play(.toggle)
+                for mod in topGroup.modules {
+                    hub.preferences.set(mod, on: enabled)
+                }
+            }
+        )
+        return HStack(spacing: Space.s3) {
+            Button {
+                selectedGroup = topGroup
+            } label: {
+                HStack(spacing: Space.s3) {
+                    Image(systemName: topGroup.systemImage)
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .fixedIcon()
+                        .frame(width: Space.s5)
+                        .accessibilityHidden(true)
+                    Text(topGroup.name)
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.right")
+                        .font(Typeface.caption.weight(.semibold))
+                        .foregroundStyle(theme.textTertiary.color)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(SoftPress())
+            .accessibilityLabel("\(topGroup.name) details")
+
+            Toggle(topGroup.name, isOn: on)
+                .labelsHidden()
+                .tint(theme.accent.color)
+                .accessibilityLabel("\(topGroup.name) alerts")
+        }
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s3)
+        .frame(minHeight: Metric.headerButton)
+    }
+
+    private func topGroupSheet(_ topGroup: NotificationPreferences.TopGroup) -> some View {
+        let theme = Theme.current
+        return VStack(spacing: Space.s3) {
+            ModuleHeader(topGroup.name, backTitle: "Done", onBack: { selectedGroup = nil }) { EmptyView() }
+                .padding(.bottom, Space.s1)
+            PageScroll {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    if topGroup == .messages && calls.isAvailable {
+                        group("Calls") {
+                            toggle("Ring like a phone call", detail: nil, isOn: $calls.ringsLikePhone)
+                            if calls.ringsLikePhone {
+                                toggle("Show in the Phone app’s Recents", detail: "Recents can sync through your iCloud account",
+                                       isOn: $calls.showsInRecents)
+                            }
+                        }
+                    }
+                    ForEach(topGroup.modules.filter { $0 != .calls }, id: \.self) { module in
+                        moduleCard(module)
+                    }
+                }
+            }
+        }
+        .headerPageInsets()
+        .foregroundStyle(theme.textPrimary.color)
+        .tint(theme.accent.color)
+        .background(Backdrop().ignoresSafeArea())
     }
 
     private var modules: [ModuleID] {
@@ -158,99 +260,6 @@ public struct NotificationsSettingsView: View {
     // MARK: Calendar defaults
 
     private var eventAlertsOn: Bool { hub.preferences.isOn(NotificationHub.reminderKinds[1]) }
-
-    /// What new events start with, and the hour all-day alerts ring. Existing events keep their own.
-    @ViewBuilder private var calendarDefaults: some View {
-        let theme = Theme.current
-        defaultAlerts("Default alerts \u{B7} timed events", list: $hub.preferences.calendarAlerts.timed, allDay: false)
-        defaultAlerts("Default alerts \u{B7} all-day events", list: $hub.preferences.calendarAlerts.allDay, allDay: true)
-        group("All-day alerts", isPart: true) {
-            DateTimeField("All-day alerts ring at", selection: allDayTime, displayedComponents: .hourAndMinute)
-                .font(Typeface.body)
-                .foregroundStyle(theme.textPrimary.color)
-                .padding(.horizontal, Space.s4)
-                .padding(.vertical, Space.s2)
-                .frame(minHeight: Metric.headerButton)
-            note("Applies to events you create from now on. Events you already have keep their alerts. Quiet hours still apply.")
-        }
-        if !eventAlertsOn {
-            note("Event alerts are off. Turn them on above so new events ring.")
-        }
-    }
-
-    private var allDayTime: Binding<Date> {
-        Binding(
-            get: {
-                let minute = hub.preferences.calendarAlerts.allDayMinute
-                return Calendar.current.date(bySettingHour: minute / 60, minute: minute % 60, second: 0, of: Date()) ?? Date()
-            },
-            set: {
-                let parts = Calendar.current.dateComponents([.hour, .minute], from: $0)
-                hub.preferences.calendarAlerts.allDayMinute = (parts.hour ?? 9) * 60 + (parts.minute ?? 0)
-            }
-        )
-    }
-
-    private func defaultAlerts(_ title: String, list: Binding<[Int]>, allDay: Bool) -> some View {
-        let theme = Theme.current
-        let hour = AlertOffset.clock(hub.preferences.calendarAlerts.allDayMinute)
-        return group(title, isPart: true) {
-            if list.wrappedValue.isEmpty {
-                VStack(alignment: .leading, spacing: Space.hairline * 2) {
-                    Text("None")
-                        .font(Typeface.body)
-                        .foregroundStyle(theme.textSecondary.color)
-                    Text("New events won't ring")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-                .padding(.horizontal, Space.s4)
-                .padding(.vertical, Space.s2)
-                .frame(minHeight: Metric.headerButton, alignment: .leading)
-            }
-            ForEach(AlertOffset.sorted(list.wrappedValue), id: \.self) { minutes in
-                HStack(spacing: Space.s2) {
-                    VStack(alignment: .leading, spacing: Space.hairline * 2) {
-                        Text(AlertOffset.name(minutes, allDay: allDay))
-                            .font(Typeface.body)
-                            .foregroundStyle(theme.textPrimary.color)
-                        if allDay {
-                            Text("at \(hour)")
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
-                        }
-                    }
-                    Spacer()
-                    Button {
-                        list.wrappedValue.removeAll { $0 == minutes }
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Remove \(AlertOffset.name(minutes, allDay: allDay))")
-                }
-                .padding(.horizontal, Space.s4)
-            }
-            if list.wrappedValue.count < AlertOffset.maxPerEvent {
-                Menu {
-                    ForEach(AlertOffset.presets(allDay: allDay).filter { !list.wrappedValue.contains($0) }, id: \.self) { minutes in
-                        Button(AlertOffset.name(minutes, allDay: allDay)) {
-                            list.wrappedValue = AlertOffset.adding(minutes, to: list.wrappedValue)
-                        }
-                    }
-                } label: {
-                    Label("Add default alert", systemImage: "plus")
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.accent.color)
-                        .frame(minHeight: Metric.headerButton)
-                }
-                .padding(.horizontal, Space.s4)
-            }
-        }
-    }
 
     private var permissionCard: some View {
         let theme = Theme.current
@@ -321,6 +330,7 @@ public struct NotificationsSettingsView: View {
             }
         }
         .tint(theme.accent.color)
+        .onChange(of: isOn.wrappedValue) { _, _ in Haptics.play(.toggle) }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s2)
         .frame(minHeight: Metric.headerButton)
@@ -346,5 +356,19 @@ public struct NotificationsSettingsView: View {
             .font(Typeface.callout)
             .foregroundStyle(Theme.current.textSecondary.color)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The Calendar's own default alerts sheet, which the app hands over so this page needn't keep a second copy.
+public typealias CalendarAlertsEditor = @MainActor @Sendable (_ onDone: @escaping () -> Void) -> AnyView
+
+private enum CalendarAlertsEditorKey: EnvironmentKey {
+    static let defaultValue: CalendarAlertsEditor? = nil
+}
+
+extension EnvironmentValues {
+    public var calendarAlertsEditor: CalendarAlertsEditor? {
+        get { self[CalendarAlertsEditorKey.self] }
+        set { self[CalendarAlertsEditorKey.self] = newValue }
     }
 }

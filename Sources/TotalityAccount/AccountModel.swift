@@ -27,6 +27,12 @@ public final class AccountModel {
         didSet {
             if case .signedIn = phase, !hasSignedInHere { rememberSignedInHere(true) }
             guard case .signedIn(let old) = oldValue, phase != oldValue else { return }
+            resetCodeRequested = false
+            deviceRevision += 1
+            registeredDevices = []
+            deletionRevision += 1
+            deletionStatus = nil
+            deletionCheck = .checking
             onAccountLeft?(old)
         }
     }
@@ -43,14 +49,20 @@ public final class AccountModel {
     /// being registered for the account's pushes.
     @ObservationIgnored public var willSignOut: (@MainActor () async -> Void)?
     @ObservationIgnored public var signOutFailed: (@MainActor () -> Void)?
-    @ObservationIgnored public var revokeOtherMatrixSessions: (@MainActor () async -> Bool)?
+    @ObservationIgnored public var revokeOtherMatrixSessions: (@MainActor (_ username: String) async -> Bool)?
+    @ObservationIgnored public var revokeMatrixDevice: (@MainActor (_ username: String, _ device: String) async -> Bool)?
     public private(set) var isWorking = false
     /// False after sign-in if this device could not be added. Signing in still counts.
     public private(set) var deviceRegistered = false
     public private(set) var profile: Profile?
     /// True when the profile couldn't be read, so the screen can offer another try.
     public private(set) var profileFailed = false
-    public var notice: String?
+    public var notice: String? {
+        didSet { if notice == nil { problemField = nil } }
+    }
+    /// The box the notice is about, which gets a red edge.
+    public enum Field { case username, password, recoveryKey }
+    public private(set) var problemField: Field?
     /// Whether the public web page is up. Nil until the server has said.
     public private(set) var webPage: Bool?
     public private(set) var isChangingWebPage = false
@@ -73,20 +85,60 @@ public final class AccountModel {
     public let sync: SyncModel?
     public let syncRemote: (any SyncRemote)?
     /// Settings' storage bars. The app sets it, since it reads what other modules hold.
-    public var storage: StorageModel?
+    public var storage: StorageModel? {
+        didSet { sync?.storage = storage }
+    }
     /// Adds a browser to the account. The app sets it, since it holds the content key.
     public var pairing: PairBrowserModel?
     /// Opens your profile in Social, the one public profile. The app sets it, so Account never imports Social.
     public var onOpenSocialProfile: (@MainActor () -> Void)?
+    /// Groups owned by this person that must be handed over before deleting the account (GAP-05 / D5).
+    @ObservationIgnored public var ownedGroups: (@MainActor () -> [OwnedGroupBlocker]?)?
+    /// Retries loading owned groups when Delete account is waiting on Groups (ACC-14 / GAP-05).
+    @ObservationIgnored public var onCheckOwnedGroups: (@MainActor () async -> Void)?
+    /// Opens a specific group so the owner can hand it over from Delete account.
+    @ObservationIgnored public var onOpenGroup: (@MainActor (String) -> Void)?
+    /// Starts exporting a copy of data before deleting the account.
+    @ObservationIgnored public var onExportData: (@MainActor () -> Void)?
+    /// Unsent outbox items count for the Sign out warning (ACC-14).
+    @ObservationIgnored public var unsentOutboxCount: (@MainActor () -> Int)?
+    /// Opens Outbox from the Sign out sheet so the person can send waiting items first.
+    @ObservationIgnored public var onSendOutboxFirst: (@MainActor () -> Void)?
+    /// Connected outside accounts summary (Google, iCloud Mail, Spotify, Bluesky).
+    @ObservationIgnored public var connectedAccounts: (@MainActor () -> [ConnectedAccountSummary])?
+    /// Clears safe re-downloadable caches (Storage screen).
+    @ObservationIgnored public var onClearCache: (@MainActor () async -> Void)?
+    /// Optional defaults suite for unified Units (ACC).
+    @ObservationIgnored public var unitsDefaults: UserDefaults = .standard
     /// Browsers paired with the website, listed under Devices with Remove.
     public var browsers: BrowsersModel?
+    /// Registered phones/Macs for Account → Devices.
+    public private(set) var registeredDevices: [AccountDevice] = []
+    /// Active account deletion schedule, if one exists (GAP-05 / D5).
+    public private(set) var deletionStatus: AccountDeletionStatus?
+    enum DeletionCheck { case checking, verified, failed }
+    private(set) var deletionCheck = DeletionCheck.checking
+    /// True after sign-up until the user taps Start or Set up two-factor on the `You're in` screen.
+    public var showWelcomeAfterSignUp = false
+
+    public var showsSetupWelcome: Bool {
+        guard case .signedIn = phase else { return false }
+        return showWelcomeAfterSignUp
+    }
+
+    public func finishWelcome() { showWelcomeAfterSignUp = false }
     /// Nil when this build has nothing to back up with.
     public var twoFactor: TwoFactorModel? {
         didSet { twoFactor?.endingOthers = { [weak self] change in try await self?.endingOtherSessions(change) ?? false } }
     }
+    /// True from creating an account until the app has given it its starting Home.
+    public private(set) var isNewAccount = false
+    public func startedNewAccount() { isNewAccount = false }
     public private(set) var signInStep = SignInStep.password
     /// Whose password was right, while the code is still to come. They aren't signed in.
     private var awaitingCode: String?
+    /// The recovery key that just replaced a password, until the sign-in after it finishes, so it isn't asked for twice.
+    private var resetKey: RecoveryKey?
     private let service: any AccountService
     public var backgroundStore: (any ProfileBackgroundStore)? { service as? any ProfileBackgroundStore }
 
@@ -95,6 +147,8 @@ public final class AccountModel {
     private let marks: UserDefaults
     private static let messagesReadyKey = "account.messagesAccountReady"
     static let signedInHereKey = "account.signedInHere"
+    /// The username whose password was just reset, until Messages' other sessions have been ended too.
+    static func endOthers(_ username: String) -> String { "account.endOthersAfterReset.\(username)" }
     private var settingUpMessages = false
     private var finishing: Task<Void, Never>?
 
@@ -143,7 +197,7 @@ public final class AccountModel {
     public func load() async {
         if let username = await service.currentUsername() {
             phase = .signedIn(username: username)
-            await finishSigningIn()
+            await finishSigningIn { await backup?.accountSignedIn() }
         } else {
             forgetProfile()
             phase = .signedOut
@@ -155,17 +209,90 @@ public final class AccountModel {
             notice = "Enter your username and password."
             return
         }
+        resetKey = nil
+        await run { try await enter(name, password: password) }
+        await waitForSignIn()
+    }
+
+    private func enter(_ name: Username, password: String) async throws {
+        do {
+            try await service.signIn(username: name, password: password)
+        } catch AccountError.codeNeeded {
+            awaitingCode = name.value
+            signInStep = .code
+            return
+        }
+        signedIn(as: name.value)
+    }
+
+    /// The recovery key opens the content; here it also proves whose account this is, so a forgotten password can
+    /// be replaced (owner, 2026-12-25; docs/simpler-setup.md). Returns whether the password was replaced.
+    @discardableResult
+    public func resetPassword(username: String, recoveryKey typed: String, newPassword: String) async -> Bool {
+        guard let name = Username(username) else {
+            tell("Enter your username.", .username)
+            return false
+        }
+        guard let key = try? RecoveryKey(encoded: typed) else {
+            tell("That isn't a recovery key. Check each character.", .recoveryKey)
+            return false
+        }
+        guard passwordIsAllowed(newPassword) else { return false }
+        var replaced = false
         await run {
+            // Noted before asking, because the server can finish and its answer never arrive.
+            let wasDue = marks.bool(forKey: Self.endOthers(name.value))
+            marks.set(true, forKey: Self.endOthers(name.value))
             do {
-                try await service.signIn(username: name, password: password)
-            } catch AccountError.codeNeeded {
-                awaitingCode = name.value
-                signInStep = .code
+                try await service.resetPassword(username: name, recoveryKey: key, newPassword: newPassword)
+            } catch AccountError.resetUnsure {
+                // It may have worked. Only the new password can tell.
+                resetKey = key
+                do { try await enter(name, password: newPassword) } catch {
+                    resetKey = nil
+                    throw AccountError.resetUnsure
+                }
+                replaced = true
                 return
+            } catch {
+                // Nothing changed.
+                if !wasDue { marks.removeObject(forKey: Self.endOthers(name.value)) }
+                throw error
             }
-            signedIn(as: name.value)
+            replaced = true
+            resetKey = key
+            do { try await enter(name, password: newPassword) } catch { throw AccountError.passwordReset }
         }
         await waitForSignIn()
+        return replaced
+    }
+
+    /// Messages has sessions of its own, which only a signed-in device can end. Tried until it works.
+    public func finishPasswordReset() async {
+        guard case .signedIn(let username) = phase, marks.bool(forKey: Self.endOthers(username)) else { return }
+        guard await finishOtherSignOuts(await browsers?.load(), for: username), phase == .signedIn(username: username) else { return }
+        marks.removeObject(forKey: Self.endOthers(username))
+    }
+
+    private func tell(_ words: String, _ field: Field) {
+        notice = words
+        problemField = field
+    }
+
+    private func passwordIsAllowed(_ password: String) -> Bool {
+        guard password.unicodeScalars.count >= Self.minimumPasswordLength else {
+            tell("Use at least \(Self.minimumPasswordLength) characters for your password.", .password)
+            return false
+        }
+        guard password.utf8.count <= Self.maximumPasswordBytes else {
+            tell("That password is too long. Use a shorter one.", .password)
+            return false
+        }
+        guard !CommonPasswords.isCommon(password) else {
+            tell(CommonPasswords.message, .password)
+            return false
+        }
+        return true
     }
 
     public func enterCode(_ typed: String) async {
@@ -221,6 +348,7 @@ public final class AccountModel {
 
     private func backToPassword() {
         awaitingCode = nil
+        resetKey = nil
         signInStep = .password
     }
 
@@ -241,33 +369,26 @@ public final class AccountModel {
         deviceRegistered = false
         forgetProfile()
         notice = AccountError.signInEnded.message
+        await backup?.accountSignedOut()
     }
 
-    /// Passwords stay out of the model. A typo here can't be fixed later, so it's typed twice.
-    public func signUp(username: String, password: String, confirmation: String) async {
+    /// Passwords stay out of the model. It's typed once: Show checks it, and the recovery key replaces a wrong one.
+    public func signUp(username: String, password: String) async {
         guard let name = Username(username) else {
-            notice = "Use 3 to 24 letters, numbers, or underscores for your username."
+            tell("Use 3 to 24 letters, numbers, or underscores for your username.", .username)
             return
         }
         guard !name.isReserved else {
-            notice = AccountError.usernameTaken.message
+            tell(AccountError.usernameTaken.message, .username)
             return
         }
-        guard password.unicodeScalars.count >= Self.minimumPasswordLength else {
-            notice = "Use at least \(Self.minimumPasswordLength) characters for your password."
-            return
-        }
-        guard password.utf8.count <= Self.maximumPasswordBytes else {
-            notice = "That password is too long. Use \(Self.maximumPasswordBytes) characters or fewer."
-            return
-        }
-        guard password == confirmation else {
-            notice = "Those passwords don't match."
-            return
-        }
+        guard passwordIsAllowed(password) else { return }
+        resetKey = nil
         await run {
             try await service.signUp(username: name, password: password)
+            isNewAccount = true
             signedIn(as: name.value)
+            showWelcomeAfterSignUp = true
         }
         await waitForSignIn()
     }
@@ -281,6 +402,7 @@ public final class AccountModel {
             let result = try await service.signOut()
             signedOut = true
             rememberSignedInHere(false)
+            isNewAccount = false
             phase = .signedOut
             deviceRegistered = false
             forgetProfile()
@@ -297,11 +419,30 @@ public final class AccountModel {
         sync?.resume()
     }
 
+    private var resetCodeRequested = false
+    var needsResetCode: Bool {
+        if case .on? = twoFactor?.phase { return true }
+        return resetCodeRequested
+    }
+
+    func turnOnForgotPassword(password: String, code: String) async -> Bool {
+        guard !isWorking, let name = currentName, let backup, backup.offersResetEnrollment,
+              !password.isEmpty, !needsResetCode || code.count == 6 else { return false }
+        await run {
+            try await backup.enrollReset { owner, key in
+                guard name == currentName else { throw AccountError.signInEnded }
+                return try await service.enrollReset(owner: owner, key: key, password: password, code: code)
+            }
+        }
+        if backup.canResetPassword == true { resetCodeRequested = false }
+        return name == currentName && backup.canResetPassword == true
+    }
+
     /// Decision A9 (X43): verifies the current password by signing in again, updates the password,
     /// and signs out other devices by default. Passwords are never stored or logged.
     @discardableResult
     public func changePassword(
-        current: String, new: String, confirmation: String, signOutOthers: Bool = true
+        current: String, new: String, confirmation: String, signOutOthers: Bool = true, code: String = ""
     ) async -> Bool {
         guard !current.isEmpty else {
             notice = "Enter your current password."
@@ -312,7 +453,11 @@ public final class AccountModel {
             return false
         }
         guard new.utf8.count <= Self.maximumPasswordBytes else {
-            notice = "That password is too long. Use \(Self.maximumPasswordBytes) characters or fewer."
+            notice = "That password is too long. Use a shorter one."
+            return false
+        }
+        guard !CommonPasswords.isCommon(new) else {
+            notice = CommonPasswords.message
             return false
         }
         guard new == confirmation else {
@@ -323,18 +468,26 @@ public final class AccountModel {
         await run {
             // my_browsers only lists live sessions. Snapshot before Supabase revokes them.
             let list = signOutOthers ? await browsers?.load() : nil
-            try await service.changePassword(currentPassword: current, newPassword: new, signOutOthers: signOutOthers)
-            if signOutOthers, await finishOtherSignOuts(list) == false {
+            try await service.changePassword(currentPassword: current, newPassword: new, signOutOthers: signOutOthers, code: code)
+            if signOutOthers, await finishOtherSignOuts(list, for: currentName) == false {
                 throw AccountError.passwordChangedSignOutFailed
             }
             succeeded = true
         }
+        // It may have changed even when the rest failed, and a new password clears the password-reset key.
+        if succeeded { resetCodeRequested = false }
+        await backup?.passwordChanged()
         return succeeded
     }
 
-    private func finishOtherSignOuts(_ list: [WebBrowser]?) async -> Bool {
+    private var currentName: String? { if case .signedIn(let username) = phase { username } else { nil } }
+
+    /// Only while it's still them who's signed in.
+    private func finishOtherSignOuts(_ list: [WebBrowser]?, for username: String?) async -> Bool {
+        guard let username, currentName == username else { return false }
         let removed = await browsers?.removeAll(list ?? [])
-        let revoked = await revokeOtherMatrixSessions?()
+        guard currentName == username else { return false }
+        let revoked = await revokeOtherMatrixSessions?(username)
         return list != nil && removed == true && revoked == true
     }
 
@@ -342,7 +495,7 @@ public final class AccountModel {
     private func endingOtherSessions(_ change: @MainActor () async throws -> Void) async throws -> Bool {
         let list = await browsers?.load()
         try await change()
-        return await finishOtherSignOuts(list)
+        return await finishOtherSignOuts(list, for: currentName)
     }
 
     /// Decision B9: signs out every other device without signing out this phone.
@@ -352,7 +505,7 @@ public final class AccountModel {
         await run {
             let list = await browsers?.load()
             try await service.signOutOtherDevices()
-            succeeded = await finishOtherSignOuts(list)
+            succeeded = await finishOtherSignOuts(list, for: currentName)
             if !succeeded {
                 notice = "Other account sessions ended, but some browser or Messages sign-outs couldn’t be confirmed. Try again."
             }
@@ -461,12 +614,146 @@ public final class AccountModel {
     }
 
     private func forgetProfile() {
+        deletionRevision += 1
         profile = nil
         profileFailed = false
         webPage = nil
         webPageProblem = nil
         syncedHomeLayout = nil
+        registeredDevices = []
+        deletionStatus = nil
+        deletionCheck = .checking
+        showWelcomeAfterSignUp = false
         twoFactor?.forget()
+    }
+
+    @ObservationIgnored private var deviceRevision = 0
+
+    var devicesForDisplay: [AccountDevice] {
+        Self.currentDeviceFirst(registeredDevices)
+    }
+
+    static func currentDeviceFirst(_ devices: [AccountDevice]) -> [AccountDevice] {
+        devices.filter(\.isThisDevice) + devices.filter { !$0.isThisDevice }
+    }
+
+    func loadDevicesAndBrowsers() async {
+        async let phones: Void = loadDevices()
+        _ = await browsers?.load()
+        await phones
+    }
+
+    public func loadDevices() async {
+        let requestedFor = phase
+        guard case .signedIn = requestedFor else { return }
+        deviceRevision += 1
+        let revision = deviceRevision
+        if let list = try? await service.listDevices(), phase == requestedFor, revision == deviceRevision {
+            registeredDevices = list
+        }
+    }
+
+    @discardableResult
+    public func removeDevice(_ device: AccountDevice) async -> Bool {
+        guard let name = currentName, !isWorking, !device.isThisDevice,
+              registeredDevices.contains(device) else { return false }
+        var ok = false
+        await run {
+            if let binding = device.binding {
+                try await service.revokeDevice(id: device.id, binding: binding, finish: false)
+                guard currentName == name else { return }
+                if let matrix = device.matrixDevice {
+                    guard await revokeMatrixDevice?(name, matrix) == true else {
+                        if currentName == name {
+                            notice = "Account signed out. Messages couldn’t be signed out. Try again."
+                        }
+                        return
+                    }
+                }
+                guard currentName == name else { return }
+                try await service.revokeDevice(id: device.id, binding: binding, finish: true)
+            } else {
+                try await service.removeDevice(id: device.id)
+            }
+            guard currentName == name else { return }
+            deviceRevision += 1
+            registeredDevices.removeAll { $0.id == device.id }
+            ok = true
+        }
+        return ok
+    }
+
+    @ObservationIgnored private var deletionRevision = 0
+
+    public func loadDeletionStatus() async {
+        let requestedFor = phase
+        guard case .signedIn = requestedFor else { return }
+        deletionRevision += 1
+        let revision = deletionRevision
+        deletionCheck = .checking
+        do {
+            let status = try await service.fetchAccountDeletionStatus()
+            guard phase == requestedFor, revision == deletionRevision else { return }
+            deletionStatus = status
+            deletionCheck = .verified
+        } catch {
+            guard phase == requestedFor, revision == deletionRevision else { return }
+            // A known deadline remains actionable even if this refresh failed.
+            deletionCheck = .failed
+        }
+    }
+
+    @discardableResult
+    public func requestAccountDeletion(typedUsername: String) async -> Bool {
+        guard case .signedIn(let username) = phase else { return false }
+        guard !isWorking, deletionStatus == nil else { return false }
+        if deletionCheck != .verified {
+            await loadDeletionStatus()
+            guard phase == .signedIn(username: username), !isWorking,
+                  deletionCheck == .verified, deletionStatus == nil else { return false }
+        }
+        guard let blockers = ownedGroups?() else {
+            notice = "Couldn’t check which groups you own. Wait for Groups to finish loading and try again."
+            return false
+        }
+        guard blockers.isEmpty else {
+            notice = "Hand over your groups before deleting your account."
+            return false
+        }
+        guard AccountDeletionStatus.usernameMatches(typedUsername, expected: username),
+              let name = Username(username) else {
+            notice = "Type your username exactly to delete your account."
+            return false
+        }
+        var ok = false
+        await run {
+            deletionRevision += 1
+            let status = try await service.requestAccountDeletion(username: name)
+            guard phase == .signedIn(username: username) else { return }
+            deletionRevision += 1
+            deletionStatus = status
+            deletionCheck = .verified
+            ok = true
+        }
+        return ok
+    }
+
+    @discardableResult
+    public func cancelAccountDeletion() async -> Bool {
+        guard !isWorking, deletionStatus?.canCancel(at: Date()) == true else { return false }
+        var ok = false
+        await run {
+            let requestedFor = phase
+            guard case .signedIn = requestedFor else { return }
+            deletionRevision += 1
+            try await service.cancelAccountDeletion()
+            guard phase == requestedFor else { return }
+            deletionRevision += 1
+            deletionStatus = nil
+            deletionCheck = .verified
+            ok = true
+        }
+        return ok
     }
 
     /// Reads the sign-in-linked Home layout from the account server (no recovery key needed).
@@ -503,13 +790,20 @@ public final class AccountModel {
     /// watching the phase change can wait for it with `waitForSignIn`.
     private func signedIn(as username: String) {
         forgetProfile()
+        let key = resetKey
         backToPassword()
         phase = .signedIn(username: username)
-        finishing = Task { await finishSigningIn() }
+        finishing = Task {
+            await finishSigningIn {
+                await backup?.accountSignedIn()
+                // The recovery key is made, or used, before Home opens anything.
+                await backup?.joinIfPossible(with: key)
+            }
+        }
     }
 
-    private func finishSigningIn() async {
-        await backup?.accountSignedIn()
+    private func finishSigningIn(first: () async -> Void) async {
+        await first()
         await registerDevice()
         await loadProfile()
         await loadWebPage()
@@ -560,7 +854,14 @@ public final class AccountModel {
             notice = nil
             try await work()
         } catch let error as AccountError {
+            if error == .codeNeeded, currentName != nil { resetCodeRequested = true }
             notice = error.message
+            problemField = switch error {
+            case .usernameTaken: .username
+            case .wrongPassword, .weakPassword: .password
+            case .resetRefused, .wrongRecoveryKey: .recoveryKey
+            default: nil
+            }
         } catch {
             notice = AccountError.failed.message
         }

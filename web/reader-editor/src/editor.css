@@ -17,8 +17,9 @@ body {
   margin: 0 auto;
   padding: 0 var(--tl-gutter);
 }
+/* Geist, which the app hands to the page as bytes once it's up: the page loads nothing itself. */
 .cm-editor {
-  font-family: -apple-system, system-ui, sans-serif;
+  font-family: TLGeist, -apple-system, system-ui, sans-serif;
   font-size: calc(var(--tl-body-scale) * 1em);
   background: transparent;
 }
@@ -31,7 +32,7 @@ body {
 .cm-editor.cm-focused {
   outline: none;
 }
-.cm-scroller {
+#editor .cm-scroller {
   font-family: inherit;
   line-height: var(--tl-line);
   overflow: visible;
@@ -49,6 +50,10 @@ body {
 }
 #editor .cm-placeholder {
   color: var(--tl-text3);
+}
+#editor .cm-content[aria-readonly="true"] {
+  -webkit-user-select: text;
+  user-select: text;
 }
 .cm-cursor {
   border-left-color: var(--tl-accent);
@@ -70,6 +75,12 @@ body {
 .cm-tl-h2 { font-size: calc(var(--tl-h2) * 1em); padding-top: var(--tl-h2-space) !important; }
 .cm-tl-h3 { font-size: calc(var(--tl-h3) * 1em); padding-top: var(--tl-h3-space) !important; }
 .cm-tl-h4 { font-size: calc(var(--tl-h4) * 1em); }
+/* The two large headings are Geist Serif, which has one weight. */
+html:not(.tl-source) .cm-tl-h1,
+html:not(.tl-source) .cm-tl-h2 { font-family: TLGeistSerif, ui-serif, serif; font-weight: 400; }
+html:not(.tl-source) .cm-tl-h3 { font-family: TLGeist, -apple-system, system-ui, sans-serif; }
+html:not(.tl-source) .cm-tl-h1 span,
+html:not(.tl-source) .cm-tl-h2 span { font-weight: inherit; }
 .cm-tl-h5 { font-size: calc(var(--tl-h5) * 1em); color: var(--tl-text2); }
 .cm-tl-h6 { font-size: calc(var(--tl-h6) * 1em); color: var(--tl-text2); }
 
@@ -89,7 +100,7 @@ body {
   padding: 0 var(--tl-s1);
 }
 .cm-tl-symbol { color: var(--tl-text2); }
-.cm-tl-done { color: var(--tl-text2); text-decoration: line-through; }
+.cm-tl-done { color: var(--tl-text2); }
 
 /* A quote and a code block sit in the surface, never behind a line. */
 .cm-tl-quote {
@@ -118,13 +129,59 @@ body {
   min-width: 1.25em;
   text-indent: 0;
 }
-.cm-tl-task {
-  accent-color: var(--tl-accent);
-  width: 1em;
-  height: 1em;
-  margin: 0 var(--tl-s2) 0 0;
-  vertical-align: -0.12em;
+/* A task is a round box and its words, in a row at least 44 points tall. */
+#editor .cm-line.cm-tl-taskline {
+  padding-top: max(0px, calc((44px - var(--tl-line) * 1em) / 2)) !important;
+  padding-bottom: max(0px, calc((44px - var(--tl-line) * 1em) / 2)) !important;
+  padding-left: 1.8em !important;
+  text-indent: -1.8em;
 }
+.cm-tl-task {
+  position: relative;
+  display: inline-block;
+  box-sizing: border-box;
+  width: 1.3em;
+  height: 1.3em;
+  margin-right: 0.5em;
+  border: 2px solid var(--tl-teal);
+  border-radius: 50%;
+  vertical-align: -0.28em;
+  text-indent: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+/* 44 points to tap, whatever the type size. */
+.cm-tl-task::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(44px, 1.3em);
+  height: max(44px, 1.3em);
+  transform: translate(-50%, -50%);
+}
+.cm-tl-task[aria-checked="true"] { background: var(--tl-gold); border-color: var(--tl-gold); }
+.cm-tl-task[aria-checked="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0.38em;
+  top: 0.18em;
+  width: 0.3em;
+  height: 0.6em;
+  border: solid var(--tl-bg);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.cm-tl-tag {
+  font-size: 0.8em;
+  font-weight: 700;
+  background: var(--tl-chip);
+  border-radius: 999px;
+  padding: 0.15em 0.75em;
+  text-indent: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+.cm-tl-mention { font-weight: 700; }
 .cm-tl-rule {
   display: inline-block;
   width: 100%;
@@ -190,6 +247,7 @@ body {
 /* Scholarly writing. Notes, citations and cross-references read as they will print, and show their
    Markdown on the line being edited. */
 .cm-tl-noteref {
+  text-decoration: underline;
   color: var(--tl-accent);
   font-size: 0.75em;
   vertical-align: super;
@@ -253,6 +311,10 @@ body {
 }
 
 /* Synced blocks: a card where the reference sits. */
-.cm-tl-synced { margin: var(--tl-s2) 0; padding: var(--tl-s3); border-radius: var(--tl-radius-sm); border: var(--tl-hairline) solid var(--tl-shadow-dark); color: var(--tl-text); cursor: pointer; }
-.cm-tl-synced-head { font-size: .8em; color: var(--tl-text2); margin-bottom: var(--tl-s1); }
+.cm-tl-synced { margin: var(--tl-s2) 0; padding: var(--tl-s4); border-radius: var(--tl-radius-card); background: var(--tl-surface); border-left: 3px solid var(--tl-plum); font-size: .94em; line-height: 1.3; color: var(--tl-text); cursor: pointer; }
+.cm-tl-synced-head { font-size: .88em; color: var(--tl-text2); margin-bottom: var(--tl-s3); }
 .cm-tl-synced-body { white-space: pre-wrap; }
+
+/* A person's highlights and comments, over the words they're held to. The colour comes from the app. */
+.cm-tl-mark { background: color-mix(in srgb, var(--tl-mark) 32%, transparent); border-radius: 2px; }
+.cm-tl-mark-comment { border-bottom: 2px solid var(--tl-mark); cursor: pointer; }

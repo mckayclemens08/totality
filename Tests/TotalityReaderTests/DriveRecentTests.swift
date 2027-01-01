@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 import TotalityCore
@@ -191,11 +192,71 @@ private let start = Date(timeIntervalSince1970: 1_794_000_000)
         #expect(model.homeList(depth: 8).first { $0.isFolder }?.coverItem == nil)
     }
 
+    @Test("A cold Home restores a Drive PDF, its cover, page and exact file route before library refresh")
+    func coldDriveHero() async throws {
+        let shelf = try await shelf()
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 120, height: 180)
+        let consumer = try #require(CGDataConsumer(data: data))
+        let context = try #require(CGContext(consumer: consumer, mediaBox: &box, nil))
+        for _ in 0..<2 {
+            context.beginPDFPage(nil)
+            context.setFillColor(red: 0.2, green: 0.4, blue: 0.35, alpha: 1)
+            context.fill(box)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        shelf.fake.children["1bio"] = [
+            driveFile("1field", "Field guide.pdf", mime: "application/pdf", size: data.length)
+        ]
+        shelf.fake.contents["1field"] = data as Data
+        _ = try await shelf.setup.drive.refresh("1bio", account: driveOwner)
+        try await open("1field", in: "1bio", shelf, at: start + day)
+        let (first, drive) = try reader(shelf)
+        await drive.loadHomeShelf()
+        first.applySavedLibrary([])
+        let item = try #require(first.frontOfShelf?.coverItem)
+        let file = try #require(await drive.keptCopy(forShelf: item.id))
+        let image = try #require(CoverThumbnails.extract(from: file, mime: item.mime))
+        await first.rememberHomeCover(image, for: item)
+        let places = ReadingPlaceBook(store: MemoryBlobStore(), rootKey: try ContentRootKey.generate())
+        first.places = places
+        try await places.remember(.pdf(page: 0), listen: nil, for: item.id)
+        await first.loadHomePlace()
+        let hero = try #require(first.glance?.hero)
+        #expect(hero.detail == "Page 1 of 2")
+        #expect(hero.progress == 0.5)
+        let copy = try #require(first.homeCoverCopy)
+        let (restored, localDrive) = try reader(shelf)
+        let downloads = shelf.fake.downloaded.count
+        let listings = shelf.fake.listings.count
+        await restored.restoreHomeLibrary(items: [], folders: [], opened: [:], hero: hero, cover: copy)
+        let front = try #require(restored.frontOfShelf)
+        #expect(restored.homeCover(for: front) != nil)
+        #expect(restored.glance?.hero == hero)
+        var tapped: UUID?
+        ReaderHomeTile(model: restored, size: .large) { tapped = restored.requestedItem }.open(front)
+        let id = try #require(tapped)
+        guard case .driveFile(let route)?? = await restored.openDriveShelfEntry(id) else {
+            Issue.record("The saved PDF did not open")
+            return
+        }
+        #expect(route.location.folderID == "1bio")
+        #expect(route.entry.id == "1field")
+        #expect(shelf.fake.downloaded.count == downloads)
+        #expect(shelf.fake.listings.count == listings)
+        await localDrive.disconnect(driveOwner)
+        #expect(restored.homeCoverCopy == nil)
+        #expect(restored.homeCover(for: front) == nil)
+    }
+
     @Test("With only Drive, the home tile still shows")
     func onlyDrive() async throws {
         let (model, _) = try reader(try await shelf())
         await model.load()
-        #expect(model.glance == ModuleGlance(lines: ["School notes", "In Google Drive"], isQuiet: false))
+        #expect(model.glance?.lines == ["School notes", "In Google Drive"])
+        #expect(model.glance?.isQuiet == false)
+        #expect(model.glance?.hero?.title == "School notes")
     }
 
     @Test("Tapping a Drive file opens it from the folder that lists it")

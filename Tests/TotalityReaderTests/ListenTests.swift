@@ -509,7 +509,7 @@ import TotalityCore
 }
 
 @MainActor
-@Suite struct ReaderModelTests {
+@Suite(ScratchFolder()) struct ReaderModelTests {
     private func model(store: MemoryBlobStore = MemoryBlobStore()) throws -> (ReaderModel, FakeSpeechEngine) {
         let engine = FakeSpeechEngine()
         return (ReaderModel(vault: try newVault(store: store), listen: ListenController(engine: engine)), engine)
@@ -666,7 +666,7 @@ import TotalityCore
 
     @Test func aFailedImportSaysWhichFileAndKeepsTheRest() async throws {
         let (model, _) = try model()
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let good = directory.appendingPathComponent("Good.txt")

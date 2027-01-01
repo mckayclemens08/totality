@@ -3,7 +3,7 @@ import Foundation
 extension MessagesModel {
     /// Starts a broadcast channel. Its ID, or nil with `notice` saying why not. Admins are people who can
     /// post alongside you; everyone else you invite later follows.
-    public func startChannel(name: String, admins typed: String = "") async -> String? {
+    public func startChannel(name: String, admins typed: String = "", reactions: Bool = true) async -> String? {
         guard let service else { return nil }
         do {
             notice = nil
@@ -22,7 +22,7 @@ extension MessagesModel {
                 notice = blocked
                 return nil
             }
-            let chat = try await service.startChannel(name: name, admins: admins)
+            let chat = try await service.startChannel(name: name, admins: admins, reactions: reactions)
             await applyNewChatDefault(to: chat)
             return chat
         } catch {

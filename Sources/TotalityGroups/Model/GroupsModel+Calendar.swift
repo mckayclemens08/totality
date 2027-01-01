@@ -59,7 +59,11 @@ extension GroupsModel: GroupEventSource {
               let current = calendars[group.room] else { throw SharedRoomError.notAllowed }
         try checkNotCopying(group)
         if let id = post.id, post.kind == .cancel || current.items[id] != nil {
-            guard let item = current.items[id], role.manages || item.author == ownUsername else {
+            // Asked of the room as it is now: what's on screen may be from before a change of role.
+            let members = try await rooms.members(of: group.room)
+            guard let item = current.items[id], let own = ownUsername,
+                  let level = members.first(where: { $0.username == own })?.level,
+                  let now = GroupRole(level: level), now >= .member, now.manages || item.author == own else {
                 throw SharedRoomError.notAllowed
             }
         }
@@ -134,6 +138,7 @@ extension GroupsModel: GroupEventSource {
 
     public func closeCalendar() async {
         guard !closed else { return }
+        endUploadReports()
         closed = true
         poolTopUpTask?.cancel()
         poolTopUpTask = nil
@@ -156,6 +161,9 @@ extension GroupsModel: GroupEventSource {
         readerAdds.removeAll()
         pendingIncompleteDocs.removeAll()
         clearGroupNames()
+        // A save already on its way lands before this returns, so signing out can erase it.
+        restoringSaved?.cancel()
+        await savingSaved?.value
         calendars = [:]
         wikis = [:]
         wikiFailures = []
@@ -195,8 +203,11 @@ extension GroupsModel: GroupEventSource {
                     : start
                 let fire = base.addingTimeInterval(-Double(offset) * 60)
                 guard fire > .now else { continue }
-                plan.append(PlannedReminder(id: "groupCalendar.\(layer.id).\(item.id)", fireDate: fire,
-                                            title: layer.name, body: title, openItem: nil))
+                plan.append(PlannedReminder(
+                    id: "groupCalendar.\(layer.id).\(item.id)", fireDate: fire,
+                    title: layer.name, body: title,
+                    openItem: "group:\(layer.id):\(item.id)-\(Int(start.timeIntervalSince1970))"
+                ))
             }
         }
         plan.sort { ($0.fireDate, $0.id) < ($1.fireDate, $1.id) }

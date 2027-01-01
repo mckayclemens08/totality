@@ -19,6 +19,9 @@ public enum AISecretRedactor {
             // Keep the label ("Password: ") and hide the rest of the line, which may be several words.
             ns.substring(with: match.range(at: 1)) + mask
         }
+        result = replace(spokenPassword, in: result) { match, ns in
+            ns.substring(with: match.range(at: 1)) + mask
+        }
         result = replace(labelledWord, in: result) { match, ns in
             ns.substring(with: match.range(at: 1)) + mask
         }
@@ -36,7 +39,11 @@ public enum AISecretRedactor {
 
     // "password: correct horse battery staple", "API key = sk-…": the rest of the line.
     private static let labelledPhrase = try! NSRegularExpression(
-        pattern: #"(?i)\b((?:password|passphrase|api key|secret key|secret|recovery key|private key)\s*(?:is\s*)?[:=\-]\s*)[^\n]+"#)
+        pattern: #"(?i)\b((?:password|passphrase|pwd|pw|api key|secret key|secret|recovery key|private key)\s*(?:is\s*)?[:=\-]\s*)[^\n]+"#)
+    // "My password is hunter2", "the passcode for the gate is 4821": the word after. Words that say something
+    // about a password ("is wrong", "is on the fridge") stay.
+    private static let spokenPassword = try! NSRegularExpression(
+        pattern: #"(?i)\b((?:password|passphrase|passcode|pwd|pin)(?:\s+(?:for|to|on|of)\s+[^\n.:]{1,30}?)?\s+(?:is|was)\s+)(?!(?:not|no|wrong|incorrect|on|in|at|the|a|an|too|required|expired|still|my|your|our|their|for|to|reset|changed|saved|stored|missing|correct|right|the same|weak|strong|being|now|also|very|fine|hidden|one|that)\b|\[)[^\s,;]+"#)
     // "PIN: 4821", "passcode - 1234": one word.
     private static let labelledWord = try! NSRegularExpression(
         pattern: #"(?i)\b((?:pin|passcode|code)\s*[:=]\s*)[^\s,;]+"#)
@@ -123,6 +130,14 @@ public enum AIAnswerCleaner {
 
     private static let narration = try! NSRegularExpression(pattern:
         #"(?i)^\s*[-•]?\s*(the user (is asking|has asked|has requested|has provided|wants|requested|asked)[^.:\n]*[.:]\s*|sure,? here(’|')s (a|the) summary[^:\n]*:\s*|the summary would (typically )?be[^.:\n]*[.:]\s*|a summary would be:?\s*)"#)
+
+    private static let narrationStart = try! NSRegularExpression(pattern:
+        #"(?i)^\s*[-•]?\s*(the user |sure,? here|the summary would|a summary would)"#)
+
+    /// Whether a line starting like this may still be cut once it's finished.
+    static func mayNarrate(_ line: String) -> Bool {
+        narrationStart.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)) != nil
+    }
 
     private static func stripNarration(_ line: String) -> String? {
         var current = line

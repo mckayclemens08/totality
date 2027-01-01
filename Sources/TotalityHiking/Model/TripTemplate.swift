@@ -1,6 +1,6 @@
 import Foundation
 
-/// A reusable trip: a route, a start time and a packing list, sealed on the iPhone and never synced.
+/// A reusable trip: a route, a start time and a packing list, sealed and synced across devices.
 public struct TripTemplate: Codable, Hashable, Sendable, Identifiable {
     public var id: UUID
     public var name: String
@@ -35,6 +35,19 @@ public struct TripTemplate: Codable, Hashable, Sendable, Identifiable {
         self.hours = hours
         self.packing = packing
         self.updatedAt = updatedAt
+    }
+
+    /// A past hike copied into a new plan: its route, time of day and length, and the packing list last
+    /// used for that route. The hike itself is only read.
+    public static func again(_ hike: Hike, trailName: String?, earlier: [TripTemplate], calendar: Calendar = .current) -> TripTemplate {
+        let time = calendar.dateComponents([.hour, .minute], from: hike.startedAt)
+        let last = earlier.filter { hike.trailID != nil ? $0.trailID == hike.trailID : $0.name == hike.title }
+            .max { $0.updatedAt < $1.updatedAt }
+        return TripTemplate(
+            name: hike.title, trailID: hike.trailID, trailName: trailName ?? hike.title, trailMetres: hike.metres,
+            startHour: time.hour ?? 8, startMinute: time.minute ?? 0, hours: (hike.seconds / 1800).rounded(.up) / 2,
+            packing: last?.packing ?? []
+        ).cleaned
     }
 
     public var displayName: String {
@@ -90,6 +103,8 @@ public struct TripProgress: Sendable, Equatable {
     /// Nothing can make tasks or events right now (signed out, or the module is off).
     public var missingCalendar = false
     public var missingTasks = false
+    /// The event's ID on a group's calendar, the same on a retry.
+    public var eventID = UUID()
 
     public init() {}
 

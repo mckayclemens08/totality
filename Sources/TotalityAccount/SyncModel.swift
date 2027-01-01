@@ -28,6 +28,10 @@ public final class SyncModel {
     /// True once this device can sync at all, which is when its status is worth showing.
     public private(set) var isAvailable = false
 
+    /// How far the run in progress has got, from 0 to 1.
+    public private(set) var progress = 0.0
+    public func made(progress: Double) { self.progress = progress }
+
     /// The app supplies this once content is open. It's told whether a large removal has been agreed,
     /// and it returns nil when this device can't sync yet.
     public var run: (@MainActor (_ allowLargeRemoval: Bool) async throws -> SyncReport?)?
@@ -46,7 +50,18 @@ public final class SyncModel {
         lastRun = defaults.object(forKey: Self.lastRunKey) as? Date
     }
 
+    var storage: StorageModel?
+
+    var unresolvedCount: Int {
+        guard let lastReport else { return 0 }
+        return lastReport.failed + lastReport.rejected + lastReport.heldRemovals
+    }
+
     public var isNearlyFull: Bool {
+        if let storage {
+            guard let quota = storage.combinedQuota else { return false }
+            return quota.level != .fine
+        }
         guard let lastReport else { return false }
         return Double(lastReport.byteCount) >= Double(Self.storageLimit) * Self.warningShare
     }
@@ -70,15 +85,21 @@ public final class SyncModel {
         let reason = parts.count > 1 ? parts[1] : ""
         let area: String
         if !kinds.isDisjoint(with: ["file", "doc", "note", "reader_places"]) { area = "A Reader item" }
+        else if !kinds.isDisjoint(with: ["doc_version", "doc_versions"]) { area = "A doc’s version history" }
         else if kinds.contains("reader_drive") { area = "Your Drive folders" }
         else if !kinds.isDisjoint(with: ["mail_marks", "mail_settings", "mail_keys", "mail_draft", "mail_outside"]) { area = "A Mail item" }
         else if !kinds.isDisjoint(with: ["task", "task_list"]) { area = "A task" }
+        else if kinds.contains("db_rules") { area = "Your database rules" }
         else if kinds.contains("event") { area = "A calendar event" }
+        else if kinds.contains("calendar_alerts") { area = "Your Google event alerts" }
         else if kinds.contains("bookmark") { area = "A bookmark" }
         else if !kinds.isDisjoint(with: ["music_catalog", "audio"]) { area = "Your music library" }
         else if kinds.contains("contact") { area = "A contact" }
-        else if kinds.contains("clock_items") { area = "Your clocks and alarms" }
+        else if kinds.contains("call_log") { area = "Your call history" }
+        else if !kinds.isDisjoint(with: ["clock_items", "clock_alarms"]) { area = "Your clocks and alarms" }
         else if kinds.contains("weather_places") { area = "Your weather places" }
+        else if !kinds.isDisjoint(with: ["hike", "hike_trail", "hike_groups", "hike_template"]) { area = "Your hikes and trails" }
+        else if kinds.contains("news_library") { area = "Your News choices and saved stories" }
         else if kinds.contains("home_layout") { area = "Your Home layout" }
         else { area = "An item" }
         let why: String
@@ -116,7 +137,7 @@ public final class SyncModel {
                 text += " \(lastReport.heldRemovals) items were deleted somewhere else. They stay here until you agree."
             }
         }
-        if isNearlyFull { text += " Your free storage is over 80% full." }
+        if isNearlyFull { text += " Your storage is at least 80% full." }
         return text
     }
 
@@ -136,6 +157,7 @@ public final class SyncModel {
         }
         guard !isPaused, let run else { return }
         status = .syncing
+        progress = 0
         let task = Task { @MainActor in
             do {
                 guard let report = try await run(allowLargeRemoval) else {

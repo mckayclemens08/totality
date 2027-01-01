@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension View {
-    /// Follows the theme chosen on this device: Graphite asks the system for dark controls.
+    /// Follows the theme chosen on this device.
     public func followsTheme() -> some View {
         modifier(FollowsTheme())
     }
@@ -17,7 +17,6 @@ private struct FollowsTheme: ViewModifier {
             .toggleStyle(GlassToggleStyle())
             .preferredColorScheme(store.choice == .system ? nil : (store.isDark ? .dark : .light))
             .onChange(of: colorScheme, initial: true) { _, scheme in
-                // Under Match iPhone no override is set, so this is the iPhone's own mode.
                 if store.choice == .system { store.systemIsDark = scheme == .dark }
             }
             .onChange(of: store.choice) { _, choice in
@@ -26,7 +25,8 @@ private struct FollowsTheme: ViewModifier {
     }
 }
 
-/// Picks the whole app's theme. The choice stays on this device.
+/// Picks the whole app's theme with 3 visual preview cards matching the approved mockup (ACC-12).
+/// The choice stays on this device.
 public struct ThemePickerView: View {
     private let store: ThemeStore
 
@@ -35,83 +35,118 @@ public struct ThemePickerView: View {
     }
 
     public var body: some View {
-        let theme = Theme.current
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(ThemeChoice.allCases) { choice in
-                    if choice != ThemeChoice.allCases.first {
-                        Rectangle()
-                            .fill(theme.textSecondary.color.opacity(Glass.chip))
-                            .frame(height: Space.hairline)
-                            .padding(.horizontal, Space.s4)
-                            .accessibilityHidden(true)
-                    }
-                    ThemeRow(choice: choice, isChosen: store.choice == choice) {
-                        withMotion(Motion.smooth) { store.choice = choice }
-                    }
-                }
-            }
-            .padding(.vertical, Space.s1)
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        ThemePickerCards(store: store)
             .padding(Space.s4)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-        }
-        .background(Backdrop())
-        .pushedHeader("Appearance")
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Backdrop())
+            .pushedHeader("Appearance")
     }
 }
 
-private struct ThemeRow: View {
+/// Compact bottom sheet presenting the 3 Appearance previews over the dimmed Account screen (ACC-12).
+public struct ThemePickerSheet: View {
+    private let store: ThemeStore
+    private let onClose: () -> Void
+
+    public init(store: ThemeStore = .shared, onClose: @escaping () -> Void) {
+        self.store = store
+        self.onClose = onClose
+    }
+
+    public var body: some View {
+        VStack(spacing: Space.s4) {
+            ZStack {
+                Text("Appearance")
+                    .font(Typeface.screenTitle)
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .accessibilityAddTraits(.isHeader)
+                HStack {
+                    HeaderButton("Close", systemImage: "xmark", action: onClose)
+                    Spacer(minLength: 0)
+                }
+            }
+            ThemePickerCards(store: store)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Space.s4)
+        .padding(.top, Space.s4)
+        .padding(.bottom, Space.s5)
+        .background(Backdrop().ignoresSafeArea())
+        .presentationDetents([.height(290), .medium])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+private struct ThemePickerCards: View {
+    let store: ThemeStore
+
+    var body: some View {
+        let order: [ThemeChoice] = [.light, .dark, .system]
+        HStack(spacing: Space.s3) {
+            ForEach(order) { choice in
+                ThemePreviewCard(choice: choice, isChosen: store.choice == choice) {
+                    Haptics.play(.toggle)
+                    withMotion(Motion.smooth) { store.choice = choice }
+                }
+            }
+        }
+    }
+}
+
+private struct ThemePreviewCard: View {
     let choice: ThemeChoice
     let isChosen: Bool
     let action: () -> Void
 
     var body: some View {
         let theme = Theme.current
-        let palette: Theme = switch choice {
-        case .system: ThemeStore.shared.systemIsDark ? .dark : .light
-        case .light: .light
-        case .dark: .dark
-        }
+        let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
         Button(action: action) {
-            HStack(spacing: Space.s3) {
-                let swatch = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-                swatch.fill(palette.bg.color)
-                    .frame(width: Metric.headerButton, height: Metric.headerButton)
-                    .overlay(alignment: .bottomTrailing) {
-                        Circle()
-                            .fill(palette.accent.color)
-                            .frame(width: Metric.swatchDot, height: Metric.swatchDot)
-                            .padding(Space.s2)
+            VStack(spacing: Space.s2) {
+                swatch
+                    .frame(height: 130)
+                    .clipShape(shape)
+                    .overlay {
+                        shape.strokeBorder(
+                            isChosen ? theme.accent.color : theme.glassEdge,
+                            lineWidth: isChosen ? 2 : Space.hairline
+                        )
                     }
-                VStack(alignment: .leading, spacing: Space.hairline * 2) {
-                    Text(choice.name)
-                        .font(Typeface.headline)
-                        .foregroundStyle(theme.textPrimary.color)
-                    Text(choice.detail)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-                Spacer(minLength: 0)
-                if isChosen {
-                    Image(systemName: "checkmark")
-                        .font(Typeface.micro.weight(.heavy))
-                        .foregroundStyle(theme.accentOn.color)
-                        .fixedIcon()
-                        .frame(width: Metric.choiceMark, height: Metric.choiceMark)
-                        .background(Circle().fill(theme.accent.color))
-                } else {
-                    Circle()
-                        .strokeBorder(theme.textTertiary.color, lineWidth: Space.hairline * 2)
-                        .frame(width: Metric.choiceMark, height: Metric.choiceMark)
-                }
+                    .shadow(color: theme.shadowDark.color, radius: 10, x: 0, y: 6)
+                Text(choice.name)
+                    .font(Typeface.callout)
+                    .foregroundStyle(isChosen ? theme.textPrimary.color : theme.textSecondary.color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
-            .padding(.vertical, Space.s3)
-            .padding(.horizontal, Space.s4)
-            .contentShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
         .buttonStyle(SoftPress())
         .accessibilityLabel("\(choice.name), \(choice.detail)")
         .accessibilityAddTraits(isChosen ? [.isSelected] : [])
+    }
+
+    @ViewBuilder private var swatch: some View {
+        switch choice {
+        case .light:
+            LinearGradient(
+                colors: [Color(red: 1, green: 1, blue: 1), Color(red: 0.886, green: 0.886, blue: 0.898)],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
+        case .dark:
+            LinearGradient(
+                colors: [Color(red: 0.149, green: 0.149, blue: 0.165), Color(red: 0.039, green: 0.039, blue: 0.043)],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
+        case .system:
+            LinearGradient(
+                stops: [
+                    .init(color: Color(red: 0.945, green: 0.945, blue: 0.953), location: 0.49),
+                    .init(color: Color(red: 0.082, green: 0.082, blue: 0.090), location: 0.51),
+                ],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
+        }
     }
 }

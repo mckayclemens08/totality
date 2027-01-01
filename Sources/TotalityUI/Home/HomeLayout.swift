@@ -57,7 +57,20 @@ public struct HomeLayout: Equatable, Sendable {
     /// where it was. Not saved here: it comes from `HomeChoices`.
     public var hidden: Set<ModuleID> = []
 
-    /// A new install's home page. Modules that aren't listed join at the end as small tiles.
+    /// What a new account's Home starts with, all small (approved mockup, 2026-12-25). Everything else is one tap away
+    /// in Add a tile. Homes that already exist keep every tile they have.
+    public static let starter: [ModuleID] = [.messages, .calendar, .tasks, .social, .reader]
+
+    /// The saved layout for a new account. The app takes the modules that aren't in `starter` off Home beside it.
+    public static func forNewAccount(modules: [ModuleID]) -> HomeLayout {
+        var layout = HomeLayout(modules: modules)
+        let first = starter.filter(modules.contains)
+        layout.tiles = first.map { HomeTile(id: $0, size: .small) } + layout.tiles.filter { !first.contains($0.id) }
+        layout.hidden = Set(modules).subtracting(first)
+        return layout
+    }
+
+    /// Every tile, when nothing is saved. Modules that aren't listed join at the end as small tiles.
     public init(modules: [ModuleID]) {
         // As the redesign canvas draws it: the Reader across the top, then small tiles.
         let starting: [HomeTile] = [
@@ -203,6 +216,14 @@ public struct HomeLayout: Equatable, Sendable {
             placed.append(grid.place(tile.id, columns: tile.size.columns, rows: tile.size.rows))
         }
         return placed
+    }
+
+    /// Where one more small tile would go.
+    var nextSmallPlace: TilePlacement? {
+        guard let id = tiles.first?.id else { return nil }
+        var grid = TileGrid()
+        for tile in tiles where !hidden.contains(tile.id) { _ = grid.place(tile.id, columns: tile.size.columns, rows: tile.size.rows) }
+        return grid.place(id, columns: TileSize.small.columns, rows: TileSize.small.rows)
     }
 
     private struct Stored: Codable {

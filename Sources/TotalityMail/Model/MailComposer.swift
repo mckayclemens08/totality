@@ -2,11 +2,34 @@ import Foundation
 import Observation
 import TotalityCore
 
+/// Configurable Undo Send delay (MAIL-20). Defaults to 10 seconds.
+public enum MailUndoSendDelay: Int, CaseIterable, Identifiable, Sendable {
+    case five = 5
+    case ten = 10
+    case twenty = 20
+
+    public static let defaultsKey = "mail.undoSendSeconds"
+    public var id: Int { rawValue }
+    public var label: String { "\(rawValue) seconds" }
+    public var duration: Duration { .seconds(rawValue) }
+
+    public static func current(_ defaults: UserDefaults = .standard) -> MailUndoSendDelay {
+        let saved = defaults.integer(forKey: defaultsKey)
+        return MailUndoSendDelay(rawValue: saved) ?? .ten
+    }
+
+    public static func save(_ delay: MailUndoSendDelay, _ defaults: UserDefaults = .standard) {
+        defaults.set(delay.rawValue, forKey: defaultsKey)
+    }
+}
+
 /// How long Mail's short windows last, in one place so the screens and the tests agree.
 public enum MailTiming {
-    /// Undo after an action, and before a send goes.
-    public static let undo = Duration.seconds(6)
-    /// A short note at the bottom of the screen.
+    /// Undo after an action (archive, move, trash), matching C4 (5 seconds).
+    public static let undo = Duration.seconds(5)
+    /// Default Undo Send hold before a message leaves (MAIL-20: 10 seconds).
+    public static let undoSend = Duration.seconds(10)
+    /// A short note at the bottom of the screen, matching C4 (4 seconds).
     public static let notice = Duration.seconds(4)
     /// How long writing pauses before the draft is saved.
     public static let autosave = Duration.seconds(2)
@@ -58,6 +81,12 @@ public final class MailComposer: Identifiable {
     @ObservationIgnored private var sending: Task<Void, Never>?
     @ObservationIgnored private var isPreparingSend = false
     /// What the store has, so autosave only writes a change. A new message's signature alone isn't one.
+    private var confirmedSave: MailDraft?
+    var draftStatus: String {
+        if confirmedSave == draft { return "Draft saved" }
+        if draft != lastSaved { return "Unsaved changes" }
+        return isStored ? "Draft" : "New mail"
+    }
     @ObservationIgnored private var lastSaved: MailDraft
     /// Whether the store has this draft at all. A new message hasn't until it changes or is sent.
     @ObservationIgnored private var isStored: Bool
@@ -65,7 +94,7 @@ public final class MailComposer: Identifiable {
     @ObservationIgnored var isClosed = false
 
     public init(
-        draft: MailDraft, model: MailModel, isStored: Bool = false, hold: Duration = MailTiming.undo, now: @escaping () -> Date = { Date() }
+        draft: MailDraft, model: MailModel, isStored: Bool = false, hold: Duration = MailUndoSendDelay.current().duration, now: @escaping () -> Date = { Date() }
     ) {
         self.isStored = isStored
         id = draft.id
@@ -107,7 +136,8 @@ public final class MailComposer: Identifiable {
             draft.cc.removeAll { MailDraft.isMe($0, totality) }
             draft.from = model.mailbox.senders.first { $0.id == outside.id }?.id
         }
-        return MailComposer(draft: signed(draft, with: model.mailbox.settings.signature), model: model)
+        let sender = model.mailbox.senders.first { $0.id == draft.from }
+        return MailComposer(draft: signed(draft, with: model.mailbox.settings.signature(for: sender)), model: model)
     }
 
     /// Reads the original's files from the store first. One that won't read is left off, and the model
@@ -120,7 +150,8 @@ public final class MailComposer: Identifiable {
             }
         }
         let draft = MailDraft.forward(message, attachments: files)
-        return MailComposer(draft: signed(draft, with: model.mailbox.settings.signature), model: model)
+        let sender = model.mailbox.senders.first { $0.id == draft.from }
+        return MailComposer(draft: signed(draft, with: model.mailbox.settings.signature(for: sender)), model: model)
     }
 
     /// A draft from the Drafts folder, as it was left.
@@ -136,8 +167,10 @@ public final class MailComposer: Identifiable {
     /// The signature goes above anything quoted or forwarded, after a blank line to write in.
     static func signed(_ draft: MailDraft, with signature: String) -> MailDraft {
         let signature = signature.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !signature.isEmpty else { return draft }
         var signed = draft
+        signed.generatedSignature = signature
+        signed.signatureTailCount = draft.body.count
+        guard !signature.isEmpty else { return signed }
         let rest = draft.body.hasPrefix("\n\n") ? String(draft.body.dropFirst(2)) : draft.body
         signed.body = "\n\n-- \n" + signature + (rest.isEmpty ? "" : "\n\n" + rest)
         return signed
@@ -303,6 +336,21 @@ public final class MailComposer: Identifiable {
         return (MailWording.mixedSending, false)
     }
 
+    var routeSummary: String? {
+        guard let note = routeNote else { return nil }
+        if note.isSealed {
+            let recipients = prospectiveDraft.recipients
+            if recipients.count == 1,
+               let firstName = recipients.first?.name.split(whereSeparator: \.isWhitespace).first {
+                return "Sealed. Only you and \(firstName) can read it"
+            }
+            return "Sealed on your device before sending"
+        }
+        if let sender { return "\(sender.provider.name) can read this" }
+        if note.text == MailWording.mixedSending { return "Outside copies can be read by mail services" }
+        return "Mail services can read this"
+    }
+
     // MARK: From
 
     /// The addresses it can go from: the Totality address first, then each outside account that sends.
@@ -318,7 +366,16 @@ public final class MailComposer: Identifiable {
 
     public func send(from account: OutsideAccountLabel?) {
         guard phase == .writing else { return }
+        guard draft.from != account?.id else { return }
         draft.from = account?.id
+        guard let old = draft.generatedSignature, let count = draft.signatureTailCount,
+              count >= 0, count <= draft.body.count else { return }
+        let original = MailDraft(body: String(draft.body.suffix(count)))
+        let suffix = Self.signed(original, with: old).body
+        guard draft.body.hasSuffix(suffix) else { return }
+        let next = model.mailbox.settings.signature(for: account)
+        draft.body = String(draft.body.dropLast(suffix.count)) + Self.signed(original, with: next).body
+        draft.generatedSignature = next
     }
 
     public var canSend: Bool {
@@ -396,7 +453,8 @@ public final class MailComposer: Identifiable {
         let saving = draft
         lastSaved = saving
         isStored = true
-        await model.save(saving)
+        let saved = await model.saveForReminder(saving)
+        if lastSaved == saving { confirmedSave = saved ? saving : nil }
     }
 
     /// Leaving the sheet. Anything half typed is kept as an address.
@@ -412,6 +470,21 @@ public final class MailComposer: Identifiable {
         sending = nil
         phase = .discarded
         await model.discard(draft)
+    }
+
+    /// The composer's Discard: saved as it stands first, so Undo brings all of it back.
+    public func discardWithUndo() async {
+        sending?.cancel()
+        sending = nil
+        commitAll()
+        // Saved even when nothing was typed since it opened, so a reply or forward can be put back too.
+        await saveNow()
+        phase = .discarded
+        if model.mailbox.drafts.contains(where: { $0.id == draft.id }) {
+            model.discardWithUndo(draft)
+        } else {
+            await model.discard(draft)
+        }
     }
 
     // MARK: Sending

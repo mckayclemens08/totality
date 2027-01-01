@@ -158,11 +158,12 @@ func samplePhoto(width: Int = 1_600, height: Int = 1_200, taken: String = "2026:
 }
 
 func newLibrary(
-    account: String, key: ContentRootKey, store: FakeStore, rows: FakeRows, cache: FileBlobStore? = nil, clock: Clock = Clock()
+    account: String, key: ContentRootKey, store: FakeStore, rows: FakeRows, cache: FileBlobStore? = nil, clock: Clock = Clock(),
+    labeler: @escaping @Sendable (Data) -> [String]? = { _ in [] }
 ) throws -> (PhotoLibrary, FileBlobStore) {
-    let cache = try cache ?? FileBlobStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("photos-\(UUID().uuidString)"))
+    let cache = try cache ?? FileBlobStore(directory: ScratchFolder.root.appendingPathComponent("photos-\(UUID().uuidString)"))
     return (PhotoLibrary(account: account, rootKey: key, cache: cache, rows: RowsClient(fake: rows, account: account),
-                         store: StoreClient(fake: store, account: account), clock: { clock.now }), cache)
+                         store: StoreClient(fake: store, account: account), clock: { clock.now }, labeler: labeler), cache)
 }
 
 /// A clock the tests move on.
@@ -194,7 +195,7 @@ final class Clock: @unchecked Sendable {
     }
 }
 
-@Suite struct PhotoLibraryTests {
+@Suite(ScratchFolder()) struct PhotoLibraryTests {
     let key = try! ContentRootKey.generate()
     let mckay = UUID().uuidString.lowercased()
 
@@ -214,6 +215,18 @@ final class Clock: @unchecked Sendable {
         #expect(try await module.current(ref) == nil)
         await library.close()
         await #expect(throws: PhotoError.closed) { try await module.attachable() }
+    }
+
+    @Test func aHeldUploadLeavesTheRestWaitingAndCarriesOnWithoutSendingTwice() async throws {
+        let store = FakeStore()
+        let (library, _) = try newLibrary(account: mckay, key: key, store: store, rows: FakeRows())
+        _ = try await library.add(samplePhoto())
+        _ = try await library.add(samplePhoto())
+        let held = await library.upload { done, _ in done < 1 }
+        #expect(held == PhotoUploadReport(sent: 1, waiting: 1))
+        let rest = await library.upload { _, total in total == 1 }
+        #expect(rest == PhotoUploadReport(sent: 1, waiting: 0))
+        #expect(await store.all().count == 4)
     }
 
     @Test func aPhotoIsSealedOnTheDeviceUploadedAndOpensOnAnotherDevice() async throws {
@@ -584,7 +597,7 @@ final class Clock: @unchecked Sendable {
     }
 }
 
-@Suite struct PhotosModelTests {
+@Suite(ScratchFolder()) struct PhotosModelTests {
     @MainActor
     @Test func aSharedPhotoCopyIsDurableAndSanitizedBeforeAnyUpload() async throws {
         let store = FakeStore()
@@ -609,6 +622,7 @@ final class Clock: @unchecked Sendable {
         let kept = try #require(try await reopened.cachedHomePreview().first)
         let unsealed = try await reopened.original(of: kept)
         #expect(kept.id == item.id && kept.isWaiting)
+        #expect(BlurCode.image(kept.details.blur) != nil)
         #expect(unsealed != sealed && unsealed != data)
         #expect(PhotoImport.info(from: unsealed).latitude == nil)
         #expect(try PhotoImport.prepare(unsealed).taken == nil)
@@ -815,7 +829,7 @@ final class FakeSender: PersonSender {
     }
 }
 
-@Suite struct PhotoSharingTests {
+@Suite(ScratchFolder()) struct PhotoSharingTests {
     @MainActor private func loaded(_ count: Int) async throws -> (PhotosModel, [Data]) {
         let (library, _) = try newLibrary(account: UUID().uuidString.lowercased(), key: try ContentRootKey.generate(), store: FakeStore(), rows: FakeRows())
         var originals: [Data] = []
@@ -908,7 +922,7 @@ final class FakeSource: SyncSource, @unchecked Sendable {
     }
 }
 
-@Suite struct LibrarySyncTests {
+@Suite(ScratchFolder()) struct LibrarySyncTests {
     let key = try! ContentRootKey.generate()
     let mckay = UUID().uuidString.lowercased()
     let start = Date(timeIntervalSince1970: 1_793_000_000)
@@ -960,6 +974,28 @@ final class FakeSource: SyncSource, @unchecked Sendable {
         let pending = await sync.pending(try await library.syncRecord())
         #expect(pending.map(\.id) == ["october"])
         #expect(await sync.months().map(\.count).reduce(0, +) == 3)
+    }
+
+    @Test func aMonthsProgressCountsOnlyWhatSyncMeansToBring() async throws {
+        let (library, _) = try newLibrary(account: mckay, key: key, store: FakeStore(), rows: FakeRows())
+        let source = FakeSource()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let month = LibrarySync.month(of: start, calendar)
+        source.add("new", created: start + 60)
+        source.add("before", created: start - 60)
+        source.add("clip", created: start + 120, kind: .video, duration: 12)
+        let sync = LibrarySync(library: library, source: source, calendar: calendar)
+        try await turnOn(library)
+        var record = try await library.syncRecord()
+        let waiting = await sync.progress(of: month, record)
+        #expect(waiting.done == 0 && waiting.total == 1)
+        record.synced = ["new"]
+        let done = await sync.progress(of: month, record)
+        #expect(done.done == 1 && done.total == 1)
+        #expect(LibrarySync.reachesBack(record, calendar) == nil)
+        record.months = ["2000-03", "2000-05"]
+        #expect(LibrarySync.reachesBack(record, calendar) == "2000-03")
     }
 
     @Test func deletingInTotalityNeverBringsItBackAndDeletingOnTheIPhoneKeepsIt() async throws {
@@ -1140,7 +1176,7 @@ final class FakeGoogle: GoogleHTTP, GoogleDownloader, @unchecked Sendable {
     }
 }
 
-@Suite struct GooglePhotosImportTests {
+@Suite(ScratchFolder()) struct GooglePhotosImportTests {
     let key = try! ContentRootKey.generate()
     let mckay = UUID().uuidString.lowercased()
 
@@ -1285,7 +1321,7 @@ final class FakeGoogle: GoogleHTTP, GoogleDownloader, @unchecked Sendable {
     }
 }
 
-@Suite struct PhotosHomeSearchTests {
+@Suite(ScratchFolder()) struct PhotosHomeSearchTests {
     @Test @MainActor func findsCaptionsAndAlbumNames() async throws {
         let key = try ContentRootKey.generate()
         let (library, _) = try newLibrary(account: UUID().uuidString.lowercased(), key: key, store: FakeStore(), rows: FakeRows())

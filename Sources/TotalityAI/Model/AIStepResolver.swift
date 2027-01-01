@@ -591,7 +591,7 @@ enum AIStepResolver {
               let eventID = event.metadata["eventID"] ?? (UUID(uuidString: event.id) != nil ? event.id : nil) else { return nil }
         if deleting {
             guard let start = event.date else { return nil }
-            var metadata = event.metadata.filter { ["end", "revision"].contains($0.key) }
+            var metadata = event.metadata.filter { ["end", "revision", "guests"].contains($0.key) }
             metadata["from"] = String(start.timeIntervalSince1970)
             metadata["itemID"] = eventID
             metadata["reason"] = reason + " · Event: \(event.title)"
@@ -608,6 +608,7 @@ enum AIStepResolver {
             subtitle: "\(from) → \(timeText(newStart, calendar: calendar))", body: event.title,
             metadata: ["itemID": eventID, "when": String(newStart.timeIntervalSince1970),
                        "revision": event.metadata["revision"] ?? "", "end": event.metadata["end"] ?? "",
+                       "guests": event.metadata["guests"] ?? "",
                        "from": event.date.map { String($0.timeIntervalSince1970) } ?? "",
                        "reason": reason + " · Event: \(event.title)"].filter { !$0.value.isEmpty }
         )

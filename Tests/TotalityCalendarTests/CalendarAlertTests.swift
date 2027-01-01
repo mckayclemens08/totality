@@ -112,7 +112,7 @@ import TotalityCore
             for: [], now: now, display: display, device: [google, apple], deviceAlerts: ["google-abc": [1_440, 10], "ek-1": [10]]
         )
         #expect(plan.map(\.fireDate) == [Dates.date(2026, 10, 15, 15), Dates.date(2026, 10, 16, 14, 50)])
-        #expect(plan.allSatisfy { $0.title == "Lunch" && $0.openItem == nil })
+        #expect(plan.allSatisfy { $0.title == "Lunch" && ($0.openItem?.hasPrefix("device-google-abc-") == true) })
     }
 }
 
@@ -188,7 +188,8 @@ import TotalityCore
         let event = Dates.event(Dates.date(2026, 10, 16, 14))
         let occurrence = EventOccurrence(event: event, start: event.start, end: event.end)
         model.requestAlertTarget(occurrence.id)
-        #expect(model.requestedHit?.itemID == occurrence.id)
+        // Canonical `own-` prefix matches CalendarEntry.id (alerts-check.md cause 5).
+        #expect(model.requestedHit?.itemID == "own-" + occurrence.id)
         #expect(model.requestedHit?.date == event.start)
     }
 

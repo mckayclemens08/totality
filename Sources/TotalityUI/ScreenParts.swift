@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 // The shared pieces of the 2026-11-17 redesign, which every module's screens use. Each is raised or
 // accent-filled, never pressed in (issue 132), and reads only the tokens.
@@ -66,25 +69,29 @@ public struct HeaderPill: View {
     let iconOnly: Bool
     let expands: Bool
     let isDestructive: Bool
+    let primaryText: Bool
+    let isOnPicture: Bool
     let action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
 
     /// `iconOnly` shows just the icon (the title stays as the accessibility label) for a row that is tight.
     public init(_ title: String, systemImage: String? = nil, isProminent: Bool = false, iconOnly: Bool = false, expands: Bool = false,
-                isDestructive: Bool = false, action: @escaping () -> Void) {
+                isDestructive: Bool = false, primaryText: Bool = false, isOnPicture: Bool = false, action: @escaping () -> Void) {
+        self.isOnPicture = isOnPicture
         self.title = title
         self.systemImage = systemImage
         self.isProminent = isProminent
         self.iconOnly = iconOnly && systemImage != nil
         self.expands = expands
         self.isDestructive = isDestructive
+        self.primaryText = primaryText
         self.action = action
     }
 
     public var body: some View {
         let prominent = isProminent && isEnabled
         Button(role: isDestructive ? .destructive : nil, action: action) {
-            PillFace(title: title, systemImage: systemImage, isProminent: prominent, iconOnly: iconOnly, expands: expands, isDestructive: isDestructive)
+            PillFace(title: title, systemImage: systemImage, isProminent: prominent, iconOnly: iconOnly, expands: expands, isDestructive: isDestructive, primaryText: primaryText, isOnPicture: isOnPicture)
         }
         .buttonStyle(SoftPress())
         .accessibilityLabel(title)
@@ -92,13 +99,16 @@ public struct HeaderPill: View {
 }
 
 /// How a pill looks, shared by the button and the share pill.
-private struct PillFace: View {
+struct PillFace: View {
     let title: String
     let systemImage: String?
     var isProminent = false
     var iconOnly = false
     var expands = false
     var isDestructive = false
+    var primaryText = false
+    /// White with black words in both appearances, for the main button lying on a drawing.
+    var isOnPicture = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -111,7 +121,7 @@ private struct PillFace: View {
             if let systemImage {
                 Image(systemName: systemImage)
                     .dynamicTypeSize(...(iconOnly ? DynamicTypeSize.xxxLarge : .accessibility5))
-                    .foregroundStyle(isProminent ? theme.accentOn.color : isEnabled ? theme.accent.color : theme.textSecondary.color)
+                    .foregroundStyle(isOnPicture && isEnabled ? SkyTone.pictureInk.color : isProminent ? theme.accentOn.color : isEnabled ? theme.accent.color : theme.textSecondary.color)
                     .accessibilityHidden(true)
             }
             if !iconOnly {
@@ -123,14 +133,14 @@ private struct PillFace: View {
             }
         }
         .font(Typeface.callout.weight(.semibold))
-        .foregroundStyle(isProminent ? theme.accentOn.color : isDestructive ? theme.danger.color : theme.textSecondary.color)
+        .foregroundStyle(isOnPicture && isEnabled ? SkyTone.pictureInk.color : isProminent ? theme.accentOn.color : isDestructive ? theme.danger.color : primaryText ? theme.textPrimary.color : theme.textSecondary.color)
         // Two lines of large words need more room, or the round ends cut into them.
         .padding(.horizontal, typeSize.isAccessibilitySize && !iconOnly ? Space.s5 : Space.s4)
         .padding(.vertical, typeSize.isAccessibilitySize ? Space.s2 : 0)
         .frame(maxWidth: expands ? .infinity : nil, minHeight: Metric.headerButton)
         .background {
             if isProminent {
-                Capsule().fill(theme.accent.color)
+                Capsule().fill(isOnPicture ? SkyTone.ink.color : theme.accent.color)
             }
         }
         .modifier(RaisedUnless(isFlat: isProminent, shape: Capsule()))
@@ -197,18 +207,23 @@ public struct SharePill: View {
     }
 }
 
-/// The small capitals over a card, or at the top inside one. Every module's headings use it, so they match
-/// and start at the card's edge.
+/// The small heading over a card, or at the top inside one, written as given. Every module's headings use
+/// it, so they match and start at the card's edge.
 public struct SectionLabel: View {
     private let title: String
 
-    public init(_ title: String) { self.title = title }
+    let sentenceCase: Bool
+
+    public init(_ title: String, sentenceCase: Bool = false) {
+        self.title = title
+        self.sentenceCase = sentenceCase
+    }
 
     public var body: some View {
         Text(title)
             .font(Typeface.tileLabel)
-            .tracking(Typeface.tileLabelTracking)
-            .textCase(.uppercase)
+            // Also stops a system list from capitalising it.
+            .textCase(nil)
             .foregroundStyle(Theme.current.textSecondary.color)
             .accessibilityAddTraits(.isHeader)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -305,11 +320,15 @@ public struct ChoiceRow<Item: Hashable>: View {
 /// One of a row of filters. The chosen one is filled with the accent; the rest are raised.
 public struct FilterPill: View {
     let title: String
+    let systemImage: String?
+    let badge: Int
     let isSelected: Bool
     let action: () -> Void
 
-    public init(_ title: String, isSelected: Bool, action: @escaping () -> Void) {
+    public init(_ title: String, systemImage: String? = nil, badge: Int = 0, isSelected: Bool, action: @escaping () -> Void) {
+        self.systemImage = systemImage
         self.title = title
+        self.badge = badge
         self.isSelected = isSelected
         self.action = action
     }
@@ -317,19 +336,34 @@ public struct FilterPill: View {
     public var body: some View {
         let theme = Theme.current
         Button(action: action) {
-            Text(title)
-                .font(Typeface.callout)
-                // A pill keeps its whole word; the row scrolls instead of squashing it.
-                .lineLimit(1)
-                .fixedSize()
-                .foregroundStyle(isSelected ? theme.accentOn.color : theme.textSecondary.color)
-                .padding(.horizontal, Space.s4)
-                .padding(.vertical, Space.s2)
-                .background {
-                    if isSelected { Capsule().fill(theme.accent.color) }
+            HStack(spacing: Space.s2) {
+                if let systemImage {
+                    Image(systemName: systemImage).font(Typeface.callout).fixedIcon().accessibilityHidden(true)
                 }
-                .modifier(RaisedUnless(isFlat: isSelected, shape: Capsule()))
-                .touchTarget(gap: Space.s2)
+                Text(title)
+                    .font(Typeface.callout)
+                    // A pill keeps its whole word; the row scrolls instead of squashing it.
+                    .lineLimit(1)
+                    .fixedSize()
+                if badge > 0 && !isSelected {
+                    Text(badge > 99 ? "99+" : "\(badge)")
+                        .font(Typeface.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(theme.accentOn.color)
+                        .padding(.horizontal, 6)
+                        .frame(minWidth: 22, minHeight: 22)
+                        .background(theme.accent.color, in: Capsule())
+                        .accessibilityHidden(true)
+                }
+            }
+            .foregroundStyle(isSelected ? theme.accentOn.color : theme.textPrimary.color)
+            .padding(.horizontal, Space.s4)
+            .frame(minHeight: Metric.headerButton)
+            .background {
+                if isSelected { Capsule().fill(theme.accent.color) }
+            }
+            .modifier(RaisedUnless(isFlat: isSelected, shape: Capsule()))
+            .touchTarget(gap: Space.s2)
         }
         .buttonStyle(SoftPress())
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -342,9 +376,12 @@ public struct FilterPills<Item: Hashable>: View {
     @Binding var selection: Item
     /// Inside a card they go onto a second line instead: scrolling sideways carries them past the card's edges.
     let wraps: Bool
+    let icon: (Item) -> String?
     let title: (Item) -> String
 
-    public init(_ items: [Item], selection: Binding<Item>, wraps: Bool = false, title: @escaping (Item) -> String) {
+    public init(_ items: [Item], selection: Binding<Item>, wraps: Bool = false, icon: @escaping (Item) -> String? = { _ in nil },
+                title: @escaping (Item) -> String) {
+        self.icon = icon
         self.items = items
         _selection = selection
         self.wraps = wraps
@@ -363,7 +400,7 @@ public struct FilterPills<Item: Hashable>: View {
 
     private var pills: some View {
         ForEach(items, id: \.self) { item in
-            FilterPill(title(item), isSelected: item == selection) {
+            FilterPill(title(item), systemImage: icon(item), isSelected: item == selection) {
                 withMotion(Motion.snappy) { selection = item }
             }
         }
@@ -672,5 +709,46 @@ extension View {
                 Rectangle()
             }
         }
+    }
+}
+
+/// A page inside a group that has a header of its own asks Home to put its group pills away.
+public struct HidesHomeGroupBar: PreferenceKey {
+    public static var defaultValue: Bool { false }
+    public static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
+/// A page with a bar of its own at the foot (a selection, a comment field) asks the app to put its bar away.
+public struct HidesModuleBar: PreferenceKey {
+    public static var defaultValue: Bool { false }
+    public static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
+extension View {
+    /// Adds this page's wish to what the pages inside it asked. Setting the preference instead would
+    /// overwrite theirs, so a page with its own comment bar kept the app's bar under it.
+    public func hidesModuleBar(_ hides: Bool) -> some View {
+        transformPreference(HidesModuleBar.self) { $0 = $0 || hides }
+    }
+}
+
+/// The way to iPhone Settings after a no to something iOS asked, the same everywhere.
+public struct SystemSettingsPill: View {
+    @Environment(\.openURL) private var openURL
+
+    private let title: String
+    private let isProminent: Bool
+
+    public init(_ title: String = "Open Settings", isProminent: Bool = false) {
+        self.title = title
+        self.isProminent = isProminent
+    }
+
+    public var body: some View {
+        #if os(iOS)
+        HeaderPill(title, systemImage: isProminent ? nil : "gearshape", isProminent: isProminent) {
+            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+        }
+        #endif
     }
 }

@@ -17,8 +17,8 @@ import UIKit
 /// import every module, so the modules never import each other.
 @MainActor
 enum NotificationsSetup {
-    /// Once content opens: Messages joins, the hub collects on the refresh beat, and iOS is asked
-    /// for permission the first time.
+    /// Once content opens: Messages joins and the hub collects on the refresh beat. iOS asks for permission
+    /// later, with the first group, chat or reminder, and not at launch (owner, 2026-12-25).
     static func connect(messages: MessagesModel) {
         let hub = NotificationHub.shared
         hub.isInFront = { UIApplication.shared.applicationState == .active }
@@ -28,8 +28,9 @@ enum NotificationsSetup {
         // Messages alerts come straight from pushes now, which the phone can't hide once they arrive, so
         // turning them off stops the pushes instead.
         hub.preferencesChanged["matrix.pusher"] = { Task { await syncMessagesPusher() } }
-        if let owner = SignedInAccount.shared.id { RemindMe.shared.open(owner: owner) }
-        Task { await hub.askPermission() }
+        if let owner = SignedInAccount.shared.id {
+            Task { await RemindMe.shared.openAsync(owner: owner) }
+        }
     }
 
     /// Register after the account's mailbox has been installed, so a cold tap reaches that model.
@@ -37,6 +38,7 @@ enum NotificationsSetup {
         let hub = NotificationHub.shared
         guard let owner = mail.account, owner == SignedInAccount.shared.id, hub.sources[.mail] == nil else { return }
         hub.register(MailNotifications(mail: mail))
+        AlertRouter.shared.register(mail.current)
     }
 
     /// Whether the homeserver should push this phone for new messages.
@@ -61,23 +63,36 @@ enum NotificationsSetup {
         let source = MessagesNotifications(model: messages, expectedAccount: owner)
         source.primeCursorIfNeeded()
         hub.register(source)
+        AlertRouter.shared.register(messages)
     }
 
     /// Calendar joins so a tap on one of its alerts opens that event. Its alerts are planned on the phone
     /// by the Calendar itself, so it has nothing to fetch.
     static func connect(calendar: CalendarModel) {
         NotificationHub.shared.register(CalendarNotifications(model: calendar))
+        AlertRouter.shared.register(calendar)
         NotificationHub.shared.preferencesChanged["calendar"] = { [weak calendar] in Task { await calendar?.alertSwitchesChanged() } }
     }
 
     /// Device-scheduled alerts use the same account-bound route as alerts collected by the hub.
-    static func connect(tasks: TasksModel, clock: ClockModel, weather: WeatherModel, reader: ReaderModel, ai: AIModel) {
+    static func connect(tasks: TasksModel, clock: ClockModel, weather: WeatherModel, reader: ReaderModel, ai: AIModel, health: HealthModel? = nil) {
         let hub = NotificationHub.shared
         // Alerts already planned are changed with the switches, not at each module's next refresh.
         hub.preferencesChanged["tasks"] = { [weak tasks] in tasks?.alertSwitchesChanged() }
         hub.preferencesChanged["health"] = { HealthReminders.alertSwitchesChanged() }
         hub.preferencesChanged["ai"] = { [weak ai] in Task { await ai?.alertSwitchesChanged() } }
         hub.preferencesChanged["remindme"] = { RemindMe.shared.alertSwitchesChanged() }
+        // Register every module's single AlertOpening handler with AlertRouter.
+        let router = AlertRouter.shared
+        router.register(reader)
+        router.register(tasks)
+        router.register(clock)
+        router.register(weather)
+        router.register(ai)
+        if let health {
+            router.register(health)
+            health.restAlert = { await HealthRestAlert.set($0) }
+        }
         // Remind me on a Reader document opens that document.
         hub.register(LocalNotificationRoute(module: .reader) { target in
             guard target.kind == "item", let id = UUID(uuidString: target.item) else { return }
@@ -95,8 +110,11 @@ enum NotificationsSetup {
         hub.register(LocalNotificationRoute(module: .ai) { [weak ai] target in
             if target.kind == "schedule" { ai?.openReminder(target.item) }
         })
-        // Health opens on demand, on its own first screen, where the goals are.
-        hub.register(LocalNotificationRoute(module: .health) { _ in })
+        // Health routes each goal nudge (calories, protein, steps, workout) to its matching screen and day.
+        hub.register(LocalNotificationRoute(module: .health) { [weak health] target in
+            let date = Double(target.item).map(Date.init(timeIntervalSince1970:))
+            health?.requestGoal(target.kind, date: date)
+        })
         hub.register(LocalNotificationRoute(module: .weather) { target in
             guard target.kind == "alert" else { return }
             weather.requestedAlert = target.item
@@ -106,16 +124,18 @@ enum NotificationsSetup {
     /// Social joins once its model is made. Its likes, comments and follows poke the other person's phones.
     static func connect(social: SocialModel) {
         NotificationHub.shared.register(SocialNotifications(model: social, owner: SignedInAccount.shared.id))
+        AlertRouter.shared.register(social)
         social.onActivity = { names in
             guard let token = AccountSetup.searchToken else { return }
             Task { try? await PushClient(token: token).poke(names) }
         }
     }
 
-    /// Everything leaves with the account.
-    static func disconnect(clearDeliveredAlerts: Bool = true) {
+    /// Everything leaves with the account. On a same-account key transition, pass `keepPendingForOwner`
+    /// so queued alert taps survive while the account re-opens.
+    static func disconnect(clearDeliveredAlerts: Bool = true, keepPendingForOwner: String? = nil) {
         let hub = NotificationHub.shared
-        hub.resetAccount(clearDeliveredAlerts: clearDeliveredAlerts)
+        hub.resetAccount(clearDeliveredAlerts: clearDeliveredAlerts, keepPendingForOwner: keepPendingForOwner)
         if clearDeliveredAlerts { HealthReminders.cancelPending() }
         SystemTaskReminders.shared.onAction = nil
         Outbox.shared.reset()
@@ -153,7 +173,15 @@ final class CalendarNotifications: NotificationSource {
     func newNotifications() async -> [AppNotification] { [] }
 
     func prepareToOpen(_ target: NotificationTarget) {
-        if target.kind == "event" { model.requestAlertTarget(target.item) }
+        if target.kind == "event", !target.item.isEmpty {
+            model.requestAlertTarget(target.item)
+        } else if target.kind == "day" {
+            if let seconds = Double(target.item) {
+                model.request(.day(CalendarDay(Date(timeIntervalSince1970: seconds), in: model.display)))
+            } else if !target.item.isEmpty {
+                model.requestAlertTarget(target.item)
+            }
+        }
     }
 }
 
@@ -180,7 +208,10 @@ final class MailNotifications: NotificationSource {
             AppNotification(
                 id: "mail." + note.id.uuidString.lowercased(), kind: Self.newMail, title: note.title, subtitle: note.subtitle,
                 body: note.body, isPrivate: true, thread: note.account.uuidString.lowercased(),
-                target: NotificationTarget(module: .mail, kind: "conversation", item: note.conversationID.uuidString),
+                target: NotificationTarget(
+                    module: .mail, kind: "conversation", item: note.conversationID.uuidString,
+                    event: note.id.uuidString, mailbox: note.account.uuidString
+                ),
                 actions: [.markRead], date: Date()
             )
         }
@@ -191,6 +222,13 @@ final class MailNotifications: NotificationSource {
     }
 
     func prepareToOpen(_ target: NotificationTarget) {
+        if let mailbox = target.mailbox.flatMap(UUID.init(uuidString:)) {
+            mail.current.requestedMailboxID = mailbox
+        }
+        if let messageID = target.event, let uuid = UUID(uuidString: messageID) {
+            mail.current.request(MailMessageReference(id: uuid))
+            return
+        }
         guard target.kind == "conversation", let id = UUID(uuidString: target.item) else { return }
         mail.current.requestFromSearch(id)
     }

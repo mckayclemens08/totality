@@ -69,6 +69,47 @@ public final class RemindMe {
         return items.filter { $0.fireDate > current }.sorted { $0.fireDate < $1.fireDate }
     }
 
+    /// Opens this account's reminders off the main thread so opening settings or Tasks doesn't block UI.
+    public func openAsync(owner: String) async {
+        guard self.owner != owner || phase != .ready else { return }
+        self.owner = owner
+        notice = nil
+        let url = file(for: owner)
+        enum LoadResult { case missing, loaded([RemindMeItem]), damaged, failed }
+        let result: LoadResult = await Task.detached(priority: .userInitiated) {
+            if !FileManager.default.fileExists(atPath: url.path) { return .missing }
+            guard let data = try? Data(contentsOf: url) else { return .failed }
+            if let decoded = try? JSONDecoder().decode([RemindMeItem].self, from: data) { return .loaded(decoded) }
+            let aside = url.deletingPathExtension().appendingPathExtension("damaged")
+            try? FileManager.default.removeItem(at: aside)
+            try? FileManager.default.moveItem(at: url, to: aside)
+            return .damaged
+        }.value
+        guard self.owner == owner else { return }
+        switch result {
+        case .missing:
+            items = []
+            phase = .ready
+        case .loaded(let decoded):
+            items = decoded
+            phase = .ready
+        case .damaged:
+            items = []
+            notice = "Some reminders couldn’t be read. New ones will work."
+            phase = .ready
+        case .failed:
+            items = []
+            phase = .failed
+            return
+        }
+        let current = now()
+        if items.contains(where: { $0.fireDate <= current }) {
+            items.removeAll { $0.fireDate <= current }
+            try? save()
+        }
+        updateAlerts(owner: owner)
+    }
+
     /// Opens this account's reminders. Ones whose time has passed are dropped.
     public func open(owner: String) {
         guard self.owner != owner || phase != .ready else { return }
@@ -130,8 +171,8 @@ public final class RemindMe {
         guard phase == .ready, let owner else { throw RemindMeError.unavailable }
         guard item.fireDate > now() else { throw RemindMeError.past }
         var item = item
-        // Taps are checked against the account that set the reminder.
-        item.target = NotificationTarget(module: item.target.module, kind: item.target.kind, item: item.target.item, owner: owner)
+        // Taps are checked against the account that set the reminder; keep every exact destination field.
+        item.target = item.target.withOwner(owner)
         var next = items.filter { $0.id != item.id && $0.fireDate > now() }
         guard next.count < Self.limit else { throw RemindMeError.full }
         next.append(item)

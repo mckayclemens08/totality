@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import TotalityCore
+import TotalityUI
 import WebKit
 
 /// Something already on this device that matches what's being typed.
@@ -27,6 +28,8 @@ public struct WebSearchState: Equatable, Sendable {
     public var page = 1
     public var canLoadMore = false
     public var isLoadingMore = false
+    /// Why the next page didn't come. What's on screen stays, and nothing is asked again until Retry.
+    public var moreFailed: WebSearchError?
 }
 
 @MainActor
@@ -44,6 +47,10 @@ public final class WebTab: Identifiable {
     /// Where this tab is, for a tab that hasn't made its page yet.
     public var address: URL?
     public var savedTitle = ""
+    /// A small picture of the page, for the tab grid. Private tabs never have one.
+    public var preview: Data?
+    /// When that picture was taken, so clearing a stretch of time takes it too.
+    var previewDate: Date?
 
     public init(id: UUID = UUID(), isPrivate: Bool = false) {
         self.id = id
@@ -62,25 +69,47 @@ public final class WebTab: Identifiable {
 
 /// How far back Clear History reaches.
 public enum WebClearing: CaseIterable, Sendable, Identifiable {
-    case lastHour, lastDay, everything
+    case lastHour, today, everything
 
     public var id: Self { self }
 
     public var label: String {
         switch self {
-        case .lastHour: "The last hour"
-        case .lastDay: "The last day"
+        case .lastHour: "Last hour"
+        case .today: "Today"
         case .everything: "Everything"
         }
     }
 
-    var reach: TimeInterval? {
+    var span: String {
         switch self {
-        case .lastHour: 60 * 60
-        case .lastDay: 24 * 60 * 60
+        case .lastHour: "from the last hour"
+        case .today: "from today"
+        case .everything: "from any time"
+        }
+    }
+
+    /// Where the stretch being cleared starts. Nil is all of it.
+    func cutoff(from now: Date, calendar: Calendar = .current) -> Date? {
+        switch self {
+        case .lastHour: now.addingTimeInterval(-60 * 60)
+        case .today: calendar.startOfDay(for: now)
         case .everything: nil
         }
     }
+}
+
+/// What a site can ask to use. Each answer is kept for the site that asked.
+public enum WebPermission: String, CaseIterable, Sendable {
+    case camera, microphone, location
+}
+
+public struct WebSitePermission: Equatable, Identifiable, Sendable {
+    public let site: String
+    public let kind: WebPermission
+    public let isAllowed: Bool
+
+    public var id: String { site + " " + kind.rawValue }
 }
 
 /// The browser's state. Nothing here is logged, and a search is only ever sent to the gateway.
@@ -95,9 +124,19 @@ public final class WebModel {
     public private(set) var tabs: [WebTab]
     public private(set) var currentID: UUID
     public var safety = SafeSearch.moderate
-    public private(set) var bookmarks: [WebBookmark] = []
+    public var bookmarks: [WebBookmark] {
+        removing.isEmpty ? allBookmarks : allBookmarks.filter { bookmark in !removing.contains { $0.id == bookmark.id } }
+    }
+    private var allBookmarks: [WebBookmark] = []
+    /// Bookmarks deleted a moment ago, gone from every list and still undoable.
+    public private(set) var removing: [WebBookmark] = []
+    @ObservationIgnored private var removal: Task<Void, Never>?
+    /// Stands in for WebKit's store in tests.
+    @ObservationIgnored var eraseSiteData: ((Date) async -> Void)?
     public private(set) var history: [WebVisit] = []
     public private(set) var isLoaded = false
+    /// The bookmarks and history on this iPhone couldn't be read.
+    public private(set) var libraryFailed = false
     public private(set) var downloads: [WebDownload] = []
     public var notice: String?
     /// Something reached the Reader, so its library has to look again.
@@ -114,9 +153,13 @@ public final class WebModel {
     @ObservationIgnored private let downloadsRoot: URL?
     @ObservationIgnored private let receiver: (any ContentReceiver)?
     @ObservationIgnored private var folder: WebDownloadFolder?
-    @ObservationIgnored private var blockingStarted = false
-    @ObservationIgnored private var searching: Task<Void, Never>?
+    /// The first preparing of the list, which pages wait for.
+    @ObservationIgnored private var blockingReady: Task<Void, Never>?
+    /// One for each tab, so a search in one never leaves another's waiting for ever.
+    @ObservationIgnored private var searching: [WebTab.ID: Task<Void, Never>] = [:]
     private var settings = WebSettings()
+    /// The day the blocking list in use was made. Nil while there's none.
+    public private(set) var blockingListDate: Date?
     /// Who things are kept for. Nil for anyone else, and then nothing is.
     private var account: String?
     @ObservationIgnored private var dataStore: WKWebsiteDataStore?
@@ -163,13 +206,16 @@ public final class WebModel {
     private func reset() {
         savingHistory?.cancel()
         savingTabs?.cancel()
-        searching?.cancel()
+        searching.values.forEach { $0.cancel() }
+        searching = [:]
         for tab in tabs { tab.page?.stop() }
         for download in downloads where download.state == .running { remove(download) }
         let first = WebTab()
         tabs = [first]
         currentID = first.id
-        bookmarks = []
+        removal?.cancel()
+        removing = []
+        allBookmarks = []
         history = []
         downloads = []
         settings = WebSettings()
@@ -177,6 +223,7 @@ public final class WebModel {
         dataStore = nil
         notice = nil
         isLoaded = false
+        libraryFailed = false
     }
 
     /// Reads what's sealed on this device. Open tabs come back without loading, and each one loads when
@@ -191,23 +238,25 @@ public final class WebModel {
             let bookmarks = try await vault.bookmarks()
             // Sync reloads too, and the rest is already in memory, with changes still on their way to disk.
             guard !isLoaded else {
-                if account == self.account { self.bookmarks = bookmarks }
+                if account == self.account { allBookmarks = bookmarks }
                 return
             }
             let history = try await vault.history(for: account)
             let settings = try await vault.settings(for: account)
             let tabs = try await vault.savedTabs(for: account)
             guard account == self.account, !isLoaded else { return }
-            self.bookmarks = bookmarks
+            allBookmarks = bookmarks
             self.history = history
             self.settings = settings
             let directory = WebVault.siteID(for: account).uuidString
             folder = downloadsRoot.map { WebDownloadFolder(directory: $0.appendingPathComponent(directory, isDirectory: true)) }
-            downloads = folder?.existing().map(WebDownload.init(finished:)) ?? []
+            folder?.discardPartials()
+            downloads = folder?.existing().map { WebDownload(finished: $0) } ?? []
             restoreTabs(tabs)
             isLoaded = true
+            libraryFailed = false
         } catch {
-            notice = "Your bookmarks and history couldn't be opened."
+            libraryFailed = true
         }
     }
 
@@ -215,12 +264,41 @@ public final class WebModel {
     public var keepsNothing: Bool { vault != nil && isLoaded && account == nil }
 
     private func startBlocking() {
-        guard let blocker, !blockingStarted else { return }
-        blockingStarted = true
+        guard let blocker else { return }
+        let ready = preparing(blocker)
         Task { [weak self] in
-            await blocker.prepare()
-            for tab in self?.tabs ?? [] { tab.page?.rules = blocker.rules }
+            await ready.value
+            // The list in use stays in force while a newer one is fetched and compiled.
+            if await blocker.refresh() { self?.use(blocker) }
         }
+    }
+
+    /// Gets the list ready before the first page asks for it, once the app is open and quiet. Not while the
+    /// phone is saving power or running hot: then it waits for that first page. WebKit keeps what it has
+    /// compiled, so a later launch only looks it up.
+    @discardableResult
+    public func prepareBlockingAhead(
+        isLowPower: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled,
+        heat: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
+    ) -> Task<Void, Never>? {
+        guard let blocker, !isLowPower, heat == .nominal || heat == .fair else { return nil }
+        return preparing(blocker)
+    }
+
+    @discardableResult
+    private func preparing(_ blocker: WebBlocker) -> Task<Void, Never> {
+        if let blockingReady { return blockingReady }
+        let ready = Task(priority: .utility) { [weak self] in
+            await blocker.prepare()
+            self?.use(blocker)
+        }
+        blockingReady = ready
+        return ready
+    }
+
+    private func use(_ blocker: WebBlocker) {
+        blockingListDate = blocker.listDate
+        for tab in tabs { tab.page?.rules = blocker.rules }
     }
 
     private func restoreTabs(_ saved: WebSavedTabs) {
@@ -229,6 +307,8 @@ public final class WebModel {
             let restored = WebTab(id: tab.id)
             restored.address = tab.url
             restored.savedTitle = tab.title
+            restored.preview = tab.preview
+            restored.previewDate = tab.previewDate
             restored.showing = .page
             return restored
         }
@@ -240,6 +320,7 @@ public final class WebModel {
     public func stopForKeyChange() async {
         savingHistory?.cancel()
         savingTabs?.cancel()
+        await commitRemoval()
         await vault?.close()
         // What was open goes too, so a screen that outlives its account has nothing of it to show.
         reset()
@@ -269,6 +350,13 @@ public final class WebModel {
         tabsChanged()
     }
 
+    /// Goes to an open tab from the start page, dropping the blank tab that was showing it.
+    public func resume(_ tab: WebTab) {
+        let blank = current
+        select(tab)
+        if blank.id != tab.id, blank.showing == .start, blank.page == nil, !blank.isPrivate { close(blank) }
+    }
+
     public func select(_ tab: WebTab) {
         currentID = tab.id
         wakeCurrent()
@@ -276,8 +364,10 @@ public final class WebModel {
     }
 
     public func close(_ tab: WebTab) {
+        searching.removeValue(forKey: tab.id)?.cancel()
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
         tab.page?.stop()
+        let hadPicture = tab.preview != nil
         tabs.remove(at: index)
         if tabs.isEmpty {
             let fresh = WebTab()
@@ -287,7 +377,27 @@ public final class WebModel {
             currentID = tabs[min(index, tabs.count - 1)].id
             wakeCurrent()
         }
-        tabsChanged()
+        // A closed tab's picture doesn't wait for the pause.
+        if hadPicture { saveTabsNow() } else { tabsChanged() }
+    }
+
+    private func saveTabsNow() {
+        guard let vault, let account, isLoaded else { return }
+        savingTabs?.cancel()
+        let saved = savedTabs
+        savingTabs = Task { try? await vault.saveTabs(saved, for: account) }
+    }
+
+    static let previewLimit = 40_000
+
+    /// Takes the pictures of pages from a stretch of time, or all of them.
+    private func dropPreviews(since cutoff: Date?) {
+        for tab in tabs where tab.preview != nil {
+            if let cutoff, let date = tab.previewDate, date < cutoff { continue }
+            tab.preview = nil
+            tab.previewDate = nil
+        }
+        saveTabsNow()
     }
 
     /// Private tabs are never saved, so they can't come back after the app closes.
@@ -304,7 +414,7 @@ public final class WebModel {
     var savedTabs: WebSavedTabs {
         let kept = tabs.filter { !$0.isPrivate && $0.showing == .page }.compactMap { tab -> WebSavedTabs.Tab? in
             guard let url = tab.page?.url ?? tab.address else { return nil }
-            return WebSavedTabs.Tab(id: tab.id, url: url, title: tab.title)
+            return WebSavedTabs.Tab(id: tab.id, url: url, title: tab.title, preview: tab.preview, previewDate: tab.previewDate)
         }
         return WebSavedTabs(tabs: kept, current: kept.contains { $0.id == currentID } ? currentID : nil)
     }
@@ -339,15 +449,31 @@ public final class WebModel {
     }
 
     public func clearHistory(_ reach: WebClearing) {
-        if let seconds = reach.reach {
-            let cutoff = now().addingTimeInterval(-seconds)
+        let cutoff = reach.cutoff(from: now())
+        if let cutoff {
             history.removeAll { $0.date >= cutoff }
         } else {
             history = []
         }
+        dropPreviews(since: cutoff)
         savingHistory?.cancel()
         guard let account, isLoaded else { return }
         Task { [vault, history] in try? await vault?.saveHistory(history, for: account) }
+    }
+
+    /// History, cookies, sign-ins and saved copies from that stretch, on this device. Bookmarks, downloads
+    /// and site permissions stay. False when it isn't known yet whose to clear.
+    public func clearBrowsing(_ reach: WebClearing) async -> Bool {
+        guard isLoaded else { return false }
+        let since = reach.cutoff(from: now()) ?? .distantPast
+        clearHistory(reach)
+        await erase(since: since)
+        return true
+    }
+
+    private func erase(since: Date) async {
+        if let eraseSiteData { return await eraseSiteData(since) }
+        await store().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: since)
     }
 
     public func forget(_ visit: WebVisit) {
@@ -359,7 +485,8 @@ public final class WebModel {
     /// to clear, so the screen can't say it's done.
     public func clearSiteData() async -> Bool {
         guard isLoaded else { return false }
-        await store().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        await erase(since: .distantPast)
+        dropPreviews(since: nil)
         return true
     }
 
@@ -388,25 +515,72 @@ public final class WebModel {
     public var unblockedSites: [String] { settings.unblockedSites.sorted() }
 
     public func isBlocking(_ url: URL?) -> Bool {
-        WebSite.key(url).map { !settings.unblockedSites.contains($0) } ?? true
+        isBlockingOn && (WebSite.key(url).map { !settings.unblockedSites.contains($0) } ?? true)
+    }
+
+    /// The switch for every site. A site turned off on its own stays off when this comes back on.
+    public var isBlockingOn: Bool { settings.blockingOff != true }
+
+    public func setBlocking(_ isOn: Bool) {
+        settings.blockingOff = isOn ? nil : true
+        saveSettings()
+        for tab in tabs {
+            tab.page?.applyRules(for: tab.page?.url)
+            tab.page?.reload()
+        }
     }
 
     public func setBlocking(_ isOn: Bool, for site: String) {
         if isOn { settings.unblockedSites.remove(site) } else { settings.unblockedSites.insert(site) }
-        if let account, isLoaded {
-            Task { [vault, settings] in try? await vault?.saveSettings(settings, for: account) }
-        }
+        saveSettings()
         for tab in tabs where WebSite.key(tab.page?.url) == site {
             tab.page?.applyRules(for: tab.page?.url)
             tab.page?.reload()
         }
     }
 
+    private func saveSettings() {
+        guard let account, isLoaded else { return }
+        Task { [vault, settings] in try? await vault?.saveSettings(settings, for: account) }
+    }
+
+    // MARK: Site permissions
+
+    public var sitePermissions: [WebSitePermission] {
+        (settings.permissions ?? [:]).flatMap { site, answers in
+            answers.compactMap { kind, allowed in
+                WebPermission(rawValue: kind).map { WebSitePermission(site: site, kind: $0, isAllowed: allowed) }
+            }
+        }
+        .sorted { $0.id < $1.id }
+    }
+
+    /// The kept answer, or nil when the person hasn't been asked for all of it.
+    func permission(_ kinds: [WebPermission], for site: String) -> Bool? {
+        let answers = kinds.map { settings.permissions?[site]?[$0.rawValue] }
+        if answers.contains(false) { return false }
+        return answers.allSatisfy { $0 == true } ? true : nil
+    }
+
+    func remember(_ allowed: Bool, _ kinds: [WebPermission], for site: String) {
+        var all = settings.permissions ?? [:]
+        for kind in kinds { all[site, default: [:]][kind.rawValue] = allowed }
+        settings.permissions = all
+        saveSettings()
+    }
+
+    /// Takes an answer back, so the site has to ask again. Pages that are open reload, which ends any use.
+    public func forget(_ permission: WebSitePermission) {
+        settings.permissions?[permission.site]?[permission.kind.rawValue] = nil
+        if settings.permissions?[permission.site]?.isEmpty == true { settings.permissions?[permission.site] = nil }
+        saveSettings()
+        for tab in tabs where tab.page != nil { tab.page?.reload() }
+    }
+
     // MARK: Downloads and the Reader
 
     public func remove(_ download: WebDownload) {
-        download.cancel()
-        try? FileManager.default.removeItem(at: download.file)
+        download.discard()
         downloads.removeAll { $0.id == download.id }
     }
 
@@ -504,7 +678,7 @@ public final class WebModel {
         guard try await vault.insertForAsk(bookmark) else { return nil }
         let refreshed = try await vault.bookmarks()
         guard account == self.account else { return nil }
-        bookmarks = refreshed
+        allBookmarks = refreshed
         return bookmark
     }
 
@@ -512,14 +686,74 @@ public final class WebModel {
         guard let vault, let account, isLoaded, try await vault.undoForAsk(original) else { return false }
         let refreshed = try await vault.bookmarks()
         guard account == self.account else { return false }
-        bookmarks = refreshed
+        allBookmarks = refreshed
         return true
     }
 
-    public func addBookmark(title: String, url: URL, folder: String = "") async {
+    /// Saving a page that's already saved gives back that bookmark instead of a second one.
+    @discardableResult
+    public func addBookmark(title: String, url: URL, folder: String = "") async -> WebBookmark? {
+        // Saving it again takes back a deletion that's still waiting.
+        removing.removeAll { $0.url == url }
+        if let saved = bookmark(for: url) { return saved }
         await changeBookmarks("The bookmark wasn't saved.") { vault in
             try await vault.save(WebBookmark(title: title, url: url, folder: folder, updatedAt: self.now()))
         }
+        return bookmark(for: url)
+    }
+
+    /// Changes a bookmark's name, address and folder. False, with why in `notice`, when the address can't be used.
+    public func edit(_ bookmark: WebBookmark, title: String, address: String, folder: String) async -> Bool {
+        var url = bookmark.url
+        if address != bookmark.url.absoluteString {
+            guard case .address(let parsed) = WebAddress.parse(address), ["http", "https"].contains(parsed.scheme?.lowercased() ?? "") else {
+                notice = "That isn't a web address."
+                return false
+            }
+            url = parsed
+        }
+        guard !bookmarks.contains(where: { $0.url == url && $0.id != bookmark.id }) else {
+            notice = "That address is already bookmarked."
+            return false
+        }
+        var changed = bookmark
+        changed.title = title
+        changed.url = url
+        changed.folder = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+        await save(changed)
+        return true
+    }
+
+    public func move(_ moved: [WebBookmark], to folder: String) async {
+        let folder = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+        for var bookmark in moved where bookmark.folder != folder {
+            bookmark.folder = folder
+            await save(bookmark)
+        }
+    }
+
+    /// Hides them now and deletes them once Undo has had its five seconds.
+    public func removeWithUndo(_ doomed: [WebBookmark]) async {
+        // A second deletion while the bar is up joins it, so one Undo puts all of them back.
+        removal?.cancel()
+        removing += doomed.filter { bookmark in !removing.contains { $0.id == bookmark.id } }
+        let seconds = NoticeDuration.undo
+        removal = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            if !Task.isCancelled { await self?.commitRemoval() }
+        }
+    }
+
+    public func undoRemoval() {
+        removal?.cancel()
+        removing = []
+    }
+
+    public func commitRemoval() async {
+        let doomed = removing
+        removal?.cancel()
+        for bookmark in doomed { await remove(bookmark) }
+        removing.removeAll { gone in doomed.contains { $0.id == gone.id } }
     }
 
     public func save(_ bookmark: WebBookmark) async {
@@ -539,7 +773,7 @@ public final class WebModel {
         }
         do {
             try await change(vault)
-            bookmarks = try await vault.bookmarks()
+            allBookmarks = try await vault.bookmarks()
         } catch {
             notice = failure
         }
@@ -584,7 +818,7 @@ public final class WebModel {
     }
 
     /// A panel the home page asked for, for when Web comes up.
-    public enum Panel: Sendable { case tabs, downloads, search }
+    public enum Panel: Sendable { case tabs, downloads, search, bookmarks, privacy }
     public var requestedPanel: Panel?
 
     /// Web in the home search: bookmarks only. History stays inside Web, as it does on the home tile.
@@ -599,7 +833,10 @@ public final class WebModel {
             .map { SearchHit(module: .web, itemID: $0.url.absoluteString, title: $0.title.isEmpty ? ($0.url.host() ?? $0.url.absoluteString) : $0.title, detail: $0.url.host(), date: $0.updatedAt) }
     }
 
-    @ObservationIgnored private var visiting: UUID?
+    private var visiting: UUID?
+
+    /// The tab on screen was opened by a link from another part of the app, and closes on Done.
+    public var isFromLink: Bool { visiting == currentID }
 
     /// Going somewhere else in a tab opened for one page makes it the person's own.
     private func keepTab() {
@@ -647,16 +884,33 @@ public final class WebModel {
 
     private func attach(_ page: WebPage, to tab: WebTab) {
         tab.page = page
-        page.isUnblocked = { [weak self] site in self?.settings.unblockedSites.contains(site) ?? false }
+        page.isUnblocked = { [weak self] site in
+            guard let settings = self?.settings else { return false }
+            return settings.blockingOff == true || settings.unblockedSites.contains(site)
+        }
+        page.onPermission = { [weak self, weak page] site, kinds in
+            guard let self, let page else { return false }
+            // A private tab keeps no answer.
+            if !page.isPrivate, let kept = self.permission(kinds, for: site) { return kept }
+            guard let allowed = await page.askPermission(kinds, for: site) else { return false }
+            if !page.isPrivate { self.remember(allowed, kinds, for: site) }
+            return allowed
+        }
         page.rules = blocker?.rules
+        page.rulesBeforeLoading = { [weak self] in
+            guard let self, let blocker = self.blocker else { return nil }
+            await self.preparing(blocker).value
+            return blocker.rules
+        }
         page.onDownload = { [weak self] task, name in
             guard let self else { return nil }
-            guard let file = try? self.folder?.destination(for: name) else {
+            let taken = Set(self.downloads.map(\.filename))
+            guard let file = try? self.folder?.destination(for: name, taken: taken), let partial = try? self.folder?.partial(for: file) else {
                 self.notice = "This file wasn't saved. Downloads are kept only for the account that owns this device."
                 return nil
             }
-            self.downloads.insert(WebDownload(file: file, task: task), at: 0)
-            return file
+            self.downloads.insert(WebDownload(file: file, partial: partial, task: task), at: 0)
+            return partial
         }
         page.onFollow = { [weak self, weak tab] in
             if let self, let tab, self.visiting == tab.id { self.visiting = nil }
@@ -664,6 +918,13 @@ public final class WebModel {
         page.onVisit = { [weak self, weak tab] url, title in
             guard let self, let tab else { return }
             self.visited(url, title: title, in: tab)
+        }
+        page.onPreview = tab.isPrivate ? nil : { [weak self, weak tab] data in
+            guard let self, let tab, self.tabs.contains(where: { $0 === tab }) else { return }
+            guard data.count <= Self.previewLimit else { return }
+            tab.preview = data
+            tab.previewDate = self.now()
+            self.tabsChanged()
         }
         page.onNewTab = { [weak self, weak tab] configuration, _ in
             guard let self, let tab else { return nil }
@@ -694,8 +955,8 @@ public final class WebModel {
         state.phase = .searching
         tab.search = state
         tab.showing = .results
-        searching?.cancel()
-        searching = Task { [weak self] in await self?.run(in: tab, page: 1) }
+        searching[tab.id]?.cancel()
+        searching[tab.id] = Task { [weak self] in await self?.run(in: tab, page: 1) }
     }
 
     public func choose(_ category: WebCategory) {
@@ -711,7 +972,8 @@ public final class WebModel {
         let tab = current
         guard tab.search.canLoadMore, !tab.search.isLoadingMore, tab.search.phase == .done else { return }
         tab.search.isLoadingMore = true
-        searching = Task { [weak self] in await self?.run(in: tab, page: tab.search.page + 1) }
+        tab.search.moreFailed = nil
+        searching[tab.id] = Task { [weak self] in await self?.run(in: tab, page: tab.search.page + 1) }
     }
 
     private func run(in tab: WebTab, page: Int) async {
@@ -738,6 +1000,8 @@ public final class WebModel {
             tab.search.isLoadingMore = false
             if tab.search.results.isEmpty {
                 tab.search.phase = .failed(error as? WebSearchError ?? .unavailable)
+            } else {
+                tab.search.moreFailed = error as? WebSearchError ?? .unavailable
             }
         }
     }
@@ -783,4 +1047,83 @@ public final class WebModel {
         let tab = current
         return tab.showing == .page ? tab.page?.canGoForward == true : tab.page?.url != nil
     }
+
+    #if DEBUG
+    /// Invented pages and bookmarks for photographs. Nothing is fetched, and with no account nothing is kept.
+    public func applyDebugState(_ screen: String?, state: String) {
+        guard ["sample", "normal", "empty", "offline", "failed"].contains(state) else { return }
+        // First time: a new tab with nothing open and nothing kept.
+        if state == "empty" {
+            allBookmarks = []
+            tabs = [WebTab()]
+            currentID = tabs[0].id
+            return
+        }
+        libraryFailed = state == "failed"
+        let date = now()
+        allBookmarks = [
+            ("Avalanche forecast", "https://utahavalanchecenter.org", ""), ("Forest Service roads", "https://fs.usda.gov", "Trip planning"),
+            ("Trail conditions", "https://trails.example", "Trip planning"),
+        ].compactMap { title, address, folder in
+            URL(string: address).map { WebBookmark(id: UUID(), title: title, url: $0, folder: folder, updatedAt: date) }
+        }
+        // Newest last, and the start page shows the newest first. Each address draws its own picture.
+        tabs = [("REI, fuel", "fuel"), ("Cabin rentals", "stay"), ("Lake Blanche", "peak"), ("Canyon forecast", "forecast")].map { title, site in
+            let tab = WebTab()
+            tab.savedTitle = title
+            tab.address = URL(string: "https://\(site).example")
+            tab.showing = .page
+            return tab
+        }
+        let blank = WebTab(isPrivate: false)
+        blank.address = URL(string: "https://canyon.example")
+        tabs.append(blank)
+        currentID = blank.id
+        switch screen {
+        case "web-results":
+            var search = WebSearchState()
+            search.query = "naomi peak trail"
+            search.results = [
+                ("Naomi Peak National Recreation Trail", "fs.usda.gov", "6 miles there and back to the highest point in the Bear River Range."),
+                ("Naomi Peak in winter", "canyonpost.example", "What changes once the road closes at the gate."),
+            ].compactMap { title, site, about in
+                URL(string: "https://\(site)").map { WebResult(title: title, url: $0, site: site, snippet: about) }
+            }
+            blank.search = search
+            blank.showing = .results
+        case "page", "page-http":
+            let isPlain = screen == "page-http"
+            let tab = WebTab(isPrivate: isPlain)
+            tabs.append(tab)
+            currentID = tab.id
+            let body = isPlain ? "<h2>Old trail maps</h2><p>Scans from 1954 to 1971.</p>"
+                : "<h1>Naomi Peak trail</h1><p>The trail starts at Tony Grove and climbs 1,900 feet to 9,979 feet.</p>"
+            let page = page(for: tab)
+            page.webView.loadHTMLString(
+                "<meta name=viewport content='width=device-width'><body style='font:18px Georgia;padding:24px'>\(body)</body>",
+                baseURL: URL(string: isPlain ? "http://oldtrails.example" : "https://fs.usda.gov"))
+            tab.showing = .page
+            if isPlain {
+                visiting = tab.id
+                page.leaving = URL(string: "maps://?q=trail")
+            }
+        case "tabs":
+            requestedPanel = .tabs
+        case "bookmarks":
+            history = [("Naomi Peak trail", "https://fs.usda.gov/naomi", 0.0), ("Cabin rentals", "https://cabins.example", 86_400)]
+                .compactMap { title, address, ago in
+                    URL(string: address).map { WebVisit(title: title, url: $0, date: date.addingTimeInterval(-ago)) }
+                }
+            requestedPanel = .bookmarks
+        case "downloads":
+            downloads = [WebDownload(finished: URL(fileURLWithPath: "/sample/tony-grove-map.pdf"), bytes: 2_100_000)]
+            requestedPanel = .downloads
+        case "webpriv":
+            settings.permissions = ["https://maps.example": ["location": true], "https://meet.example": ["camera": false]]
+            requestedPanel = .privacy
+        default:
+            break
+        }
+    }
+    #endif
 }

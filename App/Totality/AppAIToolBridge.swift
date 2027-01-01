@@ -109,7 +109,9 @@ final class AppAIToolBridge: AISourceBridge {
                 return allowsMail(message, accounts: accounts) && !message.isUnreadable
             }
             return scopedMailbox(accounts).searchableConversations().contains { $0.id == id }
-        case .calendar: return calendar.entryForAsk(hit.itemID)?.isAvailableToAsk == true
+        case .calendar:
+            guard let entry = calendar.entryForAsk(hit.itemID) else { return false }
+            return entry.isAvailableToAsk && allowsOnCalendar(entry)
         case .reader: return reader.items.contains { $0.id == id && $0.journal == nil && $0.kind != .journal }
         case .photos: return photos().items(in: .library).contains { $0.id == id }
         case .weather: return weather.shown.contains { $0.place?.id == id }
@@ -124,7 +126,7 @@ final class AppAIToolBridge: AISourceBridge {
         let uuid = UUID(uuidString: id)
         switch module {
         case .calendar:
-            guard let entry = calendar.entryForAsk(id), entry.isAvailableToAsk else { return nil }
+            guard let entry = calendar.entryForAsk(id), entry.isAvailableToAsk, allowsOnCalendar(entry) else { return nil }
             let start = entry.start.formatted(date: .abbreviated, time: entry.isAllDay ? .omitted : .shortened)
             let end = entry.end.formatted(date: .abbreviated, time: entry.isAllDay ? .omitted : .shortened)
             let details = [entry.isAllDay ? "All day" : "", "\(start) – \(end)", entry.location, entry.notes]
@@ -133,6 +135,7 @@ final class AppAIToolBridge: AISourceBridge {
             if case .own(let occurrence) = entry.source, occurrence.event.repeatRule == nil {
                 metadata = ["eventID": occurrence.event.id.uuidString, "end": String(entry.end.timeIntervalSince1970),
                             "revision": String(occurrence.event.updatedAt.timeIntervalSince1970)]
+                if occurrence.event.hasGuests { metadata["guests"] = "1" }
             }
             return selection(id, module, entry.title, body: details.filter { !$0.isEmpty }.joined(separator: "\n"), date: entry.start,
                              metadata: metadata,
@@ -162,6 +165,14 @@ final class AppAIToolBridge: AISourceBridge {
             return selection(id, module, task.title, body: details.joined(separator: "\n"), metadata: taskSources(task),
                              reference: SearchHit(module: module, itemID: id, title: task.title))
         case .reader:
+            if ReaderModel.isPassage(id) {
+                // Picked words are all that goes. Once read, there is nothing here, never the whole file.
+                guard let picked = reader.takePassage(id),
+                      let item = reader.items.first(where: { $0.id == picked.item && $0.journal == nil && $0.kind != .journal })
+                else { return nil }
+                return selection(id, module, item.displayTitle, detail: item.typeName, body: picked.text, date: item.updatedAt,
+                                 reference: SearchHit(module: module, itemID: item.id.uuidString, title: item.displayTitle))
+            }
             guard let uuid else { return nil }
             if let item = reader.items.first(where: { $0.id == uuid && $0.journal == nil && $0.kind != .journal }) {
                 guard item.kind == .file || item.kind == .note else { throw AISourceBridgeError.notSupported }
@@ -248,6 +259,13 @@ final class AppAIToolBridge: AISourceBridge {
     private func allowsMail(_ message: MailMessage, accounts: Set<UUID>) -> Bool {
         guard let account = message.outsideAccount else { return true }
         return accounts.contains(account.id)
+    }
+
+    /// A task shown on the calendar keeps its own rules: one copied from mail stays behind Mail's switches.
+    private func allowsOnCalendar(_ entry: CalendarEntry) -> Bool {
+        guard case .linked(let item) = entry.source, item.module == .tasks else { return true }
+        guard let task = tasks.tasks.first(where: { $0.id.uuidString == item.id }) else { return false }
+        return task.isAvailableToAsk && task.mailOrigins.isEmpty
     }
 
     private func taskSources(_ task: TaskItem) -> [String: String] {
@@ -523,6 +541,10 @@ final class AppAIToolBridge: AISourceBridge {
                 } else {
                     metadata["repeats"] = "1"
                 }
+                // Only a travel time the event's page already asked for. Nothing is asked from here.
+                if !entry.isAllDay, !entry.location.isEmpty, let travel = MapTravelTime.shared.known(to: entry.location) {
+                    metadata["travelSeconds"] = String(travel)
+                }
                 return AIContextItem(
                     id: entry.id,
                     module: .calendar,
@@ -590,7 +612,8 @@ final class AppAIToolBridge: AISourceBridge {
             for item in access.ranked(items, limit: limit, text: { $0.displayTitle }) {
                 try Task.checkCancellation()
                 let id = item.id.uuidString
-                if item.kind == .journal {
+                // A note written inside the journal is journal too, whatever kind it is.
+                if item.kind == .journal || item.journal != nil {
                     guard access.allows(.journal),
                           let body = try? await reader.journalText(of: item.id), !body.isEmpty else { continue }
                     result.append(selection(id, module, item.displayTitle, detail: item.typeName, body: body, date: item.updatedAt, metadata: ["journal": "1"]))
@@ -717,7 +740,8 @@ final class AppAIToolBridge: AISourceBridge {
                 throw AISourceBridgeError.failed("Check Web for an existing bookmark or a private tab.")
             }
             let snapshot = try JSONEncoder().encode(saved).base64EncodedString()
-            return AIExecution(result: "Approved · bookmarked", undo: ["bookmark": snapshot])
+            let folder = saved.folder.isEmpty ? "Bookmarks" : saved.folder
+            return AIExecution(result: "Approved · bookmarked in \(folder)", undo: ["bookmark": snapshot])
         default: throw AISourceBridgeError.notSupported
         }
         guard opened else { throw AISourceBridgeError.failed("Check the group name, members and Ask access in Groups.") }
@@ -758,13 +782,23 @@ final class AppAIToolBridge: AISourceBridge {
                 draft.from = original.outsideAccount?.id
                 draft.body = body
             }
-            _ = try await mail.current.send(draft)
-            return AIExecution(result: "Approved · sent")
+            // "Sent" only when Mail took it. It answers, rather than throws, for an address it couldn't send to.
+            let sent = try await mail.current.send(draft)
+            return try AskSendReport.mail(sent.recipients.map { person -> (address: String, arrival: AskSendReport.Arrival) in
+                let arrival: AskSendReport.Arrival = switch person.outcome {
+                case .mayHaveSent: .maybe
+                case .offline: .offline
+                default: person.outcome.left ? .reached : .missed
+                }
+                return (person.address.address, arrival)
+            })
         case .sendMessage:
-            if let problem = await messages.sendForAsk(body, to: action.metadata["chat"] ?? "") {
-                throw AISourceBridgeError.failed(problem)
+            switch await messages.sendForAsk(body, to: action.metadata["chat"] ?? "") {
+            case .sent: return AskSendReport.message(mayHaveSent: false)
+            case .mayHaveSent: return AskSendReport.message(mayHaveSent: true)
+            case .queued: return AIExecution(result: AskSendReport.waiting)
+            case .failed(let problem): throw AISourceBridgeError.failed(problem)
             }
-            return AIExecution(result: "Approved · sent")
         case .moveTasks, .shareDoc, .sendPhotos, .replyPost, .playNow, .toggleAlarm, .callPerson, .logFood, .setHealthGoal:
             return try await performDirect(action, body: body)
         case .createTask:
@@ -783,8 +817,9 @@ final class AppAIToolBridge: AISourceBridge {
                   let task = tasks.tasks.first(where: { $0.id == id }), task.isAvailableToAsk else {
                 throw AISourceBridgeError.failed("That task isn't available anymore.")
             }
+            guard task.title == body else { throw AISourceBridgeError.failed("That task changed. Ask again.") }
             if action.kind == .completeTask {
-                guard task.completedAt == nil else { return AIExecution(result: "Already done") }
+                guard task.completedAt == nil else { throw AISourceBridgeError.failed("That task is already done.") }
                 guard await tasks.completeForAsk(id) else { throw AISourceBridgeError.failed("Tasks couldn’t save that change.") }
                 return AIExecution(result: "Approved · done", undo: ["completed": id.uuidString])
             }
@@ -863,14 +898,27 @@ final class AppAIToolBridge: AISourceBridge {
             guard let audience = action.metadata["audience"].flatMap(Audience.init(rawValue:)), let social = social() else {
                 throw AISourceBridgeError.failed("Social isn't available right now.")
             }
-            guard await social.publish(audience, title: "", body: body) else {
-                throw AISourceBridgeError.failed(social.notice ?? "Social couldn't post that right now.")
-            }
-            return AIExecution(result: "Approved · posted")
+            social.composeForAsk(body, audience: audience)
+            return AIExecution(result: AskSendReport.openedInSocial, opens: .social)
         case .scheduleReview, .watchReply:
             // Ask keeps these itself; they never reach a module.
             throw AISourceBridgeError.notSupported
         }
+    }
+
+    func overlapping(_ action: AIProposedAction, access: AIReadAccess) -> String? {
+        guard calendar.phase == .ready, let when = action.metadata["when"].flatMap(Double.init) else { return nil }
+        let start = Date(timeIntervalSince1970: when)
+        let moved = action.metadata["itemID"].flatMap(UUID.init)
+        let length = moved.flatMap { id in calendar.events.first { $0.id == id } }.map { $0.end.timeIntervalSince($0.start) } ?? 3600
+        let end = start.addingTimeInterval(max(length, 60))
+        let names = calendar.entries(on: CalendarDay(start, in: calendar.display)).filter { entry in
+            if case .own(let occurrence) = entry.source, occurrence.event.id == moved { return false }
+            if case .linked = entry.source { return false }
+            return !entry.isAllDay && entry.start < end && entry.end > start && entry.isAvailableToAsk && allowsOnCalendar(entry)
+        }.map(\.title)
+        guard let first = names.first else { return nil }
+        return names.count == 1 ? "Overlaps with \(first)" : "Overlaps with \(first) and \(names.count - 1) more"
     }
 
     func webSearch(_ query: String) async throws -> [AIContextItem] {
@@ -879,8 +927,18 @@ final class AppAIToolBridge: AISourceBridge {
                 AIContextItem(id: result.url.absoluteString, module: .web, title: result.title, detail: result.site,
                               body: result.snippet, metadata: ["url": result.url.absoluteString])
             }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as WebSearchError {
+            let problem: AIWebSearchProblem = switch error {
+            case .offline: .offline
+            case .signedOut: .signedOut
+            case .limitReached: .limitReached
+            case .unavailable: .down
+            }
+            throw problem
         } catch {
-            throw AISourceBridgeError.failed("Web search isn't available right now. Nothing else was sent.")
+            throw AIWebSearchProblem.down
         }
     }
 
@@ -1091,22 +1149,17 @@ extension AppAIToolBridge {
             guard chosen.count == wanted.count, let handle = action.metadata["handle"] else {
                 throw AISourceBridgeError.failed("Some of those photos aren't here anymore.")
             }
-            if let problem = await model.share(chosen, to: handle) {
-                // Some went, so approving the same card again would send those twice. It closes, saying which part didn't go.
-                let sent = model.lastShareSent
-                guard sent > 0 else { throw AISourceBridgeError.failed(problem) }
-                return AIExecution(result: "Approved · \(sent) of \(chosen.count) sent. \(problem)")
-            }
-            return AIExecution(result: "Approved · sent")
+            let problem = await model.share(chosen, to: handle)
+            return try AskSendReport.photos(sent: model.lastShareSent, unconfirmed: model.lastShareUnconfirmed,
+                                            of: chosen.count, problem: problem)
         case .replyPost:
+            // Nothing is posted here: the post opens with the words in its reply field.
             guard let itemID, let model = social(), let post = model.postForAsk(itemID),
                   (post.audience == .everyone || post.bluesky != nil) == (action.metadata["public"] == "1") else {
                 throw AISourceBridgeError.failed("That post isn't available anymore.")
             }
-            guard await model.comment(body, on: post, replyingTo: nil) else {
-                throw AISourceBridgeError.failed(model.notice ?? "Social couldn't post that reply.")
-            }
-            return AIExecution(result: "Approved · replied")
+            model.replyForAsk(body, to: post.id)
+            return AIExecution(result: AskSendReport.openedInSocial, opens: .social)
         case .playNow:
             guard let itemID, let info = await music.playForAsk(itemID, isPlaylist: action.metadata["playlist"] == "1") else {
                 throw AISourceBridgeError.failed("That isn't in your Music library anymore.")
@@ -1115,7 +1168,10 @@ extension AppAIToolBridge {
             return AIExecution(result: "Approved · playing", undo: info)
         case .toggleAlarm:
             let on = action.metadata["on"] == "1"
-            guard let itemID, clock.alarms.contains(where: { $0.id == itemID && $0.isOn != on }) else {
+            guard let itemID, clock.alarms.contains(where: { alarm in
+                alarm.id == itemID && alarm.isOn != on
+                    && action.metadata["time"].map { $0 == String(format: "%d:%02d", alarm.hour, alarm.minute) } ?? true
+            }) else {
                 throw AISourceBridgeError.failed("That alarm changed. Check it in Clock.")
             }
             await clock.setOn(itemID, on)
@@ -1124,7 +1180,8 @@ extension AppAIToolBridge {
             }
             return AIExecution(result: on ? "Approved · on" : "Approved · off", undo: ["alarm": itemID.uuidString, "on": on ? "0" : "1"])
         case .callPerson:
-            guard let itemID, let card = contacts.cards.first(where: { $0.id == itemID }), card.phones.contains(where: { $0.value == body }) else {
+            guard let itemID, let card = contacts.cards.first(where: { $0.id == itemID }), card.phones.contains(where: { $0.value == body }),
+                  action.recipientOrTarget.map({ $0 == card.shownName }) ?? true else {
                 throw AISourceBridgeError.failed("That number isn't on their card anymore.")
             }
             let plus = body.trimmingCharacters(in: .whitespaces).hasPrefix("+") ? "+" : ""

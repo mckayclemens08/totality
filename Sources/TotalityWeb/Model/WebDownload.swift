@@ -34,15 +34,20 @@ public final class WebDownload: NSObject, Identifiable {
         return total > 0 ? "\(done) of \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))" : done
     }
 
+    /// Where it arrives. It only takes its own name once all of it is there.
+    @ObservationIgnored private var partial: URL?
+
     /// One already on disk from an earlier launch.
-    init(finished file: URL) {
+    init(finished file: URL, bytes: Int64? = nil) {
         self.file = file
+        received = bytes ?? Int64((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
         state = .finished
         wasSeen = true
     }
 
-    init(file: URL, task: WKDownload) {
+    init(file: URL, partial: URL, task: WKDownload) {
         self.file = file
+        self.partial = partial
         self.task = task
         state = .running
         super.init()
@@ -58,10 +63,27 @@ public final class WebDownload: NSObject, Identifiable {
         }
     }
 
-    func cancel() {
-        task?.cancel()
+    /// Stops it if it's running and leaves nothing on disk.
+    func discard() {
+        let partial = partial
+        // WebKit can still be writing when it's told to stop, so the folder goes again once it has.
+        task?.cancel { _ in
+            if let partial { try? FileManager.default.removeItem(at: partial.deletingLastPathComponent()) }
+        }
         task = nil
         watch = nil
+        if let partial { try? FileManager.default.removeItem(at: partial.deletingLastPathComponent()) }
+        try? FileManager.default.removeItem(at: file)
+    }
+
+    /// Gives a whole file its name. A failed one is removed.
+    func settle(_ finished: Bool) {
+        guard let partial else { return ended(finished ? .finished : .failed) }
+        let moved = finished && (try? FileManager.default.moveItem(at: partial, to: file)) != nil
+        try? FileManager.default.removeItem(at: partial.deletingLastPathComponent())
+        self.partial = nil
+        if moved, received == 0 { received = Int64((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
+        ended(moved ? .finished : .failed)
     }
 
     private func ended(_ state: State) {
@@ -74,15 +96,15 @@ public final class WebDownload: NSObject, Identifiable {
 extension WebDownload: WKDownloadDelegate {
     /// The destination is settled before this object exists, in `WebDownloadFolder`.
     public func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
-        file
+        partial
     }
 
     public func downloadDidFinish(_ download: WKDownload) {
-        ended(.finished)
+        settle(true)
     }
 
     public func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
-        ended(.failed)
+        settle(false)
     }
 }
 
@@ -92,22 +114,26 @@ struct WebDownloadFolder: Sendable {
     /// A site chooses the suggested name, so it's kept short and can't reach outside this folder.
     static let nameLimit = 120
 
-    /// Keeps the file's own name and type where it can, and drops anything that could point elsewhere.
+    /// Keeps the file's own name and type where it can, and drops anything that could point elsewhere or
+    /// push the type out of sight.
     static func safeName(_ suggested: String) -> String {
         let last = suggested.replacingOccurrences(of: "\\", with: "/").split(separator: "/").last.map(String.init) ?? ""
+        // `controlCharacters` includes the invisible ones that reverse reading order.
         let kept = String(last.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && !":*?\"<>|".unicodeScalars.contains($0) })
-            .trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespacesAndNewlines))
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
         guard !kept.isEmpty else { return "Download" }
-        let name = kept as NSString
-        let type = name.pathExtension
-        let stem = name.deletingPathExtension
         guard kept.count > nameLimit else { return kept }
-        guard !type.isEmpty, type.count < 12 else { return String(kept.prefix(nameLimit)) }
-        return "\(stem.prefix(nameLimit - type.count - 1)).\(type)"
+        let name = kept as NSString
+        let type = String(name.pathExtension.prefix(40))
+        guard !type.isEmpty else { return String(kept.prefix(nameLimit)) }
+        return "\(name.deletingPathExtension.prefix(nameLimit - type.count - 1)).\(type)"
     }
 
-    /// Somewhere nothing is yet, because WebKit won't overwrite a file.
-    func destination(for suggested: String) throws -> URL {
+    private var partials: URL { directory.appendingPathComponent(".partial", isDirectory: true) }
+
+    /// Somewhere nothing is yet, and no running download is headed.
+    func destination(for suggested: String, taken: Set<String> = []) throws -> URL {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
@@ -116,7 +142,7 @@ struct WebDownloadFolder: Sendable {
         let name = Self.safeName(suggested)
         var file = directory.appendingPathComponent(name)
         var count = 1
-        while FileManager.default.fileExists(atPath: file.path) {
+        while FileManager.default.fileExists(atPath: file.path) || taken.contains(file.lastPathComponent) {
             count += 1
             let plain = name as NSString
             let numbered = "\(plain.deletingPathExtension) \(count)"
@@ -125,9 +151,21 @@ struct WebDownloadFolder: Sendable {
         return file
     }
 
+    /// A place of its own for one file to arrive in, because WebKit won't overwrite one.
+    func partial(for file: URL) throws -> URL {
+        let folder = partials.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent(file.lastPathComponent)
+    }
+
+    /// What was still arriving when the app closed.
+    func discardPartials() {
+        try? FileManager.default.removeItem(at: partials)
+    }
+
     func existing() -> [URL] {
         let keys: [URLResourceKey] = [.contentModificationDateKey]
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: .skipsHiddenFiles)) ?? []
         func date(_ file: URL) -> Date {
             (try? file.resourceValues(forKeys: Set(keys)))?.contentModificationDate ?? .distantPast
         }

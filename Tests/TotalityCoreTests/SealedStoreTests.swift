@@ -180,11 +180,11 @@ private func sealedBytes(_ count: Int) -> Data {
     }
 }
 
-@Suite struct SealedStoreClientTests {
+@Suite(ScratchFolder()) struct SealedStoreClientTests {
     @Test func aFileGoesUpAndComesDownInPiecesAndADownloadCarriesOn() async throws {
         let (store, host) = FakeSealedStore.client(pieceSize: 1_000)
         let blob = sealedBytes(4_500)
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("sealed-\(UUID().uuidString)")
+        let folder = ScratchFolder.root.appendingPathComponent("sealed-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let source = folder.appendingPathComponent("up")
         try blob.write(to: source)

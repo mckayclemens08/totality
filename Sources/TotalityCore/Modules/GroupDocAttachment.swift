@@ -11,6 +11,8 @@ extension EnvironmentValues {
     @Entry public var groupDocBlobDownloader: (@Sendable (String) async throws -> Data)? = nil
     /// The group's own menu items for the open doc, such as Access, for a doc whose page has its own header.
     @Entry public var groupDocMenu: AnyView? = nil
+    /// The screen a made-up doc should open on, for pictures. Always nil outside debug samples.
+    @Entry public var docSamplePage: String? = nil
 }
 
 /// Encrypted file attachment referenced inside an end-to-end encrypted group Reader doc.
@@ -30,6 +32,8 @@ public struct GroupDocAttachment: Codable, Sendable, Equatable, Identifiable {
     public var folder: [String]?
     /// It's one of the files of a doc that is a whole folder. Older versions show that doc as a list of files.
     public var inFolderDoc: Bool?
+    /// The first file that was at this place, once its contents have been replaced. Marks are kept under it.
+    public var lineage: UUID?
 
     public init(
         id: UUID,
@@ -41,8 +45,10 @@ public struct GroupDocAttachment: Codable, Sendable, Equatable, Identifiable {
         caption: String? = nil,
         folder: [String]? = nil,
         parts: [String]? = nil,
-        inFolderDoc: Bool? = nil
+        inFolderDoc: Bool? = nil,
+        lineage: UUID? = nil
     ) {
+        self.lineage = lineage
         self.parts = parts
         self.inFolderDoc = inFolderDoc
         self.id = id
@@ -66,7 +72,18 @@ public struct GroupDocAttachment: Codable, Sendable, Equatable, Identifiable {
         let kept = ending.isEmpty || (name as NSString).pathExtension.lowercased() == ending.lowercased() ? name : "\(name).\(ending)"
         return GroupDocAttachment(
             id: id, filename: kept, byteCount: byteCount, location: location, keyData: keyData, chunked: chunked,
-            caption: caption, folder: folder, parts: parts, inFolderDoc: inFolderDoc
+            caption: caption, folder: folder, parts: parts, inFolderDoc: inFolderDoc, lineage: lineage
+        )
+    }
+
+    /// These sealed contents where `old` was: its name, caption and folder stay, with this file's ending.
+    public func replacing(_ old: GroupDocAttachment) -> GroupDocAttachment {
+        let ending = (filename as NSString).pathExtension
+        let name = ending.isEmpty || (old.filename as NSString).pathExtension.lowercased() == ending.lowercased()
+            ? old.filename : "\((old.filename as NSString).deletingPathExtension).\(ending)"
+        return GroupDocAttachment(
+            id: id, filename: name, byteCount: byteCount, location: location, keyData: keyData, chunked: chunked,
+            caption: old.caption, folder: old.folder, parts: parts, inFolderDoc: old.inFolderDoc, lineage: old.lineage ?? old.id
         )
     }
 

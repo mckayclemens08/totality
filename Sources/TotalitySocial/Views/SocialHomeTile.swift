@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import TotalityCore
 import TotalityUI
@@ -15,9 +16,117 @@ enum SocialTileLogic {
     }
 }
 
+/// Only the visible portion of a public Following card belongs in the encrypted Home copy.
+public struct SocialHomeCopy: Codable, Equatable, Sendable {
+    let id: UUID
+    let author: String
+    let name: String
+    let group: String?
+    let headline: String
+    let path: String?
+    let avatar: Data?
+    let picture: Data?
+
+    /// Older uploads can exceed the current picker limit. Resize once, outside view rendering.
+    static func pictureData(_ data: Data) async -> Data? {
+        if data.count <= 2_000_000 { return data }
+        return await Task.detached(priority: .utility) { try? Attachment.photo(data).data }.value
+    }
+
+    init?(_ post: SocialPost, avatar: Data?, picture: Data?) {
+        guard post.audience == .everyone, post.room == nil, post.bluesky == nil,
+              !post.media.contains(where: { $0.isSealed }) else { return nil }
+        id = post.id
+        author = post.author
+        name = post.displayName
+        group = post.groupName
+        headline = String(post.headline.prefix(160))
+        path = post.photos.first?.path
+        self.avatar = avatar.flatMap { $0.count <= 256_000 ? $0 : nil }
+        self.picture = picture.flatMap { $0.count <= 2_000_000 ? $0 : nil }
+    }
+
+    // A display value only. It never enters the feed or grants access to the full post.
+    var preview: SocialPost {
+        var post = SocialPost(id: id, author: author, authorName: name, audience: .everyone,
+                              body: headline, date: .distantPast)
+        post.groupName = group
+        return post
+    }
+}
+
+/// Saved Social Home tile rendering the checked public `SocialHomeCopy` before `SocialModel` loads (Closing 42).
+public struct SavedSocialHomeTile: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private let copy: SocialHomeCopy
+    private let onOpen: @MainActor () -> Void
+
+    public init(copy: SocialHomeCopy, onOpen: @escaping @MainActor () -> Void = {}) {
+        self.copy = copy
+        self.onOpen = onOpen
+    }
+
+    private var pictureImage: CGImage? {
+        guard let data = copy.picture,
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    public var body: some View {
+        let displayName = copy.group ?? copy.name
+        ZStack {
+            if let image = pictureImage {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                SceneArt(SceneArt.scene(for: copy.id.uuidString))
+            }
+            LinearGradient(
+                stops: [
+                    .init(color: Color.black.opacity(0.42), location: 0),
+                    .init(color: Color.black.opacity(0.02), location: 0.36),
+                    .init(color: Color.black.opacity(0.06), location: 0.52),
+                    .init(color: Color.black.opacity(0.70), location: 1),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? Space.s3 : 0) {
+                TileHeader("Social", systemImage: "person.2", onPhoto: true)
+                Spacer(minLength: typeSize.isAccessibilitySize ? Space.s4 : 0)
+                HStack(spacing: Space.s3) {
+                    if let group = copy.group {
+                        GroupFace(group, side: 40)
+                    } else {
+                        PersonFace(photo: copy.avatar, name: displayName, diameter: 40, overPhoto: true)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(displayName)
+                            .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        Text(copy.headline)
+                            .font(.custom("Geist", size: 14, relativeTo: .subheadline))
+                            .foregroundStyle(Color.white.opacity(0.92))
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    }
+                    Spacer(minLength: Space.s2)
+                }
+            }
+            .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .tileLink(displayName, action: onOpen)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// Social's home tile at each size (approved mockup, 2026-11-21). The avatar opens your profile, the
 /// newest post from someone you follow opens that post, and the two pills open the composer and Search.
 public struct SocialHomeTile: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     private let model: SocialModel
     private let size: TileSize
     private let onOpen: @MainActor () -> Void
@@ -28,7 +137,7 @@ public struct SocialHomeTile: View {
         self.onOpen = onOpen
     }
 
-    private var posts: [SocialPost] {
+    var posts: [SocialPost] {
         SocialTileLogic.recent(model.following, me: model.me, count: size == .large ? 3 : 1)
     }
 
@@ -37,11 +146,17 @@ public struct SocialHomeTile: View {
     public var body: some View {
         Group {
             switch size {
-            case .small: small
-            case .medium, .large: list
+            case .small: small.tilePadding()
+            case .medium, .large:
+                if let post = posts.first {
+                    SocialPictureCard(model: model, post: post, copy: model.matchingHomeCopy(for: post), onOpen: { open(post) })
+                } else if let copy = model.visibleHomeCopy {
+                    SocialPictureCard(model: model, post: copy.preview, copy: copy, onOpen: { open(copy.preview) })
+                } else {
+                    list.tilePadding()
+                }
             }
         }
-        .tilePadding()
     }
 
     private func go(_ request: SocialModel.HomeRequest) {
@@ -55,7 +170,7 @@ public struct SocialHomeTile: View {
         onOpen()
     }
 
-    private func open(_ post: SocialPost) {
+    func open(_ post: SocialPost) {
         model.requestedPost = post.id
         onOpen()
     }
@@ -172,7 +287,7 @@ public struct SocialHomeTile: View {
                             .font(Typeface.tileDetail)
                             .foregroundStyle(theme.textSecondary.color)
                     }
-                    .lineLimit(1)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     Spacer(minLength: 0)
                 }
                 .tileLink("\(post.byline): \(post.headline)") { open(post) }
@@ -188,6 +303,125 @@ public struct SocialHomeTile: View {
             .frame(maxWidth: .infinity, minHeight: Space.s6)
             .neumorphic(.raised, in: Capsule())
             .tileLink(title, action: action)
+    }
+}
+
+/// Full-width picture post card for Social on Home (approved mockup, 2026-12-26: 252pt, scene/photo fill, avatar + caption + heart/comment).
+private struct SocialPictureCard: View {
+    let model: SocialModel
+    let post: SocialPost
+    let copy: SocialHomeCopy?
+    let onOpen: @MainActor () -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var photoImage: CGImage?
+    @State private var loadedKey: String?
+
+    private var sceneName: String {
+        #if DEBUG
+        if let override = DebugSampleAssets.sceneOverride(for: post.id.uuidString) { return override }
+        #endif
+        return SceneArt.scene(for: post.id.uuidString)
+    }
+
+    private var firstImage: PostMedia? {
+        post.media.first { $0.kind == .photo }
+    }
+
+    var body: some View {
+        let name = post.groupName ?? post.displayName
+        ZStack {
+            if let photoImage = model.homeImage(for: copy) ?? (loadedKey == firstImage?.path ? photoImage : nil) {
+                Image(decorative: photoImage, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                SceneArt(sceneName)
+            }
+            LinearGradient(
+                stops: [
+                    .init(color: Color.black.opacity(0.42), location: 0),
+                    .init(color: Color.black.opacity(0.02), location: 0.36),
+                    .init(color: Color.black.opacity(0.06), location: 0.52),
+                    .init(color: Color.black.opacity(0.70), location: 1),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? Space.s3 : 0) {
+                HStack(spacing: Space.s2) {
+                    TileHeader("Social", systemImage: "person.2", onPhoto: true)
+                    if typeSize.isAccessibilitySize {
+                        Spacer(minLength: 0)
+                        HStack(spacing: Space.s2) {
+                            Image(systemName: "heart")
+                                .font(Typeface.callout.weight(.regular))
+                            Image(systemName: "bubble.left")
+                                .font(Typeface.callout.weight(.regular))
+                        }
+                        .foregroundStyle(.white)
+                        .accessibilityHidden(true)
+                    }
+                }
+                Spacer(minLength: typeSize.isAccessibilitySize ? Space.s4 : 0)
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        if let group = post.groupName {
+                            GroupFace(group, side: 40)
+                        } else {
+                            PersonFace(photo: model.photos[post.author] ?? copy?.avatar, name: name, diameter: 40, overPhoto: true)
+                        }
+                        Text(name)
+                            .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
+                            .foregroundStyle(.white)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(post.headline)
+                            .font(.custom("Geist", size: 14, relativeTo: .subheadline))
+                            .foregroundStyle(Color.white.opacity(0.92))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    HStack(spacing: Space.s3) {
+                        if let group = post.groupName {
+                            GroupFace(group, side: 40)
+                        } else {
+                            PersonFace(photo: model.photos[post.author] ?? copy?.avatar, name: name, diameter: 40, overPhoto: true)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name)
+                                .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                            Text(post.headline)
+                                .font(.custom("Geist", size: 14, relativeTo: .subheadline))
+                                .foregroundStyle(Color.white.opacity(0.92))
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        }
+                        Spacer(minLength: Space.s2)
+                        HStack(spacing: Space.s3) {
+                            Image(systemName: "heart")
+                                .font(Typeface.headline.weight(.regular))
+                            Image(systemName: "bubble.left")
+                                .font(Typeface.headline.weight(.regular))
+                        }
+                        .foregroundStyle(.white)
+                        .accessibilityHidden(true)
+                    }
+                }
+            }
+            .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .tileLink("\(post.byline): \(post.headline)", action: onOpen)
+        .task(id: firstImage?.path) {
+            guard let item = firstImage, loadedKey != item.path, model.homeImage(for: copy) == nil,
+                  let data = try? await model.mediaData(item), !Task.isCancelled,
+                  let image = PhotoDecode.image(data) else { return }
+            photoImage = image
+            loadedKey = item.path
+            await model.keepHomePicture(data, image: image, for: post)
+        }
     }
 }
 

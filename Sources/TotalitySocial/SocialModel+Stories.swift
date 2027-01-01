@@ -23,11 +23,15 @@ extension SocialModel {
         let opened = openedStories()
         let now = Date()
         let fetched = publicOnes + privateStories.filter { !mutedAuthors.contains($0.author.lowercased()) }
+        // Kept for two minutes even once a refetch has returned it: an older answer that lands later
+        // must not take a new story away. The server's copy wins while it's there.
+        pendingStories = pendingStories.filter { _, story in now.timeIntervalSince(story.date) < 120 && story.isLive(at: now) }
         let fetchedIDs = Set(fetched.map(\.id))
-        pendingStories = pendingStories.filter { id, story in
-            !fetchedIDs.contains(id) && now.timeIntervalSince(story.date) < 120 && story.isLive(at: now)
-        }
-        let combined = fetched + pendingStories.values
+        let combined = (fetched + pendingStories.values.filter { !fetchedIDs.contains($0.id) }).map { story in
+            var story = story
+            story.place = storyPlaces[story.id]
+            return story
+        }.sorted { $0.order < $1.order }
         stories = combined.filter { $0.isLive(at: now) }.map { story in
             var story = story
             if opened[story.id] != nil || story.author.lowercased() == me?.lowercased() { story.viewed = true }
@@ -53,7 +57,7 @@ extension SocialModel {
                 let path = try await server.uploadMedia(bytes, contentType: audience.isEncrypted ? "application/octet-stream" : item.contentType,
                                                         store: .stories)
                 uploaded.append(PostMedia(kind: item.kind, path: path, size: bytes.count, width: item.width, height: item.height,
-                                          duration: item.duration, key: key, store: .stories))
+                                          duration: item.duration, key: key, store: .stories, blur: await Self.blur(item)))
             }
             if let problem = StoryLimits.problem(kind: kind, text: clean, media: uploaded, encrypted: audience.isEncrypted) {
                 throw SocialError.refused(problem)
@@ -69,6 +73,7 @@ extension SocialModel {
             switch audience {
             case .everyone:
                 let id = try await server.postStory(kind: kind, text: clean, background: background, media: uploaded)
+                keepPlace(of: id, by: author)
                 if !author.isEmpty {
                     pendingStories[id] = SocialStory(
                         id: id, author: author, audience: .everyone, kind: kind, text: clean,
@@ -80,6 +85,7 @@ extension SocialModel {
                 guard let privatePosts else { throw SocialError.failed(privateReason ?? "") }
                 if audience == .friends { try await privatePosts.setMembers(Set(try await server.friends()), of: .friends) }
                 let id = try await privatePosts.publishStory(audience, kind: kind, text: clean, background: background, media: uploaded)
+                keepPlace(of: id, by: author)
                 if !author.isEmpty {
                     let room = privatePosts.timelines.values.first { $0.owner == author && $0.audience == audience }?.room
                     pendingStories[id] = SocialStory(
@@ -98,6 +104,13 @@ extension SocialModel {
         }
     }
 
+    /// A story shared here goes after every one of yours already showing. A public story, an encrypted one
+    /// and one still waiting for its refetch are each timed by a different clock.
+    private func keepPlace(of id: UUID, by author: String) {
+        let last = stories.filter { $0.author.lowercased() == author.lowercased() }.map(\.order).max()
+        storyPlaces[id] = max(Date(), last?.addingTimeInterval(0.001) ?? .distantPast)
+    }
+
     /// Takes one of your stories down before its day is up, with its file.
     public func deleteStory(_ story: SocialStory) async {
         guard story.author == me else { return }
@@ -107,6 +120,7 @@ extension SocialModel {
             stories.removeAll { $0.id == story.id }
             privateStories.removeAll { $0.id == story.id }
             pendingStories[story.id] = nil
+            storyPlaces[story.id] = nil
         } catch {
             notice = Self.message(error)
         }

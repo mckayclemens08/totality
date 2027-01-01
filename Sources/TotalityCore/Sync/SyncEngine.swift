@@ -230,7 +230,8 @@ public actor SyncEngine {
         areas.first { $0.kinds.contains(kind) }
     }
 
-    public func sync(allowLargeRemoval: Bool = false) async throws -> SyncReport {
+    /// `onProgress` hears the share of items looked at so far, from 0 to 1.
+    public func sync(allowLargeRemoval: Bool = false, onProgress: (@Sendable (Double) async -> Void)? = nil) async throws -> SyncReport {
         var report = SyncReport()
         var agreed = try stateStore.load()
         let records = try await remote.list()
@@ -244,14 +245,21 @@ public actor SyncEngine {
         let holdRemovals = try await removalsNeedAsking(remoteByID, agreed: agreed, allowed: allowLargeRemoval, report: &report)
 
         var seen = Set<UUID>()
+        // Items only here add to the total as each area is read, which on a new device is next to none.
+        var total = records.count, done = 0
         for area in areas {
             let ids = Set(try await area.sealedObjectIDs()).union(try await area.deletedObjectIDs())
+            total += ids.filter { remoteByID[$0] == nil && !seen.contains($0) }.count
             for id in ids where seen.insert(id).inserted {
                 try Task.checkCancellation()
+                done += 1
+                await onProgress?(Double(done) / Double(max(total, done)))
                 await settle(id, here: area, remote: remoteByID[id], holdRemovals: holdRemovals, agreed: &agreed, report: &report)
             }
         }
         for record in records where !seen.contains(record.id) {
+            done += 1
+            await onProgress?(Double(done) / Double(max(total, done)))
             guard let area = area(for: record.kind) else { continue }
             try Task.checkCancellation()
             await settle(record.id, here: area, remote: record, holdRemovals: holdRemovals, agreed: &agreed, report: &report)

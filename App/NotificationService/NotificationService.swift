@@ -20,15 +20,29 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let info = request.content.userInfo
         let room = info["room_id"] as? String
         let event = info["event_id"] as? String
+        let recipient = info["recipient"] as? String
+        // Require a valid UUID recipient matching this phone's active registration BEFORE fetching
+        // or attaching any destination. Missing, malformed, or mismatched pushes stay generic and quiet.
+        guard let recipient,
+              let pushID = UUID(uuidString: recipient),
+              let account = SharedContainer.account,
+              PushRegistration.current()?.isFor(pushID, account: account) == true else {
+            let generic = UNMutableNotificationContent()
+            generic.title = "Totality"
+            generic.body = "New message"
+            generic.interruptionLevel = .passive
+            handler(generic)
+            return
+        }
         // The push itself is silent; the words and the sound are decided here, with the person's choices.
-        let original = ContentBox(Self.fallback(from: request.content, room: room))
+        let original = ContentBox(Self.fallback(from: request.content, room: room, event: event))
         // Something shows for this message whatever happens next, so the app leaves it alone.
         if let room { PushShownAlerts.shared.record(room: room, date: Date()) }
         lock.withLock {
             self.original = original.content
             deliver = handler
             work = Task {
-                let filled = await Self.fill(room: room, event: event)
+                let filled = await Self.fill(room: room, event: event, recipient: recipient)
                 self.finish(filled ?? original.content)
             }
         }
@@ -50,14 +64,18 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
 
     /// The push's own "New message", with a sound only if Messages alerts are on and it isn't quiet
     /// hours. Made once, before anything else runs, and never changed after.
-    private static func fallback(from content: UNNotificationContent, room: String?) -> UNNotificationContent {
+    private static func fallback(from content: UNNotificationContent, room: String?, event: String?) -> UNNotificationContent {
         let copy = (content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
-        // A tap opens the chat, and only for the account the push came to.
+        // Only attach a target when the push carries a matching random registration ID (or owner for local notes).
+        // Unbound or mismatched raw pushes must never be stamped with whoever happens to be signed in now.
         if let room, let account = SharedContainer.account {
-            let target = NotificationTarget(module: .messages, kind: "chat", item: room, owner: account)
-            copy.userInfo.merge(target.userInfo) { _, new in new }
-            copy.categoryIdentifier = PlannedAlert.category(for: [])
-            copy.threadIdentifier = room
+            let reg = PushRegistration.current()
+            let activeReg = (reg?.account == account) ? reg?.id : nil
+            if let target = NotificationTarget.fromRawPush(userInfo: content.userInfo, owner: account, registration: activeReg) {
+                copy.userInfo.merge(target.userInfo) { _, new in new }
+                copy.categoryIdentifier = PlannedAlert.category(for: [])
+                copy.threadIdentifier = room
+            }
         }
         let preferences = NotificationSettingsStore.shared.current
         if preferences.isOn(MessagesNotifications.message), !preferences.isQuiet(at: Date(), in: .autoupdatingCurrent) {
@@ -71,19 +89,30 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
 
     // MARK: Words
 
-    private static func fill(room: String?, event: String?) async -> UNNotificationContent? {
+    private static func fill(room: String?, event: String?, recipient: String) async -> UNNotificationContent? {
         guard let room, let event, let account = SharedContainer.account,
-              let item = await fetch(room: room, event: event, account: account),
+              let pushID = UUID(uuidString: recipient),
+              PushRegistration.current()?.isFor(pushID, account: account) == true else { return nil }
+        guard let item = await fetch(room: room, event: event, account: account),
               !Task.isCancelled,
               // Signed out or switched account while this was being fetched: show nothing of theirs.
-              SharedContainer.account == account else { return nil }
+              SharedContainer.account == account,
+              PushRegistration.current()?.isFor(pushID, account: account) == true else { return nil }
         if item.replacement {
             // Never fall through to the audible fallback. iOS shows the push's own "New message" when it's handed
-            // nothing to say, so this says what happened, without a sound.
+            // nothing to say, so this says what happened, without a sound, while preserving the target.
             let quiet = UNMutableNotificationContent()
             quiet.title = "Totality"
             quiet.body = item.isGroupUpdate ? "A group was updated" : "A chat was updated"
             quiet.threadIdentifier = room
+            quiet.categoryIdentifier = PlannedAlert.category(for: [])
+            quiet.userInfo = NotificationTarget(
+                module: item.isGroupUpdate ? .groups : .messages,
+                kind: item.isGroupUpdate ? "group" : "chat",
+                item: room,
+                owner: account,
+                event: event
+            ).userInfo
             quiet.interruptionLevel = .passive
             return quiet
         }
@@ -94,21 +123,23 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let note = MessagesPushWords.note(
             item.message, sender: item.sender, senderName: item.senderName, roomID: room, roomName: item.roomName,
             isDirect: item.isDirect, ownUserID: item.ownUserID, date: item.date,
-            asMention: preferences.isOn(MessagesNotifications.message), channel: channel
+            asMention: preferences.isOn(MessagesNotifications.message), channel: channel, eventID: event
         )
         // Turned off since the push was sent: the plain, quiet "New message" shows instead.
         let asMessage = MessagesPushWords.note(
             item.message, sender: item.sender, senderName: item.senderName, roomID: room, roomName: item.roomName,
-            isDirect: item.isDirect, ownUserID: item.ownUserID, date: item.date, asMention: false, channel: channel
+            isDirect: item.isDirect, ownUserID: item.ownUserID, date: item.date, asMention: false, channel: channel, eventID: event
         )
         guard let alert = PlannedAlert.plan(note, preferences: preferences, now: Date(), owner: account)
             ?? PlannedAlert.plan(asMessage, preferences: preferences, now: Date(), owner: account) else {
-            // iOS always shows something for a push. With this kind off, that's a plain line with no sound.
+            // iOS always shows something for a push. With this kind off, that's a plain line with no sound, preserving target.
             let quiet = UNMutableNotificationContent()
             quiet.title = "Totality"
             quiet.body = "New message"
             quiet.interruptionLevel = .passive
             quiet.threadIdentifier = room
+            quiet.categoryIdentifier = PlannedAlert.category(for: [])
+            quiet.userInfo = NotificationTarget(module: .messages, kind: "chat", item: room, owner: account, event: event).userInfo
             return quiet
         }
         let content = UNMutableNotificationContent()

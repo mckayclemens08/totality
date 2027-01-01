@@ -63,7 +63,7 @@ public struct Theme: Sendable, Equatable {
     public static let light = Theme(
         bg: .init(0xECECED), surface: .init(0xFAFAFA), surfaceSunken: .init(0xE2E2E4),
         shadowLight: .init(0xFFFFFF, opacity: 0.95), shadowDark: .init(0x000000, opacity: 0.08),
-        textPrimary: .init(0x111111), textSecondary: .init(0x55555A), textTertiary: .init(0x6B6B70),
+        textPrimary: .init(0x111111), textSecondary: .init(0x55555A), textTertiary: .init(0x66666B),
         accent: .init(0x111111), accentOn: .init(0xFFFFFF), danger: .init(0xB3261E), success: .init(0x1E6F4C),
         highlight: .init(0xDCDCDF), highlightStrong: .init(0xC6C6CB)
     )
@@ -73,10 +73,30 @@ public struct Theme: Sendable, Equatable {
     public static let dark = Theme(
         bg: .init(0x0E0E0F), surface: .init(0x1B1B1D), surfaceSunken: .init(0x161618),
         shadowLight: .init(0xFFFFFF, opacity: 0.08), shadowDark: .init(0x000000, opacity: 0.18),
-        textPrimary: .init(0xF5F5F5), textSecondary: .init(0xB3B3B8), textTertiary: .init(0x8E8E93),
+        textPrimary: .init(0xF5F5F5), textSecondary: .init(0xB3B3B8), textTertiary: .init(0x98989D),
         accent: .init(0xF5F5F5), accentOn: .init(0x111111), danger: .init(0xFF8A80), success: .init(0x7FD1A6),
         highlight: .init(0x2C2C30), highlightStrong: .init(0x3E3E44)
     )
+
+    // MARK: Approved mockup palette (2026-12-26 app.css)
+
+    public var clay: ColorToken { self == .dark ? .init(0xEC8F6B) : .init(0xB9583A) }
+    public var teal: ColorToken { self == .dark ? .init(0x62BDB2) : .init(0x23766F) }
+    public var plum: ColorToken { self == .dark ? .init(0xC394CA) : .init(0x7A4A80) }
+    public var gold: ColorToken { self == .dark ? .init(0xE0B05C) : .init(0x96650F) }
+    public var pine: ColorToken { self == .dark ? .init(0x79BD9B) : .init(0x2F6B54) }
+    public var blue: ColorToken { self == .dark ? .init(0x83B7E2) : .init(0x2F6794) }
+    public var eventFill: ColorToken { self == .dark ? .init(0x46341F) : .init(0xFCECD8) }
+    public var eventBar: ColorToken { .init(0xEDA04F) }
+    public var eventDetail: ColorToken { self == .dark ? .init(0xF5F5F5) : .init(0x4A4A4D) }
+    public var ringWarm: ColorToken { .init(0xE2734F) }
+    public var highlightYellow: ColorToken { self == .dark ? .init(0x6B5712) : .init(0xFFE27A) }
+    public var highlightBlue: ColorToken { self == .dark ? .init(0x1F4A72) : .init(0xB9DCFF) }
+    public var highlightPink: ColorToken { self == .dark ? .init(0x6E2F45) : .init(0xFFC7D8) }
+    public var highlightGreen: ColorToken { self == .dark ? .init(0x2F5A2A) : .init(0xBFE8B4) }
+    public var paper: ColorToken { self == .dark ? .init(0x1B1B1E) : .init(0xFFFFFF) }
+    public var line: ColorToken { self == .dark ? .init(0xFFFFFF, opacity: 0.10) : .init(0x111113, opacity: 0.10) }
+    public var chip: ColorToken { self == .dark ? .init(0xFFFFFF, opacity: 0.10) : .init(0x111113, opacity: 0.07) }
 }
 
 /// How the app looks: always light, always dark, or following the iPhone. The owner kept only light and
@@ -192,11 +212,12 @@ public enum Typeface {
     // Open Font License (Resources/Fonts/OFL.txt) and scale with Dynamic Type.
     static let sans = "Geist"
     static let serif = "Geist Serif"
+    static let launchLetter = Font.custom(serif, fixedSize: 52)
 
     /// A screen's big title, like "Calendar": Geist Serif.
     public static let display = Font.custom(serif, size: 34, relativeTo: .largeTitle)
     /// Home's greeting, the largest words in the app.
-    public static let hero = Font.custom(serif, size: 44, relativeTo: .largeTitle)
+    public static let hero = Font.custom(serif, size: 40, relativeTo: .largeTitle)
     /// A module screen's centred title in its header, like "Mail" on the glass canvas: Geist Serif.
     public static let screenTitle = Font.custom(serif, size: 30, relativeTo: .title)
     /// A stat tile's number, like Mail's unread count: Geist Light.
@@ -206,6 +227,36 @@ public enum Typeface {
     public static func reading(scale: Double = 1) -> Font {
         Font.custom(serif, size: readingSize * scale, relativeTo: .body)
     }
+    /// The type of a doc's words, on the writing page and in what stands there until it's ready.
+    public enum WritingFace: Sendable {
+        case sans, heading, systemSerif, mono
+    }
+
+    /// A doc's words at an exact size, which has already followed Dynamic Type.
+    public static func writing(_ size: CGFloat, _ face: WritingFace, bold: Bool = false, italic: Bool = false) -> Font {
+        switch face {
+        case .sans: Font.custom(writingName(bold: bold, italic: italic), fixedSize: size)
+        case .heading: Font.custom("GeistSerif-Regular", fixedSize: size)
+        case .systemSerif: italic
+            ? Font.system(size: size, weight: bold ? .bold : .regular, design: .serif).italic()
+            : Font.system(size: size, weight: bold ? .bold : .regular, design: .serif)
+        case .mono: Font.system(size: size, weight: bold ? .bold : .regular, design: .monospaced)
+        }
+    }
+
+    private static func writingName(bold: Bool, italic: Bool) -> String {
+        bold ? "Geist-Bold" : italic ? "Geist-Italic" : "Geist-Regular"
+    }
+
+    /// How tall one line of that type is on its own, as the system draws it.
+    public static func writingLineHeight(_ size: CGFloat, _ face: WritingFace) -> CGFloat {
+        // Geist and Geist Serif stand 1.3 times their size; the system's own faces about 1.2.
+        switch face {
+        case .sans, .heading: size * 1.3
+        case .systemSerif, .mono: size * 1.2
+        }
+    }
+
     /// A section or sheet title: Geist Serif.
     public static let title = Font.custom(serif, size: 24, relativeTo: .title2)
     public static let headline = Font.custom(sans, size: 17, relativeTo: .headline).weight(.medium)
@@ -218,14 +269,16 @@ public enum Typeface {
     /// One number that is the whole point of a screen, like Weather's temperature on the glass canvas:
     /// Geist at its lightest.
     public static let heroNumber = Font.custom(sans, size: 88, relativeTo: .largeTitle).weight(.ultraLight)
-    /// A tile's label row, like "Mail · 3 new".
-    /// A tile's label, set in capitals with a little tracking (`tileLabelTracking`), as on the canvas.
+    /// A tile's plain-case name at the top of a card, as in the approved mockup (2026-12-26).
+    public static let tileName = Font.custom(sans, size: 13, relativeTo: .footnote).weight(.medium)
+    /// A tile's label, set in capitals with a little tracking (`tileLabelTracking`), kept for older module headers.
     public static let tileLabel = Font.custom(sans, size: 11, relativeTo: .caption2).weight(.medium)
     public static let tileLabelTracking: CGFloat = 0.66
     /// A tile's second line under a name or title.
     public static let tileDetail = Font.custom(sans, size: 12, relativeTo: .caption)
     /// A task or other one-line item on a tile.
     public static let tileRow = Font.custom(sans, size: 15, relativeTo: .subheadline)
+    public static let homeMusicArtist = Font.custom(sans, size: 14, relativeTo: .footnote)
     /// Keys and codes, where every character has to be told apart.
     public static let code = Font.body.monospaced()
 }
@@ -251,6 +304,7 @@ public enum BundledFonts {
 /// Colours a person picks for their own content, like a text story's background. The app's own look is
 /// mono; these are what the retired tinted themes used as accents, kept so existing stories look the same.
 public enum ContentTone {
+    public static let redInk = ColorToken(0xD94A40)
     public static let red = ColorToken(0xA83636)
     public static let green = ColorToken(0x2E6B47)
     public static let purple = ColorToken(0x5B45A8)
@@ -310,6 +364,7 @@ public enum Metric {
     public static let formWidth: CGFloat = 440
     /// Totality's mark on the launch screen.
     public static let launchMark: CGFloat = 84
+    static let launchArtwork: CGFloat = 88
     /// One of the launch screen's three loading dots.
     public static let launchDot: CGFloat = 6
     /// A page dot under a set of pictures, or the dot that starts a timeline's "now" line.
@@ -326,6 +381,8 @@ public enum Metric {
     public static let choiceCell: CGFloat = 120
     /// A wide cover across a card or a page.
     public static let cover: CGFloat = 180
+    /// The sky card at the top of a place's forecast.
+    public static let weatherHero: CGFloat = 320
     /// A shared post's picture inside a chat.
     public static let sharedPreview: CGFloat = 110
     /// The filmstrip a video is trimmed on, and one of its handles.
@@ -333,6 +390,7 @@ public enum Metric {
     public static let trimHandle = CGSize(width: 7, height: 40)
     /// The picture beside a news story in a list.
     public static let newsThumb = CGSize(width: 86, height: 62)
+    public static let homeNewsThumb = CGSize(width: 104, height: 86)
 }
 
 /// Every animation in the app is one of these springs, so things move alike everywhere. Springs carry a
@@ -373,6 +431,12 @@ public enum Motion {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         #endif
     }
+}
+
+/// The same, with something to do once it has settled.
+@MainActor
+public func withMotion(_ animation: Animation, _ body: () -> Void, completion: @escaping () -> Void) {
+    withAnimation(Motion.resolved(animation, reduceMotion: Motion.isReduced), body, completion: completion)
 }
 
 /// `withAnimation` with one of the `Motion` springs, which turns to a short fade under Reduce Motion.
@@ -499,4 +563,58 @@ public enum PhotoOverlay {
     public static let backdrop = ColorToken(0x000000)
     /// The soft drop shadow that keeps text readable on pale photos.
     public static let textShadow = ColorToken(0x000000, opacity: 0.30)
+}
+
+/// The call screen: the same dark ground in light and dark, so a call looks like a call wherever it comes in.
+public enum CallTone {
+    public static let rowFace: CGFloat = 42
+    public static let face: CGFloat = 120
+    public static let ringingTop: CGFloat = 84
+    public static let ringingBottom: CGFloat = 70
+    public static let activeTop: CGFloat = 90
+    public static let activeBottom: CGFloat = 60
+    public static let caller = Font.custom(Typeface.sans, size: 32, relativeTo: .largeTitle).weight(.medium)
+    public static let incomingCaller = Font.custom(Typeface.sans, size: 36, relativeTo: .largeTitle).weight(.medium)
+    public static let middle = ColorToken(0x2D3138)
+    public static let top = ColorToken(0x5D6470)
+    public static let bottom = ColorToken(0x121317)
+    public static let ink = ColorToken(0xFFFFFF)
+    public static let secondaryInk = ColorToken(0xFFFFFF, opacity: 0.85)
+    /// A round control, off and on.
+    public static let control = ColorToken(0xFFFFFF, opacity: 0.20)
+    public static let controlOn = ColorToken(0xFFFFFF)
+    public static let controlOnInk = ColorToken(0x111111)
+    public static let answer = ColorToken(0x34A853)
+    public static let end = ColorToken(0xD9483B)
+}
+
+/// The weather sky's own colours, the same in light and dark: it's a picture of outside. White text sits on
+/// the upper sky and on the near hill, so those stay dark enough for AA.
+public enum SkyTone {
+    public static let ink = ColorToken(0xFFFFFF)
+    /// Words on a white button that lies on a drawing.
+    public static let pictureInk = ColorToken(0x111111)
+    public static let day = [ColorToken(0x1F578A), ColorToken(0x3A739F), ColorToken(0xE9C9A0)]
+    public static let dusk = [ColorToken(0x2E4A7D), ColorToken(0x7A5A85), ColorToken(0xF0A878)]
+    public static let night = [ColorToken(0x0E1838), ColorToken(0x2B3763), ColorToken(0x545C8A)]
+    public static let grey = [ColorToken(0x41576A), ColorToken(0x56707F), ColorToken(0x9FB0B8)]
+    public static let storm = [ColorToken(0x273444), ColorToken(0x3D4C5E), ColorToken(0x75838F)]
+    public static let greyNight = [ColorToken(0x151C2B), ColorToken(0x2A3345), ColorToken(0x4A5367)]
+    public static let dayHills = [ColorToken(0x54718F), ColorToken(0x38526F), ColorToken(0x152A44)]
+    public static let greyHills = [ColorToken(0x50697A), ColorToken(0x3A5062), ColorToken(0x1F2F3D)]
+    public static let nightHills = [ColorToken(0x303D66), ColorToken(0x1D2748), ColorToken(0x0B1128)]
+    public static let sun = ColorToken(0xFFE3AE)
+    public static let moon = ColorToken(0xF3EED6)
+    public static let cloud = ColorToken(0xC9D8E6)
+    public static let greyCloud = ColorToken(0x2F4050)
+    public static let darkCloud = ColorToken(0x1B2433)
+    public static let lightning = ColorToken(0xDCE6FF)
+    /// Laid over the upper sky, under the words.
+    public static let shade = ColorToken(0x000000, opacity: 0.22)
+    /// Laid over a drawing where a sentence crosses it: how dark, at each height down the card. White words
+    /// meet AA over the lightest thing any sky puts there.
+    public static let reading: [(height: Double, opacity: Double)] = [(0, 0.22), (0.36, 0.52), (0.72, 0.52), (0.92, 0)]
+    /// A day's range bar, from its low to its high.
+    public static let cool = ColorToken(0x6AA9D8)
+    public static let warm = ColorToken(0xEC9D50)
 }

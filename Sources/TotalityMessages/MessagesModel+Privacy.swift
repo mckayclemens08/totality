@@ -5,6 +5,9 @@ import Foundation
 extension MessagesModel {
     /// Your setting, requests waiting for you, and who accepted yours. Quietly keeps what it had offline.
     public func loadPrivacy() async {
+        #if DEBUG
+        if skipsAutomaticLoad { return }
+        #endif
         guard let privacy, phase == .ready else { return }
         let mine = generation
         async let reach = try? privacy.myReach()
@@ -12,6 +15,10 @@ extension MessagesModel {
         async let accepted = try? privacy.accepted()
         let (r, i, a) = await (reach, incoming, accepted)
         guard mine == generation else { return }
+        #if DEBUG
+        // Sample mode can start while the signed-in account's refresh is in flight.
+        if skipsAutomaticLoad { return }
+        #endif
         if let r { self.reach = r }
         if let i { messageRequests = i }
         if let a {
@@ -21,6 +28,12 @@ extension MessagesModel {
     }
 
     public func setReach(_ reach: MessageReach) async {
+        #if DEBUG
+        if skipsAutomaticLoad {
+            self.reach = reach
+            return
+        }
+        #endif
         guard let privacy else { return }
         let before = self.reach
         self.reach = reach
@@ -70,6 +83,28 @@ extension MessagesModel {
             messageRequests.removeAll { $0 == request }
         } catch {
             notice = Self.describe(error)
+        }
+    }
+
+    /// Blocks the sender of a request in Messages, Social and Mail, then removes the request (MSG-25 / GAP-53).
+    /// A block that didn't reach everywhere keeps the request here, so Block can be pressed again.
+    public func block(_ request: MessageRequest) async {
+        guard let privacy else { return }
+        notice = nil
+        switch await makeBlock(person: MessagesUsername.matrixID(request.username), leaving: nil) {
+        case .everywhere: break
+        case .messagesOnly:
+            notice = "Blocked in Messages. Social and Mail couldn't be reached, so try again."
+            return
+        case .failed(let reason):
+            notice = reason
+            return
+        }
+        do {
+            try await privacy.answer(request.username, accept: false)
+            messageRequests.removeAll { $0 == request }
+        } catch {
+            notice = "Blocked, but their request couldn't be deleted. Try again."
         }
     }
 

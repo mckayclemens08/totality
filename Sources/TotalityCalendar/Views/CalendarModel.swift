@@ -106,6 +106,9 @@ public struct EventDraft: Equatable, Sendable {
     public var end: Date
     public var isAllDay = false
     public var frequency: RepeatRule.Frequency?
+    /// "Something else": every so many, and which weekdays.
+    public var spacing = RepeatSpacing()
+    var cameFrom: CalendarFileSource?
     public var until: Date?
     /// Minutes before the start for each alert, earliest ring first. All-day ones count back from the
     /// all-day hour on the Notifications page.
@@ -116,6 +119,11 @@ public struct EventDraft: Equatable, Sendable {
     var importedTimeZoneID: String?
     var appointmentSource: AppointmentSource?
     var callRoomID: String?
+    var organizer: String?
+    var inviteSequence: Int?
+    var skipped: Set<Date> = []
+    /// People to invite once the event is saved. Keeping them sends nothing.
+    var guests: [EventGuest] = []
 
     /// The first alert alone, for callers that only know one.
     public var reminderMinutes: Int? {
@@ -142,6 +150,8 @@ public struct EventDraft: Equatable, Sendable {
             end = occurrence.end
         }
         frequency = event.repeatRule?.frequency
+        spacing = event.repeatRule?.spacing ?? RepeatSpacing()
+        cameFrom = event.cameFrom
         until = event.repeatRule?.until?.start(in: display)
         alerts = event.alerts
         attachments = event.attachments
@@ -149,11 +159,14 @@ public struct EventDraft: Equatable, Sendable {
         inviteRecurrenceID = event.inviteRecurrenceID
         appointmentSource = event.appointmentSource
         callRoomID = event.callRoomID
+        organizer = event.organizer
+        inviteSequence = event.inviteSequence
+        skipped = event.skipped
     }
 }
 
-public enum EditScope: Sendable, Hashable {
-    case thisOccurrence, allOccurrences
+public enum EditScope: String, Codable, Sendable, Hashable {
+    case thisOccurrence, thisAndLater, allOccurrences
 }
 
 /// A change waiting for the person's press on Save to Google, with what the confirm sheet shows.
@@ -170,6 +183,8 @@ public struct GoogleChange: Identifiable, Sendable, Equatable {
     public let calendarTitle: String
     /// Google won't email them, and the sheet says so.
     public let hasGuests: Bool
+    /// Later changed occurrences the person agreed to set back to the series.
+    public var reverting = 0
 }
 
 /// What the Calendar screens show. Own events live in the vault. Device events stay in memory here.
@@ -215,16 +230,38 @@ public final class CalendarModel {
         #endif
     }
 
-    public private(set) var phase = Phase.loading
-    public private(set) var events: [CalendarEvent] = []
-    public private(set) var unreadable = 0
-    private var deletedEventIDs: Set<UUID> = []
-    public private(set) var deviceAccess = DeviceCalendarAccess.notAsked
-    public private(set) var deviceCalendars: [DeviceCalendar] = []
-    public private(set) var hiddenCalendars: Set<String>
+    public private(set) var alertRevision = 0
+    public internal(set) var phase = Phase.loading {
+        didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
+    }
+    public internal(set) var events: [CalendarEvent] = [] {
+        didSet { if events != oldValue { alertRevision += 1 } }
+    }
+    public internal(set) var refreshFailed = false
+    public private(set) var unreadable = 0 {
+        didSet { if unreadable != oldValue { alertRevision += 1 } }
+    }
+    public internal(set) var deletedEventIDs: Set<UUID> = [] {
+        didSet { if deletedEventIDs != oldValue { alertRevision += 1 } }
+    }
+    public internal(set) var deviceAccess = DeviceCalendarAccess.notAsked {
+        didSet { if deviceAccess != oldValue { alertRevision += 1 } }
+    }
+    public internal(set) var deviceCalendars: [DeviceCalendar] = []
+    public internal(set) var hiddenCalendars: Set<String>
+    /// The week number on the month, which More can turn off.
+    public var showsWeekNumber: Bool {
+        didSet { defaults.set(!showsWeekNumber, forKey: Self.hidesWeekNumberKey) }
+    }
+    /// Google events whose alerts the person removed, so the defaults don't bring them back.
+    private var silencedGoogle: Set<String> = []
+    private nonisolated static let hidesWeekNumberKey = "calendar.hidesWeekNumber"
     public private(set) var month: CalendarDay
     public private(set) var selectedDay: CalendarDay
-    public var mode: Mode
+    public var mode: Mode {
+        // The month needs its neighbours in hand before its first swipe.
+        didSet { if mode == .month, oldValue != .month, phase == .ready { fillIn() } }
+    }
     /// A problem to show the person, cleared when they dismiss it.
     public var notice: String?
     /// True once this device syncs, which decides what the screen can truthfully say about recovery.
@@ -238,22 +275,64 @@ public final class CalendarModel {
     @ObservationIgnored public var alertDefaults: () -> CalendarAlertDefaults = { NotificationHub.shared.preferences.calendarAlerts }
     private nonisolated static let deviceAlertsKey = "calendar.deviceAlerts"
     private var requestedDay: CalendarDay?
+    @ObservationIgnored public var saveAlertDefaults: (CalendarAlertDefaults) -> Void = { NotificationHub.shared.preferences.calendarAlerts = $0 }
+    /// Cached forecasts for the days showing, only within ten days of today.
+    var forecasts: [CalendarDay: DayForecast] = [:]
 
     public let display: Calendar
     public let weekSpan: Int
-    private let vault: CalendarVault
-    private let devices: any DeviceCalendarSource
+    let vault: CalendarVault
+    let devices: any DeviceCalendarSource
     private let reminders: any ReminderScheduler
-    private let registry: ModuleRegistry?
+    let registry: ModuleRegistry?
     /// The Clock, reached only through the registry, for "Set an alarm" on an event (issue 204).
     var taskMaker: (any TaskMaker)? { registry?.taskMaker }
+    /// Mail, for invitations and answers. Set by the app.
+    @ObservationIgnored public var invitationMailer: (any InvitationMailer)?
+    /// Invitations going out now, and answers already sent, so a second tap sends nothing.
+    @ObservationIgnored var sendingInvitations: Set<String> = []
+    @ObservationIgnored var sentAnswers: Set<String> = []
     public var alarmMaker: (any AlarmMaker)? { registry?.alarmMaker }
     private let defaults: UserDefaults
-    private let now: @Sendable () -> Date
-    private var deviceEvents: [DeviceEvent] = []
+    private let clock: @Sendable () -> Date
+    #if DEBUG
+    private var homeSampleDate: Date?
+    /// The sample event a photographed event page opens, even when the state shown has no events.
+    var debugEntry: CalendarEntry?
+    /// Which mockup page a photograph asked for.
+    @ObservationIgnored var debugRoute: String?
+    /// What the sample event shows where a sample can't ask: travel, weather and its attached file.
+    @ObservationIgnored var sampleTravel: TimeInterval?
+    @ObservationIgnored var sampleWeather: HourForecast?
+    @ObservationIgnored var sampleFile: UUID?
+
+    func setHomeSampleDate(_ date: Date) {
+        homeSampleDate = date
+        selectedDay = today
+        month = today.firstOfMonth
+    }
+    #else
+    // No samples outside test builds: travel and weather always come from the phone.
+    var sampleTravel: TimeInterval? { nil }
+    var sampleWeather: HourForecast? { nil }
+    #endif
+    /// A new event closed without being saved, in memory only, so the next New event has it.
+    @ObservationIgnored var keptNewEvent: KeptNewEvent?
+
+    private func now() -> Date {
+        #if DEBUG
+        if let homeSampleDate { return homeSampleDate }
+        #endif
+        return clock()
+    }
+    private var deviceEvents: [DeviceEvent] = [] {
+        didSet { if deviceEvents != oldValue { alertRevision += 1 } }
+    }
     private let google: GoogleCalendars?
     /// Connected Google accounts and their calendars, as last kept on this device.
-    public private(set) var googleAccounts: [GoogleCalendarAccount] = []
+    public internal(set) var googleAccounts: [GoogleCalendarAccount] = [] {
+        didSet { if googleAccounts != oldValue { alertRevision += 1 } }
+    }
     /// Google accounts connected for Mail or Photos that haven't allowed Calendar yet.
     public private(set) var googleNeedsAllowing: [String] = []
     /// Accounts the last sync couldn't read. What was kept from before still shows.
@@ -267,12 +346,16 @@ public final class CalendarModel {
     public private(set) var googleTargets: [GoogleTarget] = []
     /// True from the press on Save to Google until Google answers.
     public private(set) var isSendingToGoogle = false
-    private var googleEvents: [DeviceEvent] = []
+    /// Changes waiting for Google, shown in the Outbox.
+    public private(set) var queuedGoogle: [QueuedGoogleChange] = []
+    private var googleEvents: [DeviceEvent] = [] {
+        didSet { if googleEvents != oldValue { alertRevision += 1 } }
+    }
     private var entriesByDay: [CalendarDay: [CalendarEntry]] = [:]
     /// Other modules' timed items, like tasks, by day. Held in memory only, never stored or sent.
     private var linkedByDay: [CalendarDay: [CalendarEntry]] = [:]
     /// What's planned for the selected day with no time yet, which can be dragged onto one (step 4).
-    public private(set) var unplanned: [AgendaItem] = []
+    public internal(set) var unplanned: [AgendaItem] = []
     /// The selected day's weather from Weather's last forecast, through the registry (issue 203). In
     /// memory only; asking never fetches.
     public private(set) var dayForecast: DayForecast?
@@ -290,9 +373,14 @@ public final class CalendarModel {
     @ObservationIgnored public var onOpenLinked: ((AgendaItem) -> Void)?
     private var built: (first: CalendarDay, last: CalendarDay)?
 
+    @ObservationIgnored public let alertsBook: GoogleEventAlertsBook?
+    /// In-memory copy of Google event alerts backed by the sealed synced `alertsBook` (CAL-15).
+    @ObservationIgnored private var syncedDeviceAlerts: [String: [Int]]?
+
     public init(
         vault: CalendarVault, devices: any DeviceCalendarSource, reminders: any ReminderScheduler,
-        registry: ModuleRegistry? = nil, google: GoogleCalendars? = nil, startingMode: Mode = .month, display: Calendar = CalendarModel.personalCalendar,
+        registry: ModuleRegistry? = nil, google: GoogleCalendars? = nil, alertsBook: GoogleEventAlertsBook? = nil,
+        startingMode: Mode = .month, display: Calendar = CalendarModel.personalCalendar,
         weekSpan: Int = CalendarModel.platformWeekSpan, defaults: UserDefaults = .standard,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -301,15 +389,17 @@ public final class CalendarModel {
         self.reminders = reminders
         self.registry = registry
         self.google = google
+        self.alertsBook = alertsBook
         self.mode = startingMode
         self.display = display
         self.weekSpan = weekSpan
         self.defaults = defaults
-        self.now = now
+        self.clock = now
         let today = CalendarDay(now(), in: display)
         month = today.firstOfMonth
         selectedDay = today
         hiddenCalendars = Self.hiddenCalendars(in: defaults)
+        showsWeekNumber = !defaults.bool(forKey: Self.hidesWeekNumberKey)
         refresher.add("device") { [weak self] in
             self?.refreshDeviceCalendars()
             await self?.deviceRead?.value
@@ -424,12 +514,18 @@ public final class CalendarModel {
         case 1: "1 thing today"
         default: "\(todays.count) things today"
         }
-        let rest = restOfToday(after: next).map { entry in
+        let restEntries = restOfToday(after: next)
+        let rest = restEntries.map { entry in
             entry.isAllDay ? entry.title : "\(entry.start.formatted(date: .omitted, time: .shortened)) \(entry.title)"
         }
+        let targets: [NotificationTarget?] = (next.map { [NotificationTarget(module: .calendar, kind: "event", item: $0.id)] } ?? [])
+            + [nil]
+            + restEntries.map { NotificationTarget(module: .calendar, kind: "event", item: $0.id) }
+        let hasTargets = targets.contains { $0 != nil }
         return ModuleGlance(
             lines: (next.map { [glanceLine(for: $0, at: current)] } ?? []) + [count] + rest,
-            isQuiet: next == nil && todays.isEmpty
+            isQuiet: next == nil && todays.isEmpty,
+            lineTargets: hasTargets ? targets : []
         )
     }
 
@@ -576,23 +672,44 @@ public final class CalendarModel {
         phase = .loading
     }
 
+    #if DEBUG
+    @ObservationIgnored public var skipsAutomaticLoad = false
+    /// The photographed sample's stand-ins for a connected Google account and unplanned tasks.
+    @ObservationIgnored var debugShowsGoogle = false
+    @ObservationIgnored var debugUnplanned: [AgendaItem]?
+    #endif
+
     public func load() async {
+        #if DEBUG
+        if skipsAutomaticLoad { return }
+        #endif
         do {
             let listing = try await vault.list()
+            #if DEBUG
+            if skipsAutomaticLoad { return }
+            #endif
             guard !connectionsClosed else { return }
             events = listing.events
             unreadable = listing.unreadable
             deletedEventIDs.formUnion(listing.deleted)
             deletedEventIDs.subtract(listing.present)
+            refreshFailed = false
             phase = .ready
+            // Saved events are on screen before anything slower is read, so no page opens empty.
+            rebuild()
         } catch {
-            if !connectionsClosed { phase = .failed }
+            if !connectionsClosed {
+                if phase == .ready { refreshFailed = true } else { phase = .failed }
+            }
             return
         }
         if let google {
             googleAccounts = await google.kept()
             await keepGoogleEditing(google)
+            refreshGoogleEvents()
+            rebuild()
         }
+        await loadDeviceAlerts()
         refreshDevice()
         await deviceRead?.value
         guard !connectionsClosed else { return }
@@ -650,16 +767,17 @@ public final class CalendarModel {
         mode = .day
     }
 
-    /// Goes to the day of the requested result and hands back its event. It can be gone by now,
-    /// because results are only as fresh as the moment they were found.
+    /// Goes to the day of the requested result and hands back its event. Retains the request across
+    /// cache misses so a subsequent load/sync can resolve it automatically (HOME-18, cause 3).
     public func takeRequestedEntry() -> CalendarEntry? {
         guard let hit = requestedHit else { return nil }
-        requestedHit = nil
         if hit.itemID.hasPrefix("own-"), let entry = entryForAsk(hit.itemID), let date = entry.linkedDate(in: display) {
+            requestedHit = nil
             select(CalendarDay(date, in: display))
             return entry
         }
         if let entry = cachedGoogleConnection(hit.itemID).entry, let date = entry.linkedDate(in: display) {
+            requestedHit = nil
             select(CalendarDay(date, in: display))
             return entry
         }
@@ -667,14 +785,30 @@ public final class CalendarModel {
             let day = CalendarDay(date, in: display)
             select(day)
             finishDeviceRead()
-            if let entry = entries(on: day).first(where: { $0.id == hit.itemID }) { return entry }
+            if let entry = entries(on: day).first(where: { $0.id == hit.itemID }) {
+                requestedHit = nil
+                return entry
+            }
             if let entry = entryForAsk(hit.itemID), entry.isAllDay,
-               let expected = entry.connectionDays(in: display), expected.first == day { return entry }
+               let expected = entry.connectionDays(in: display), expected.first == day {
+                requestedHit = nil
+                return entry
+            }
         }
         if let date = hit.date { select(CalendarDay(date, in: display)) }
-        notice = hit.itemID.hasPrefix("own-") && phase == .ready && unreadable == 0
-            ? "This event is no longer here." : "This event is currently unavailable."
+        // Only clear and report gone when deletion or denied access is confirmed; retain on cache miss (#5).
+        if hit.itemID.hasPrefix("own-"), phase == .ready, unreadable == 0, ownConnection(hit.itemID).availability == .missing {
+            requestedHit = nil
+            notice = "This event is no longer here."
+        } else if hit.itemID.hasPrefix("device-"), devices.access() == .denied {
+            requestedHit = nil
+            notice = "This event is currently unavailable."
+        }
         return nil
+    }
+
+    public func dismissRequestedHit() {
+        requestedHit = nil
     }
 
     /// Reads the occurrence's day without changing the visible day or requesting provider permissions.
@@ -890,32 +1024,129 @@ public final class CalendarModel {
 
     // MARK: Alerts on Google events
 
-    /// Google's events can't hold Totality's alerts and Totality never writes them back, so they're kept on
-    /// this iPhone only, by the event's ID. Only offsets are stored, never words.
+    /// Google's events can't hold Totality's alerts and Totality never writes them back, so they're stored
+    /// sealed and synced across the person's Totality devices (CAL-15). Only offsets are stored, never words.
     private var deviceAlerts: [String: [Int]] {
-        (defaults.dictionary(forKey: Self.deviceAlertsKey) as? [String: [Int]]) ?? [:]
+        syncedDeviceAlerts ?? ((defaults.dictionary(forKey: Self.deviceAlertsKey) as? [String: [Int]]) ?? [:])
     }
 
+    private func loadDeviceAlerts() async {
+        guard let alertsBook else { return }
+        if let stored = try? await alertsBook.load() {
+            syncedDeviceAlerts = stored.asDictionary
+            silencedGoogle = Set(stored.entries.filter { $0.value.minutes.isEmpty }.keys)
+            return
+        }
+        let legacy = (defaults.dictionary(forKey: Self.deviceAlertsKey) as? [String: [Int]]) ?? [:]
+        if !legacy.isEmpty {
+            let stamp = now()
+            let entries = legacy.mapValues { GoogleEventAlerts.Entry(minutes: $0, updatedAt: stamp) }
+            _ = try? await alertsBook.save(GoogleEventAlerts(entries: entries))
+        }
+        syncedDeviceAlerts = legacy
+    }
+
+    /// The alerts that will ring: the event's own, or the defaults when Google events have them too.
     public func deviceAlerts(for key: GoogleEventKey) -> [Int] {
-        deviceAlerts[GoogleCalendars.deviceID(account: key.account, calendar: key.calendar, event: key.event.id)] ?? []
+        let id = GoogleCalendars.deviceID(account: key.account, calendar: key.calendar, event: key.event.id)
+        if let chosen = deviceAlerts[id] { return chosen }
+        let settings = alertDefaults()
+        guard settings.google, !silencedGoogle.contains(id) else { return [] }
+        return settings.defaults(allDay: key.event.isAllDay)
+    }
+
+    public func setGoogleDefaultAlerts(_ on: Bool) async {
+        var chosen = alertDefaults()
+        chosen.google = on
+        saveAlertDefaults(chosen)
+        if on, await !reminders.requestPermission() {
+            notice = "Notifications are off for Totality, so these alerts won't show."
+        }
+        await syncReminders()
     }
 
     public func setDeviceAlerts(_ alerts: [Int], for key: GoogleEventKey) async {
         var all = deviceAlerts
         let id = GoogleCalendars.deviceID(account: key.account, calendar: key.calendar, event: key.event.id)
         let list = Array(AlertOffset.sorted(alerts).prefix(AlertOffset.maxPerEvent))
+        // Saving an event that never had alerts isn't the same as removing them.
+        if list.isEmpty, all[id] == nil, !alertDefaults().google { return }
         all[id] = list.isEmpty ? nil : list
+        if list.isEmpty { silencedGoogle.insert(id) } else { silencedGoogle.remove(id) }
+        syncedDeviceAlerts = all
         defaults.set(all, forKey: Self.deviceAlertsKey)
+        if let alertsBook {
+            let stamp = now()
+            var record = (try? await alertsBook.load()) ?? GoogleEventAlerts()
+            record.entries[id] = GoogleEventAlerts.Entry(minutes: list, updatedAt: stamp)
+            _ = try? await alertsBook.save(record)
+        }
         if !list.isEmpty, await !reminders.requestPermission() {
             notice = "Notifications are off for Totality, so this event's alerts won't show."
         }
         await syncReminders()
     }
 
-    /// A tap on an alert: opens the event it was for, through the same check a search result gets.
+    /// A tap on an alert: opens the exact event it was for, normalizing legacy bare `UUID-timestamp` IDs
+    /// to canonical `own-UUID-timestamp` IDs and matching `device-` Google IDs (alerts-check.md cause 5).
     public func requestAlertTarget(_ item: String) {
         guard let cut = item.lastIndex(of: "-"), let seconds = Double(item[item.index(after: cut)...]) else { return }
-        requestedHit = SearchHit(module: .calendar, itemID: item, title: "", date: Date(timeIntervalSince1970: seconds))
+        let base = String(item[..<cut])
+        let normalized: String
+        if item.hasPrefix("own-") {
+            normalized = item
+        } else if item.hasPrefix("device-") {
+            normalized = base
+        } else if item.hasPrefix("google:") {
+            normalized = "device-" + base
+        } else if item.hasPrefix("group:") {
+            normalized = item
+        } else if UUID(uuidString: base) != nil {
+            normalized = "own-" + item
+        } else {
+            normalized = "device-" + base
+        }
+        requestedHit = SearchHit(module: .calendar, itemID: normalized, title: "", date: Date(timeIntervalSince1970: seconds))
+    }
+
+    /// Recover a line-only Home copy from local events before connected calendars refresh.
+    public func restoreHomeEvents() async {
+        guard !connectionsClosed, phase == .loading, let listing = try? await vault.list(),
+              !Task.isCancelled, !connectionsClosed, phase == .loading else { return }
+        unreadable = listing.unreadable
+        deletedEventIDs.formUnion(listing.deleted)
+        deletedEventIDs.subtract(listing.present)
+        applySavedEvents(listing.events)
+    }
+
+    /// Populates the live Calendar screen from its encrypted saved copy so real, tappable events
+    /// show immediately while the vault refresh runs.
+    public func applySavedEvents(_ saved: [CalendarEvent]) {
+        guard !connectionsClosed, phase == .loading, events.isEmpty else { return }
+        events = saved
+        refreshFailed = false
+        phase = .ready
+        rebuild()
+    }
+
+    /// Marks refresh failed while keeping saved events interactive.
+    public func markRefreshFailed() {
+        guard !connectionsClosed else { return }
+        if phase == .ready { refreshFailed = true } else { phase = .failed }
+    }
+
+    /// Seeds an empty ready Calendar screen for isolated state checks.
+    public func applyEmptyReadyState() {
+        guard !connectionsClosed else { return }
+        events = []
+        refreshFailed = false
+        phase = .ready
+        rebuild()
+    }
+
+    /// Marks an event UUID as confirmed deleted (e.g. from sync tombstone) for `AlertOpening`.
+    public func markEventDeleted(_ id: UUID) {
+        deletedEventIDs.insert(id)
     }
 
     public func draft(for occurrence: EventOccurrence) -> EventDraft {
@@ -926,6 +1157,7 @@ public final class CalendarModel {
 
     /// Returns false when nothing was saved, so the editor stays open with what was typed.
     public func create(_ draft: EventDraft) async -> Bool {
+        if !showsOwnEvents { setShowsOwnEvents(true) }
         guard let times = times(from: draft, keeping: nil) else { return false }
         var event = CalendarEvent(
             title: Self.cleaned(draft.title), location: Self.cleaned(draft.location), notes: draft.notes,
@@ -936,7 +1168,12 @@ public final class CalendarModel {
         event.inviteUID = draft.inviteUID
         event.inviteRecurrenceID = draft.inviteRecurrenceID
         event.appointmentSource = draft.appointmentSource
+        event.cameFrom = draft.cameFrom
         event.callRoomID = draft.callRoomID
+        event.organizer = draft.organizer
+        event.inviteSequence = draft.inviteSequence
+        event.skipped = draft.skipped
+        event.guests = draft.guests.isEmpty ? nil : Array(draft.guests.prefix(EventGuest.maxPerEvent))
         return await commit(saving: [event], needsReminders: !draft.alerts.isEmpty)
     }
 
@@ -965,7 +1202,10 @@ public final class CalendarModel {
             single.inviteRecurrenceID = draft.inviteRecurrenceID
             single.occurrenceOrigin = occurrence.origin
             single.appointmentSource = draft.appointmentSource
+            single.cameFrom = draft.cameFrom
             single.callRoomID = draft.callRoomID
+            single.organizer = draft.organizer
+            single.inviteSequence = draft.inviteSequence
             if series.detachedOccurrences == nil { series.detachedOccurrences = [:] }
             series.detachedOccurrences?[occurrence.start] = single.id
             series.skipped.insert(occurrence.start)
@@ -973,13 +1213,38 @@ public final class CalendarModel {
             return await commit(saving: [single, series], basedOn: occurrence.event, needsReminders: !draft.alerts.isEmpty)
         }
 
-        if series.repeatRule != nil, series.isAllDay == draft.isAllDay {
-            // Moving one occurrence moves the whole series by the same amount.
-            let shift = times.start.timeIntervalSince(occurrence.start)
-            series.start = series.start.addingTimeInterval(shift)
+        // "This and later" from the first one is all of them.
+        let splitting = scope == .thisAndLater && series.repeatRule != nil && occurrence.start > series.start
+        let original = occurrence.event
+        let shift = SeriesShift(
+            from: occurrence.start, in: original.ownCalendar.timeZone,
+            to: times.start, in: TimeZone(identifier: times.zone) ?? .gmt
+        )
+        var head: CalendarEvent?
+        if splitting {
+            // The series is ended before this one, and a new one carries on from here. Its ID comes from
+            // what was split, so trying again after a failure writes over the first try.
+            head = Self.ended(original, before: occurrence.start, at: now())
+            var tail = CalendarEvent(
+                id: UUID(derivedFrom: "\(original.id.uuidString)/later/\(occurrence.start.timeIntervalSince1970)"),
+                title: "", start: times.start, end: times.end, timeZoneID: times.zone,
+                createdAt: now(), updatedAt: now()
+            )
+            if original.isAllDay == draft.isAllDay {
+                tail.skipped = Set(original.skipped.filter { $0 >= occurrence.start }.map { shift($0) })
+                tail.deletedOccurrences = original.deletedOccurrences.map { Set($0.filter { $0 >= occurrence.start }.map { shift($0) }) }
+                tail.detachedOccurrences = original.detachedOccurrences.map { detached in
+                    Dictionary(detached.filter { $0.key >= occurrence.start }.map { (shift($0.key), $0.value) }, uniquingKeysWith: { first, _ in first })
+                }
+            }
+            tail.inviteUID = original.inviteUID
+            series = tail
+        } else if series.repeatRule != nil, series.isAllDay == draft.isAllDay {
+            // Moving one occurrence moves the whole series the same way.
+            series.start = shift(series.start)
             series.end = series.start.addingTimeInterval(times.end.timeIntervalSince(times.start))
-            series.skipped = Set(series.skipped.map { $0.addingTimeInterval(shift) })
-            series.deletedOccurrences = series.deletedOccurrences.map { Set($0.map { $0.addingTimeInterval(shift) }) }
+            series.skipped = Set(series.skipped.map { shift($0) })
+            series.deletedOccurrences = series.deletedOccurrences.map { Set($0.map { shift($0) }) }
         } else {
             // Switching a series between timed and all-day starts it again from here.
             series.start = times.start
@@ -993,12 +1258,26 @@ public final class CalendarModel {
         series.isAllDay = draft.isAllDay
         series.timeZoneID = times.zone
         series.repeatRule = rule(from: draft)
+        // Weekdays that were left alone move with the date.
+        if let spacing = series.repeatRule?.spacing, spacing == original.repeatRule?.spacing {
+            series.repeatRule?.spacing = spacing.rotated(by: shift.days)
+        }
+        // An end that was left alone moves with a new part, so moving a date past it can't lose the event.
+        if splitting, shift.days > 0, let until = series.repeatRule?.until, until == original.repeatRule?.until {
+            let own = series.ownCalendar
+            series.repeatRule?.until = until.adding(days: shift.days, in: own)
+        }
         series.alerts = draft.alerts
         series.attachments = draft.attachments
         series.appointmentSource = draft.appointmentSource
+        series.cameFrom = draft.cameFrom
         series.callRoomID = draft.callRoomID
+        series.organizer = draft.organizer
+        series.inviteSequence = draft.inviteSequence
+        series.skipped.formUnion(draft.skipped)
         series.updatedAt = now()
-        return await commit(saving: [series], basedOn: occurrence.event, needsReminders: !draft.alerts.isEmpty)
+        // The new part is written first, so a failure can show a date twice but can't lose it.
+        return await commit(saving: [series] + (head.map { [$0] } ?? []), basedOn: occurrence.event, needsReminders: !draft.alerts.isEmpty)
     }
 
     public func delete(_ occurrence: EventOccurrence, scope: EditScope) async {
@@ -1010,8 +1289,28 @@ public final class CalendarModel {
                 event.updatedAt = now()
                 try await vault.save([event], ifStillAt: occurrence.event)
             } else {
-                try await vault.delete(event.id, ifStillAt: occurrence.event)
-                deletedEventIDs.insert(event.id)
+                let splitting = scope == .thisAndLater && event.repeatRule != nil && occurrence.start > event.start
+                // Stops here if the series changed elsewhere.
+                try await vault.save([], ifStillAt: occurrence.event)
+                // Ones that were changed on their own go too, when they're among those chosen.
+                if event.repeatRule != nil {
+                    let from = splitting ? occurrence.start : .distantPast
+                    let moved = Set((event.detachedOccurrences ?? [:]).filter { $0.key >= from }.values)
+                    let own = events.filter {
+                        $0.id != event.id && (moved.contains($0.id)
+                            || ($0.occurrenceOrigin.map { $0.eventID == event.id && $0.start >= from } ?? false))
+                    }
+                    for single in own {
+                        try await vault.delete(single.id)
+                        deletedEventIDs.insert(single.id)
+                    }
+                }
+                if splitting {
+                    try await vault.save([Self.ended(event, before: occurrence.start, at: now())], ifStillAt: occurrence.event)
+                } else {
+                    try await vault.delete(event.id, ifStillAt: occurrence.event)
+                    deletedEventIDs.insert(event.id)
+                }
             }
         } catch CalendarError.changed, CalendarError.notFound {
             await showLatest()
@@ -1022,7 +1321,19 @@ public final class CalendarModel {
         await load()
     }
 
-    private func commit(saving changed: [CalendarEvent], basedOn original: CalendarEvent? = nil, needsReminders: Bool) async -> Bool {
+    /// The series as it was, stopping the day before `date`. Everything earlier stays as it is.
+    private static func ended(_ event: CalendarEvent, before date: Date, at now: Date) -> CalendarEvent {
+        var event = event
+        let own = event.ownCalendar
+        event.repeatRule?.until = CalendarDay(date, in: own).adding(days: -1, in: own)
+        event.skipped = event.skipped.filter { $0 < date }
+        event.deletedOccurrences = event.deletedOccurrences?.filter { $0 < date }
+        event.detachedOccurrences = event.detachedOccurrences?.filter { $0.key < date }
+        event.updatedAt = now
+        return event
+    }
+
+    func commit(saving changed: [CalendarEvent], basedOn original: CalendarEvent? = nil, needsReminders: Bool) async -> Bool {
         do {
             if let original {
                 try await vault.save(changed, ifStillAt: original)
@@ -1072,7 +1383,7 @@ public final class CalendarModel {
     }
 
     private func rule(from draft: EventDraft) -> RepeatRule? {
-        draft.frequency.map { RepeatRule(frequency: $0, until: draft.until.map { CalendarDay($0, in: display) }) }
+        draft.frequency.map { RepeatRule(frequency: $0, until: draft.until.map { CalendarDay($0, in: display) }, spacing: draft.spacing) }
     }
 
     private static func cleaned(_ text: String) -> String {
@@ -1167,7 +1478,12 @@ public final class CalendarModel {
     // MARK: Google Calendar
 
     /// Whether this build can connect Google Calendar.
-    public var canUseGoogle: Bool { google?.isAvailable == true }
+    public var canUseGoogle: Bool {
+        #if DEBUG
+        if debugShowsGoogle { return true }
+        #endif
+        return google?.isAvailable == true
+    }
 
     /// Reads Google Calendar again. Only changes come back after the first time. Runs when the Calendar
     /// opens, when it's pulled down, and every few minutes while it's open.
@@ -1175,10 +1491,13 @@ public final class CalendarModel {
         guard let google, google.isAvailable, !isSyncingGoogle else { return }
         isSyncingGoogle = true
         defer { isSyncingGoogle = false }
+        queuedGoogle = await google.queued()
+        await google.sendQueued()
         let result = await google.sync()
         googleAccounts = result.accounts
         googleNeedsAllowing = result.needsAllowing
         googleProblems = result.problems
+        queuedGoogle = await google.queued()
         await keepGoogleEditing(google)
         refreshGoogleEvents()
         rebuild()
@@ -1245,6 +1564,7 @@ public final class CalendarModel {
     public func disconnectGoogle(_ account: String) async {
         guard let google else { return }
         await google.disconnect(account)
+        queuedGoogle = await google.queued()
         googleAccounts.removeAll { $0.address == account }
         googleNeedsAllowing.removeAll { $0 == account }
         googleProblems[account] = nil
@@ -1311,17 +1631,34 @@ public final class CalendarModel {
         defer { isSendingToGoogle = false }
         do {
             switch change.action {
-            case .create(let target): try await google.create(change.body, in: target)
-            case .update(let key, let scope): try await google.update(key, with: change.body, scope: scope)
+            case .create(let target): try await google.create(change.body, in: target, id: change.id)
+            case .update(let key, let scope):
+                try await google.update(key, with: change.body, scope: scope, reverting: change.reverting)
             }
         } catch {
             let problem = GoogleCalendarProblem.from(error)
+            let waiting = switch change.action {
+            case .create(let target):
+                QueuedGoogleChange(id: change.id, kind: .create, account: target.account, calendar: target.calendar,
+                                   calendarTitle: target.title, event: nil, body: change.body, scope: .thisOccurrence)
+            case .update(let key, let scope):
+                QueuedGoogleChange(kind: .update, account: key.account, calendar: key.calendar,
+                                   calendarTitle: key.calendarTitle, event: key.event, body: change.body, scope: scope,
+                                   reverting: change.reverting)
+            }
+            if await queue(waiting, after: problem, in: google) { return nil }
             // Show the newer version, so the person can check it before saving again.
             if problem == .changedOnGoogle { await refreshGoogle() }
             return problem
         }
         await afterGoogleChange(google)
         return nil
+    }
+
+    /// Later occurrences "This and later" would set back. Zero when Google can't be asked: sending then
+    /// stops and says so before anything changes.
+    public func changedLater(_ key: GoogleEventKey) async -> Int {
+        (try? await google?.changedLater(key)) ?? 0
     }
 
     /// The person pressed Delete in the question that names the event. Returns what went wrong, or nil.
@@ -1333,11 +1670,39 @@ public final class CalendarModel {
             try await google.delete(key, scope: scope)
         } catch {
             let problem = GoogleCalendarProblem.from(error)
+            let waiting = QueuedGoogleChange(kind: .delete, account: key.account, calendar: key.calendar,
+                                             calendarTitle: key.calendarTitle, event: key.event, body: nil, scope: scope)
+            if await queue(waiting, after: problem, in: google) { return nil }
             if problem == .changedOnGoogle { await refreshGoogle() }
             return problem
         }
         await afterGoogleChange(google)
         return nil
+    }
+
+    /// Keeps a confirmed change to send later, when Google couldn't be reached.
+    private func queue(_ change: QueuedGoogleChange, after problem: GoogleCalendarProblem, in google: GoogleCalendars) async -> Bool {
+        guard problem == .offline || problem == .unreachable else { return false }
+        do {
+            try await google.enqueue(change)
+        } catch {
+            return false
+        }
+        queuedGoogle = await google.queued()
+        notice = "Not sent yet. It goes to Google Calendar when it can be reached."
+        return true
+    }
+
+    public func cancelQueuedGoogle(_ id: UUID) async {
+        await google?.discard(id)
+        queuedGoogle = await google?.queued() ?? []
+    }
+
+    public func retryQueuedGoogle(_ id: UUID) async {
+        guard let google else { return }
+        await google.sendQueued(retrying: id)
+        queuedGoogle = await google.queued()
+        await afterGoogleChange(google)
     }
 
     private func afterGoogleChange(_ google: GoogleCalendars) async {
@@ -1392,6 +1757,9 @@ public final class CalendarModel {
     }
 
     public func attachmentState(_ ref: ContentRef) async -> AttachmentState {
+        #if DEBUG
+        if ref.id == sampleFile { return .available(ref) }
+        #endif
         guard ref.module != .calendar, let provider = registry?.handler(for: ref) as? any ContentProvider,
               ref.keyRef == .crk(objectID: ref.id) else { return .unsupported }
         do {
@@ -1415,24 +1783,37 @@ public final class CalendarModel {
 
     /// Wide enough for the month, the schedule, any week around the selected day, and the home tile,
     /// which shows this month and this week wherever the Calendar was left.
+    /// What has to be in hand for the page showing and the ones a swipe either side of it. A month's
+    /// neighbours are whole months; a day's or three days' are the week around them.
+    private var neededWindow: (first: CalendarDay, last: CalendarDay) {
+        let monthly = mode == .month
+        let before = monthly ? month.adding(months: -1, in: display) : month
+        let after = month.adding(months: monthly ? 2 : 1, in: display).adding(days: -1, in: display)
+        return (min(before, selectedDay.adding(days: -7, in: display)), max(after, selectedDay.adding(days: 7, in: display)))
+    }
+
+    /// What's read. The month reads wider than it needs, so swiping on doesn't wait for the next read.
     private var visibleWindow: (first: CalendarDay, last: CalendarDay) {
         let start = today
-        let monthEnd = month.adding(months: 1, in: display).adding(days: -1, in: display)
+        var (first, last) = neededWindow
+        if mode == .month {
+            first = first.adding(months: -2, in: display)
+            last = last.adding(months: 2, in: display)
+        }
         return (
-            min(start.adding(days: -6, in: display), start.firstOfMonth, month, selectedDay.adding(days: -7, in: display)),
-            max(start.adding(days: Self.scheduleDays, in: display), monthEnd, selectedDay.adding(days: 7, in: display))
+            min(start.adding(days: -6, in: display), start.firstOfMonth, first),
+            max(start.adding(days: Self.scheduleDays, in: display), last)
         )
     }
 
-    /// Moving between days stays cheap until it reaches days that haven't been built.
     private func fillIn() {
-        let window = visibleWindow
-        if let built, built.first <= window.first, built.last >= window.last { return }
+        let needed = neededWindow
+        if let built, built.first <= needed.first, built.last >= needed.last { return }
         refreshDevice()
         rebuild()
     }
 
-    private func rebuild() {
+    func rebuild() {
         let window = visibleWindow
         built = window
         var own: [CalendarEntry] = []
@@ -1443,7 +1824,7 @@ public final class CalendarModel {
         }, uniquingKeysWith: { first, second in
             (first.updatedAt, first.id.uuidString) > (second.updatedAt, second.id.uuidString) ? first : second
         })
-        for event in events {
+        for event in events where showsOwnEvents {
             own += event.occurrences(from: window.first, through: window.last, in: display)
                 .filter { replacements[$0.origin].map { $0.id == event.id } ?? true }
                 .map { CalendarEntry(source: .own($0)) }
@@ -1472,7 +1853,8 @@ public final class CalendarModel {
         )
         let plan = ReminderPlanner.planning(
             for: events, now: from, display: display, allDayMinute: alertDefaults().allDayMinute,
-            device: google, deviceAlerts: deviceAlerts
+            device: google, deviceAlerts: deviceAlerts,
+            googleDefaults: alertDefaults().google ? alertDefaults() : nil, silenced: silencedGoogle
         )
         skippedAlerts = plan.skipped
         await reminders.replace(with: plan.planned)
@@ -1488,13 +1870,57 @@ extension CalendarModel {
         entries(on: day) + (linkedByDay[day] ?? [])
     }
 
+    /// A day as the month and the list show it: events, tasks and birthdays, all day first, then by time.
+    public func listing(on day: CalendarDay) -> [CalendarEntry] {
+        timeline(on: day).sorted(by: Self.entryOrder)
+    }
+
+    /// The list's days: the schedule, and every day in its reach that has only a task or a birthday.
+    public var listDays: [(day: CalendarDay, entries: [CalendarEntry])] {
+        var found = Dictionary(uniqueKeysWithValues: schedule.map { ($0.day, $0.entries) })
+        let end = today.adding(days: Self.scheduleDays, in: display)
+        for (day, linked) in linkedByDay where day >= today && day <= end {
+            found[day] = ((found[day] ?? []) + linked).sorted(by: Self.entryOrder)
+        }
+        return found.keys.sorted().map { ($0, found[$0] ?? []) }
+    }
+
+    /// The days the month or the list needs other modules' items for. The day pages ask for their own.
+    var linkedDays: [CalendarDay] {
+        switch mode {
+        case .month: month.monthGrid(in: display).compactMap { $0 }
+        case .schedule: (0...Self.scheduleDays).map { today.adding(days: $0, in: display) }
+        case .day, .week: []
+        }
+    }
+
+    /// A task or a birthday opens where it lives. False for an event, which the Calendar shows itself.
+    func openLinked(_ entry: CalendarEntry) -> Bool {
+        guard case .linked(let item) = entry.source, item.module != nil else { return false }
+        onOpenLinked?(item)
+        return true
+    }
+
+    /// Where an event on today's list stands: "Done", "Now", "in 40 min", or "Next".
+    func standing(of entry: CalendarEntry, isNext: Bool) -> String? {
+        if case .linked(let item) = entry.source, item.module != nil { return nil }
+        guard !entry.isAllDay else { return nil }
+        let now = currentDate
+        if entry.end <= now { return "Done" }
+        if entry.start <= now { return "Now" }
+        return EventTiming.countdown(to: entry.start, from: now) ?? (isNext ? "Next" : nil)
+    }
+
     /// Reads other modules' timed items for the days shown, and what the selected day has with no time.
     /// Through the registry only, so the Calendar never reaches into Tasks.
     public func loadLinked(days: [CalendarDay]) async {
         guard let registry, let first = days.min(), let last = days.max() else { return }
-        let start = first.start(in: display)
-        let end = last.adding(days: 1, in: display).start(in: display)
+        // The pages either side come too, so tasks and birthdays don't pop in after a swipe.
+        let start = first.adding(days: -days.count, in: display).start(in: display)
+        let end = last.adding(days: days.count + 1, in: display).start(in: display)
         let items = await registry.agenda(from: start, to: end, except: .calendar)
+        // A page that has since been left mustn't replace what the one on screen read.
+        guard !Task.isCancelled, !connectionsClosed else { return }
         var byDay: [CalendarDay: [CalendarEntry]] = [:]
         // All-day items, like a birthday from Contacts, go in the all-day row; the timeline draws only timed ones.
         for item in items {
@@ -1504,15 +1930,50 @@ extension CalendarModel {
         linkedByDay = byDay
         var waiting: [AgendaItem] = []
         for planner in registry.planners { waiting += await planner.unplanned(on: selectedDay.start(in: display)) }
+        #if DEBUG
+        unplanned = debugUnplanned ?? waiting
+        #else
         unplanned = waiting
+        #endif
     }
 
     /// A Calendar day is a wall date, so pass its display calendar rather than the phone's time zone.
+    /// Reads only what Weather already has; it never fetches.
+    public func loadForecasts() async {
+        guard let registry, !connectionsClosed else { return }
+        var found: [CalendarDay: DayForecast] = [:]
+        for offset in 0..<10 {
+            let day = today.adding(days: offset, in: display)
+            found[day] = await registry.forecast(on: day.start(in: display), in: display)
+        }
+        if !Task.isCancelled { forecasts = found }
+    }
+
+    /// Device and Google events for search: the switched-on device calendars far back, and all kept Google.
+    func searchableDeviceEvents() async -> [DeviceEvent] {
+        var found: [DeviceEvent] = []
+        if devices.access() == .allowed {
+            let chosen = Set(devices.calendars().map(\.id)).subtracting(hiddenCalendars)
+            found = CalendarSearch.deviceEvents(devices, today: today, display: display, calendarIDs: chosen)
+        }
+        return found + GoogleCalendars.events(
+            in: googleAccounts, from: .distantPast, to: today.adding(days: CalendarSearch.reach, in: display).start(in: display),
+            editable: googleEditable, display: display
+        )
+    }
+
     public func reloadDayForecast() async {
         guard let registry, !connectionsClosed, !isCheckingPlaceForecast else { return }
         let read = UUID()
         forecastRead = read
         let day = selectedDay
+        #if DEBUG
+        // The sample has no Weather to read, so its own day signs stand in.
+        if debugRoute != nil, let sample = forecasts[day] {
+            dayForecast = sample
+            return
+        }
+        #endif
         let locations = forecastLocations
         let date = day.start(in: display)
         if !locations.isEmpty, let provider = registry.placeForecaster {
@@ -1527,6 +1988,14 @@ extension CalendarModel {
             guard forecastRead == read, selectedDay == day, forecastLocations == locations, !Task.isCancelled else { return }
             dayForecast = forecast
         }
+    }
+
+    var hasPlaceForecasts: Bool { registry?.placeForecaster != nil && !connectionsClosed }
+
+    /// The weather where and when an event is, from what Weather already has.
+    func hourForecast(place: String, at date: Date) async -> HourForecast? {
+        guard !connectionsClosed else { return nil }
+        return await registry?.placeForecaster?.cachedHour(for: .events([place]), at: date)
     }
 
     func checkEventWeather() async {

@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreVideo
 import Foundation
 import ImageIO
+import SwiftUI
 import Testing
 import TotalityCore
 import UniformTypeIdentifiers
@@ -29,7 +30,7 @@ private func sampleJPEG(width: Int = 80, height: Int = 80) throws -> Data {
 
 /// Generates a minimal valid MP4 of the requested duration (in seconds) for testing video prep limits.
 private func makeSilentMP4(seconds: Double) async throws -> URL {
-    let url = FileManager.default.temporaryDirectory
+    let url = ScratchFolder.root
         .appendingPathComponent(UUID().uuidString)
         .appendingPathExtension("mp4")
     try? FileManager.default.removeItem(at: url)
@@ -317,7 +318,7 @@ private func waitSync() async {
 
 // MARK: - Open-once unit tests
 
-@Suite struct OnceTests {
+@Suite(ScratchFolder()) struct OnceTests {
     @Test func filenameEncodesMediaKindAndDurationInsideEncryptedMetadata() {
         #expect(ViewOnce.defaultDurationSeconds == 10)
         #expect(VideoPrep.longest == 60)
@@ -335,7 +336,7 @@ private func waitSync() async {
 
     @Test func openOnceVideosAreCutAt15SecondsWhileRegularVideosKeep60sLimit() async throws {
         // Its own folder: other suites reset the shared video folder when Messages connects.
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let longVideo = try await makeSilentMP4(seconds: 20)
@@ -607,5 +608,77 @@ private func waitSync() async {
         #expect(ViewOnce.parse(filename: "totality-once-90s.jpg")?.seconds == ViewOnce.defaultDurationSeconds)
         #expect(ViewOnce.parse(filename: "photo.jpg") == nil)
         #expect(ViewOnce.parse(filename: "IMG_4491.JPG") == nil)
+    }
+}
+
+@Suite("Open once from a group channel")
+struct OnceFromAChannelTests {
+    @MainActor @Test func openOnceFromAGroupChannelNamesItAndSendsThere() async throws {
+        let room = TwoUserRoom()
+        let service = MultiChatService(userID: "@me:x", chats: [], channels: ["!trail": room.channel(for: "@me:x")])
+        let model = MessagesModel(account: { "acc" }, connector: { _ in service })
+        await model.connect()
+        #expect(model.onceRecipient("!trail") == nil)
+        model.managedChats["!trail"] = "Trail talk"
+        let named = try #require(model.onceRecipient("!trail"))
+        #expect(OnceComposeSheet.sendLabel([named]) == "Send to Trail talk")
+        #expect(await model.sendOnceBatch(photo: try sampleJPEG(), to: ["!trail"]) == ["!trail"])
+        #expect(room.entries.count == 1)
+    }
+}
+
+@Suite struct ChatPreviewTests {
+    @Test func onlyRegularEncryptedMediaGetsAPreview() async throws {
+        let bytes = try sampleJPEG(width: 90, height: 160)
+        let field = try #require(await ChatPreview.field(thumbnail: bytes, viewOnce: false))
+        let preview = ChatPreview(field: field, width: 90, height: 160)
+        #expect(preview.blur == BlurCode.make(data: bytes))
+        #expect(BlurCode.image(preview.blur) != nil)
+        #expect(await ChatPreview.field(thumbnail: bytes, viewOnce: true) == nil)
+        #expect(await ChatPreview.field(thumbnail: Data(), viewOnce: false) == nil)
+        #expect(ChatPreview(field: String(field.dropLast()), width: nil, height: nil).blur == nil)
+        #expect(ChatPreview(field: "foreign", width: 0, height: 0).ratio == nil)
+    }
+
+    @Test func videoAndPhotoFramesAreIndependentOfLoading() async throws {
+        let field = await ChatPreview.field(thumbnail: try sampleJPEG(), viewOnce: false)
+        for kind in [ChatMessage.Kind.video(seconds: 4), .photo(width: 90, height: 160)] {
+            var message = ChatMessage(id: "trail", sender: "Sam", body: "", isOwn: false, time: .now, kind: kind)
+            let legacy = bubble(ratio: message.mediaRatio)
+            #expect(legacy == (message.isVideo ? CGSize(width: 240, height: 180) : CGSize(width: 180, height: 320)))
+            for value in [nil, field, "unknown"] {
+                message.preview = ChatPreview(field: value, width: 90, height: 160)
+                #expect(bubble(ratio: message.mediaRatio) == CGSize(width: 180, height: 320))
+            }
+        }
+    }
+
+    @MainActor @Test func theDecodedStillLeavesWithItsBytes() async throws {
+        let memory = PhotoMemory(limit: 1)
+        let bytes = try sampleJPEG()
+        memory["a"] = bytes
+        #expect(await memory.decode(bytes, key: "a") != nil)
+        #expect(memory.pictures["a"] != nil)
+        memory["b"] = bytes
+        #expect(memory.pictures["a"] == nil)
+        #expect(await memory.decode(bytes, key: "a") == nil)
+        _ = await memory.decode(bytes, key: "b")
+        memory.removeAll()
+        #expect(memory.pictures.isEmpty)
+    }
+
+    @Test func lateNoticesWaitForTheTopAndOpeningTargetsWin() {
+        let first = ChatTop(hasPins: false, pinFailed: false, earlier: nil, timerBy: nil)
+        let later = ChatTop(hasPins: true, pinFailed: true, earlier: "previous", timerBy: "Sam")
+        #expect(later.displayed(atTop: false, held: first) == first)
+        #expect(later.displayed(atTop: true, held: first) == later)
+        #expect(first.displayed(atTop: false, held: later).hasPins)
+        #expect(ChatScroll.sizeAnchor(thread: false, atBottom: false) == .top)
+        #expect(ChatScroll.sizeAnchor(thread: false, atBottom: true) == .bottom)
+        #expect(ChatScroll.sizeAnchor(thread: true, atBottom: true) == .top)
+        #expect(ChatScroll.canFollow(searching: false, appointment: false, unread: false))
+        #expect(!ChatScroll.canFollow(searching: true, appointment: false, unread: false))
+        #expect(!ChatScroll.canFollow(searching: false, appointment: true, unread: false))
+        #expect(!ChatScroll.canFollow(searching: false, appointment: false, unread: true))
     }
 }

@@ -56,6 +56,22 @@ private func mail(
         return (model, store)
     }
 
+    @Test("Home marks inbox mail read in one undoable change")
+    func homeBatchRead() async {
+        let (model, store) = await opened([
+            mail(dana, "Saturday", minutesAgo: 1),
+            mail(sam, "Deck plans", minutesAgo: 2),
+            mail(priya, "Appointment", minutesAgo: 3, folder: .trash)
+        ])
+        await model.markAllReadFromHome()
+        #expect(model.homeUnreadConversations.isEmpty)
+        let writes = await store.saved
+        #expect(writes.map(\.count) == [2])
+        await model.undoLast()
+        #expect(model.homeUnreadConversations.count == 2)
+        #expect(await store.sent == 0)
+    }
+
     // MARK: Medium
 
     @Test("Medium: up to four senders of unread mail, each with how much, newest first")
@@ -198,5 +214,42 @@ private func mail(
         )
         let (model, _) = await opened([locked, mail(sam, "Deck plans", minutesAgo: 2)])
         #expect(model.homeUnreadConversations.map(\.subject) == ["Deck plans"])
+    }
+}
+
+extension MailHomeTileTests {
+    @Test("Saved Home mail uses the live unread-first order and opens the matching outside conversation")
+    func savedHomeMailRows() async throws {
+        let recent = mail(sam, "Deck plans", minutesAgo: 1, unread: false)
+        let unread = mail(dana, "Saturday", minutesAgo: 2, body: "Private directions", account: gmail)
+        let (model, _) = await opened([
+            recent, unread, mail(priya, "Appointment", minutesAgo: 3, folder: .trash)
+        ], outside: [gmail])
+        let card = MailHomeCopy(model: model)
+        let bytes = try JSONEncoder().encode(card)
+        #expect(!String(decoding: bytes, as: UTF8.self).contains("Private directions"))
+        let restored = try JSONDecoder().decode(MailHomeCopy.self, from: bytes)
+        #expect(restored == card)
+        #expect(restored.count == 1)
+        #expect(restored.rows.map(\.subject) == ["Saturday", "Deck plans"])
+        let first = try #require(restored.rows.first)
+        #expect(first.date == unread.date)
+        let target = first.target(owner: "account-a")
+        #expect(target.owner == "account-a")
+        #expect(target.mailbox == gmail.id.uuidString)
+        let result = await model.open(target, request: UUID())
+        #expect(result == .opened)
+        #expect(model.requestedConversation == unread.conversationID)
+    }
+
+    @Test("Old Mail copies skip the count and never pair a missing target with another sender")
+    func legacyHomeMailRows() {
+        let id = UUID()
+        let glance = ModuleGlance(lines: ["2 unread", "Sam", "Dana"], isSaved: true,
+                                  lineTargets: [nil, nil, NotificationTarget(module: .mail, kind: "conversation", item: id.uuidString)])
+        let card = MailHomeCopy(legacy: glance)
+        #expect(card.count == 2)
+        #expect(card.rows.map(\.heading) == ["Dana"])
+        #expect(card.rows.first?.target(owner: "account-a").item == id.uuidString)
     }
 }

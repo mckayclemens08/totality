@@ -8,9 +8,12 @@ private actor FakePairing: BrowserPairingService {
     var slot: PairingSlot
     var sent: [(BrowserPairing.Sealed, UUID)] = []
     var gone = false
+    private var beforeReply: (@MainActor @Sendable () -> Void)?
+    func beforeSlotReply(_ action: @escaping @MainActor @Sendable () -> Void) { beforeReply = action }
     init(slot: PairingSlot) { self.slot = slot }
     func slot(id: UUID) async throws -> PairingSlot {
         if gone { throw PairingServiceError.gone }
+        await beforeReply?()
         return slot
     }
     func send(_ sealed: BrowserPairing.Sealed, to id: UUID) async throws {
@@ -70,6 +73,31 @@ private actor FakePairing: BrowserPairingService {
         guard case .failed = m.phase else { Issue.record("should have failed"); return }
         let none = await service.sent.isEmpty
         #expect(none)
+    }
+
+    @Test func dismissedScannerCannotRestoreAnOldApproval() async throws {
+        let pub = browser.publicKey.rawRepresentation
+        let service = FakePairing(slot: PairingSlot(browserPublicKey: pub, deviceLabel: "Safari on a Mac"))
+        let m = try model(service)
+        await service.beforeSlotReply { [weak m] in m?.restart() }
+        await m.scanned(qr(for: pub))
+        #expect(m.phase == .scanning)
+        await m.approve()
+        #expect(await service.sent.isEmpty)
+    }
+
+    @Test func lossOfBackupWhileConfirmingStopsApproval() async throws {
+        let pub = browser.publicKey.rawRepresentation
+        let service = FakePairing(slot: PairingSlot(browserPublicKey: pub, deviceLabel: "Safari on a Mac"))
+        let key = try ContentRootKey.generate()
+        var ready = true
+        let m = PairBrowserModel(service: service, rootKey: { key }, keyIsBackedUp: { ready })
+        await m.scanned(qr(for: pub))
+        guard case .confirming = m.phase else { Issue.record("Expected confirmation"); return }
+        ready = false
+        await m.approve()
+        guard case .failed = m.phase else { Issue.record("Expected backup warning"); return }
+        #expect(await service.sent.isEmpty)
     }
 
     @Test func declineSendsNothing() async throws {

@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import TotalityCore
 import TotalityUI
 import UniformTypeIdentifiers
 
@@ -56,55 +57,127 @@ struct ComposerStrip: View {
     let busy: Bool
     private var delivery: ComposerDelivery { model.delivery }
 
+    // During upload each failed tile already has its retry label and accessible reason.
+    var failureDetail: String? {
+        delivery.active == nil ? delivery.items.compactMap(\.failure).first : nil
+    }
+
     var body: some View {
         if let error = delivery.storageError { Banner(text: error) }
         if !delivery.items.isEmpty {
             ScrollView(.horizontal) {
                 HStack(spacing: Space.s2) {
                     ForEach(delivery.items) { item in
-                        HStack(spacing: Space.s3) {
-                            AttachmentLabel(item: item, store: delivery.store, status: status(item), failed: item.failure != nil)
-                                .frame(maxWidth: Metric.tabItemWidth + Space.s8 * 2, alignment: .leading)
-                            if delivery.active == item.id {
-                                chipButton("Cancel \(item.name)", "xmark") { delivery.cancel() }
-                            } else {
-                                if item.failure != nil, !item.mayHaveSent {
-                                    chipButton("Try \(item.name) again", "arrow.clockwise") {
-                                        Task { await model.sendAttachments([item.id], reply: model.replyingTo?.id) }
-                                    }.disabled(busy)
-                                }
-                                chipButton("Remove \(item.name)", "xmark") { delivery.discard(item.id) }.disabled(busy)
+                        AttachmentTile(
+                            item: item, store: delivery.store, status: status(item), failed: item.failure != nil,
+                            isBusy: busy,
+                            onRemove: { if delivery.active == item.id { delivery.cancel() } else { delivery.discard(item.id) } },
+                            canRemove: delivery.active == item.id || !busy,
+                            onRetry: item.failure == nil || item.mayHaveSent || delivery.active == item.id ? nil : {
+                                Task { await model.sendAttachments([item.id], reply: model.replyingTo?.id) }
                             }
-                        }
-                        .font(Typeface.callout)
-                        .padding(Space.s4)
-                        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
+                        )
                     }
                 }
-                .padding(.horizontal, Space.s4)
-                .padding(.vertical, Space.s2)
+                .padding(Space.s4)
             }
             .scrollIndicators(.hidden)
-            .foregroundStyle(Theme.current.textPrimary.color)
+            .clipShape(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+            .padding(.horizontal, Space.s4)
+            .padding(.vertical, Space.s2)
+            if let reason = failureDetail {
+                Text(reason).font(Typeface.caption).foregroundStyle(Theme.current.danger.color)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Space.s5)
+            }
         }
-    }
-
-    /// A plain mark: the card it sits on is already raised.
-    private func chipButton(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(Typeface.caption.weight(.semibold))
-                .foregroundStyle(Theme.current.textSecondary.color)
-        }
-        .buttonStyle(.plain)
-        .touchTarget()
-        .accessibilityLabel(title)
     }
 
     private func status(_ item: DraftAttachment) -> String? {
+        if item.waiting != nil || delivery.active == item.id, model.outbox?.isOnline == false { return "Sends when you’re online" }
         if delivery.active == item.id {
-            return delivery.progress.map { "Uploading, \($0.formatted(.percent.precision(.fractionLength(0))))" } ?? "Uploading…"
+            return delivery.progress.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "Sending"
         }
-        return item.failure
+        return item.waiting == nil ? item.failure : "Waiting to send"
+    }
+}
+
+/// One thing being sent: its picture, a cross to take it out, and how far it's got or what went wrong.
+private struct AttachmentTile: View {
+    let item: DraftAttachment
+    let store: ComposerStore?
+    let status: String?
+    let failed: Bool
+    let isBusy: Bool
+    let onRemove: () -> Void
+    let canRemove: Bool
+    let onRetry: (() -> Void)?
+    @State private var picture: CGImage?
+
+    var body: some View {
+        let theme = Theme.current
+        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+        ZStack {
+            if let picture {
+                Image(decorative: picture, scale: 1).resizable().scaledToFill()
+            } else {
+                VStack(spacing: Space.s1) {
+                    Image(systemName: item.symbol).font(Typeface.title).foregroundStyle(theme.textSecondary.color)
+                    Text(verbatim: item.displayName).font(Typeface.micro).foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(2).multilineTextAlignment(.center)
+                }
+                .padding(Space.s2)
+            }
+        }
+        .frame(width: Metric.attachment, height: Metric.attachment)
+        .background(theme.highlight.color)
+        .clipShape(shape)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([item.displayName, status].compactMap { $0 }.joined(separator: ", "))
+        .overlay(alignment: .bottom) {
+            if let onRetry {
+                Button(action: onRetry) { mark("Try again") }
+                    .buttonStyle(SoftPress())
+                    .disabled(isBusy)
+                    .accessibilityLabel("Try \(item.displayName) again. \(status ?? "")")
+            } else if let status {
+                mark(status).accessibilityHidden(true)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            Button(action: onRemove) {
+                Image(systemName: "xmark")
+                    .font(Typeface.micro.weight(.semibold))
+                    .foregroundStyle(PhotoOverlay.ink.color)
+                    .fixedIcon()
+                    .frame(width: Metric.removeButton, height: Metric.removeButton)
+                    .background(PhotoOverlay.chip.color, in: Circle())
+                    .padding(Space.s1)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(SoftPress())
+            .disabled(!canRemove)
+            .accessibilityLabel(status == nil || failed ? "Remove \(item.displayName)" : "Cancel \(item.displayName)")
+        }
+        .task(id: item.id) {
+            guard case .photo = item.kind, let store else { return }
+            let (id, pixels) = (item.id, Int(Metric.attachment * 3))
+            picture = await Task.detached { (try? store.payload(id)).flatMap { PhotoPrep.picture($0, side: pixels) } }.value
+        }
+    }
+
+    private func mark(_ words: String) -> some View {
+        Text(words)
+            .font(Typeface.micro)
+            .monospacedDigit()
+            .foregroundStyle(PhotoOverlay.ink.color)
+            .lineLimit(2)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, Space.s2)
+            .padding(.vertical, Space.hairline * 3)
+            .background(PhotoOverlay.backdrop.color.opacity(0.7), in: Capsule())
+            .padding(Space.s1)
     }
 }
 
@@ -125,7 +198,7 @@ private struct AttachmentLabel: View {
                 if let picture {
                     Image(decorative: picture, scale: 1).resizable().scaledToFill()
                 } else {
-                    Image(systemName: symbol).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                    Image(systemName: item.symbol).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
                 }
             }
             .frame(width: side, height: side)
@@ -133,7 +206,7 @@ private struct AttachmentLabel: View {
             .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                Text(verbatim: item.name).font(Typeface.callout).lineLimit(1).truncationMode(.middle)
+                Text(verbatim: item.displayName).font(Typeface.callout).lineLimit(1).truncationMode(.middle)
                 Text(status ?? ByteCountFormatter.string(fromByteCount: Int64(item.byteCount), countStyle: .file))
                     .font(Typeface.caption).monospacedDigit()
                     .foregroundStyle((failed ? theme.danger : theme.textSecondary).color)
@@ -147,13 +220,25 @@ private struct AttachmentLabel: View {
             picture = await Task.detached { (try? store.payload(id)).flatMap { PhotoPrep.picture($0, side: pixels) } }.value
         }
     }
+}
 
-    private var symbol: String {
-        switch item.kind {
+extension DraftAttachment {
+    var symbol: String {
+        switch kind {
         case .photo: "photo"
         case .video: "video"
-        case .file: "doc"
+        case .file: isVoice ? "waveform" : "doc"
         }
+    }
+
+    var isVoice: Bool {
+        guard case .file("audio/mp4") = kind else { return false }
+        return VoiceAttachmentMeta.parse(name) != nil
+    }
+
+    var displayName: String {
+        guard isVoice, let meta = VoiceAttachmentMeta.parse(name) else { return name }
+        return "Voice message, " + VoiceMessageMath.format(meta.duration)
     }
 }
 
@@ -196,21 +281,106 @@ struct ComposerReview: View {
 struct ReceivedFile: View {
     let model: ChatModel
     let message: ChatMessage
+    @Environment(\.calendarHandoffs) private var calendarHandoffs
+    @State private var reading = false
+    @State private var problem: String?
 
     private var name: String { (message.body as NSString).lastPathComponent }
 
+    /// The card's name: a file that came with no words of its own reads without its extension.
+    private var cardTitle: String {
+        message.body == message.attachmentName ? (name as NSString).deletingPathExtension : message.body
+    }
+
+    /// "PDF, 4 pages". The pages are known once the file has been read here.
+    private var cardDetail: String? { FilePages.detail(name: message.attachmentName ?? name, id: message.id) }
+
     var body: some View {
+        VStack(alignment: message.isOwn ? .trailing : .leading, spacing: Space.s1) {
+            file
+            if name.lowercased().hasSuffix(".ics"), let review = calendarHandoffs.reviewInvite {
+                if reading {
+                    ProgressView()
+                } else {
+                    HeaderPill("Add") { addToCalendar(review) }
+                        .accessibilityLabel("Review and add to Calendar")
+                        .disabled(message.state != .sent)
+                }
+            }
+            if let problem {
+                Text(problem).font(Typeface.caption).foregroundStyle(Theme.current.danger.color)
+            }
+        }
+    }
+
+    private var file: some View {
         ReceivedFileMenu(name, opensOnTap: true, read: model.outbox?.readerReceiver == nil ? nil : {
             _ = await model.outbox?.openInReader(message, named: name, from: model)
         }, contents: { await model.downloadFile(message) }) { isBusy in
-            HStack(spacing: Space.s2) {
-                if isBusy { ProgressView() } else { Image(systemName: ReadableFile.opens(name) ? "book.closed" : "doc") }
-                Text(verbatim: message.body).font(Typeface.callout).multilineTextAlignment(.leading)
+            HStack(spacing: Space.s3) {
+                Group {
+                    if isBusy { ProgressView() } else { Image(systemName: ReadableFile.opens(name) ? "book.closed" : "doc.text") }
+                }
+                .font(Typeface.headline)
+                .foregroundStyle(Theme.current.bg.color)
+                .frame(width: Metric.headerButton, height: Metric.headerButton)
+                .background(Theme.current.clay.color, in: RoundedRectangle(cornerRadius: Radius.sm))
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.hairline) {
+                    Text(verbatim: cardTitle).font(Typeface.callout.weight(.semibold))
+                    if let cardDetail {
+                        Text(cardDetail).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                    }
+                }
+                .multilineTextAlignment(.leading)
             }
             .foregroundStyle(Theme.current.textPrimary.color)
-            .padding(Space.s4)
+            .padding(Space.s3)
+            .padding(.trailing, Space.s3)
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
         }
         .disabled(message.state != .sent)
+    }
+
+    /// A chat gives no email address, so the Calendar never takes an answer from one as a guest's.
+    private func addToCalendar(_ review: @escaping @MainActor (Data, CalendarFileSender) -> Bool) {
+        reading = true
+        problem = nil
+        Task {
+            defer { reading = false }
+            guard let data = await model.downloadFile(message) else {
+                problem = "This invite couldn’t be read. Try again."
+                return
+            }
+            let sender = CalendarFileSender(
+                address: nil, name: message.isOwn ? "you" : MessagesUsername.display(message.sender),
+                source: message.matrixEventID.map { .chat(AppointmentSource(chatID: model.chatID, title: model.title, messageID: $0)) }
+            )
+            if !review(data, sender) { problem = "Calendar isn’t available right now." }
+        }
+    }
+}
+
+/// What a file card says under its name. Page counts of the PDFs read since the app opened, held in memory only.
+@MainActor
+enum FilePages {
+    private static var known: [String: Int] = [:]
+
+    static func note(_ data: Data, id: String) {
+        guard data.starts(with: Data("%PDF".utf8)), let provider = CGDataProvider(data: data as CFData),
+              let pages = CGPDFDocument(provider)?.numberOfPages, pages > 0
+        else { return }
+        known[id] = pages
+    }
+
+    static func detail(name: String, id: String) -> String? {
+        let kind = (name as NSString).pathExtension.uppercased()
+        var pages = known[id]
+        #if DEBUG
+        if id == "c2" { pages = 4 }
+        #endif
+        let count = pages.map { $0 == 1 ? "1 page" : "\($0) pages" }
+        let parts = [kind.isEmpty ? nil : kind, count].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 }

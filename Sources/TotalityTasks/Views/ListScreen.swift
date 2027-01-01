@@ -43,12 +43,6 @@ struct ListScreen: View {
                     header(list)
                     content(list)
                 }
-                .overlay(alignment: .bottomTrailing) {
-                    if list.kind != .smart, !(selection?.isOn ?? false) {
-                        AddButton("New task") { adding = AddTarget(list: list.id, heading: nil) }
-                            .padding(Space.s4)
-                    }
-                }
                 .sheet(isPresented: $editingRules) {
                     SmartListEditor(model: model, existing: list) { editingRules = false }
                 }
@@ -86,7 +80,10 @@ struct ListScreen: View {
     private func header(_ list: TaskList) -> some View {
         VStack(alignment: .leading, spacing: Space.s3) {
             // A project's name sits beside its progress, below.
-            ModuleHeader(list.kind == .project ? "" : list.displayName, backTitle: "Back", onBack: onBack) {
+            ModuleHeader(list.displayName, subtitle: list.deadline.map { "Due " + TaskText.day($0, today: model.today, in: model.calendar) }, backTitle: "Back", onBack: onBack) {
+                if list.kind != .smart {
+                    HeaderButton("New task", systemImage: "plus") { adding = AddTarget(list: list.id) }
+                }
                 HeaderMenu("More", systemImage: "ellipsis") { menu(list) }
             }
             .padding(.bottom, Space.s1)
@@ -94,7 +91,7 @@ struct ListScreen: View {
                 switch list.kind {
                 case .project: projectTitle(list)
                 case .area: areaTitle(list)
-                case .smart: subtitle(rulesSummary(list))
+                case .smart: EmptyView()
                 }
             }
             // The selection header covers only part of this, so it steps aside and the rows stay put.
@@ -153,36 +150,12 @@ struct ListScreen: View {
     }
 
     private func projectTitle(_ project: TaskList) -> some View {
-        let theme = Theme.current
         let progress = model.projectProgress(of: project)
-        return HStack(spacing: Space.s4) {
-            TotalityUI.ProgressRing(progress: progress.fraction, diameter: Space.s8 + Space.s5) {
-                Text("\(progress.done)/\(progress.total)")
-                    .font(Typeface.title)
-                    .monospacedDigit()
-                    .foregroundStyle(theme.textPrimary.color)
-                    .minimumScaleFactor(0.6)
-                    .lineLimit(1)
-                    .padding(.horizontal, Space.s2)
-            }
-            VStack(alignment: .leading, spacing: Space.s2) {
-                Text(project.displayName)
-                    .font(Typeface.display)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.7)
-                    .accessibilityAddTraits(.isHeader)
-                HStack(spacing: Space.s2) {
-                    if let area = model.list(project.areaID) { GlassChip(area.displayName) }
-                    if let deadline = project.deadline {
-                        let near = model.today.days(to: deadline, in: model.calendar) <= TaskRules.deadlineNear
-                        GlassChip("Due " + TaskText.day(deadline, today: model.today, in: model.calendar), isWarning: near)
-                    }
-                    if project.status != .active { GlassChip(project.status.name) }
-                }
-            }
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            ProgressView(value: progress.fraction).tint(Theme.current.accent.color)
+                .accessibilityLabel("\(progress.done) of \(progress.total) done")
+            if project.status != .active { GlassChip(project.status == .someday ? "Parked" : "Finished") }
         }
-        .padding(.bottom, Space.s2)
     }
 
     private func areaTitle(_ area: TaskList) -> some View {
@@ -214,13 +187,6 @@ struct ListScreen: View {
             .multilineTextAlignment(.center)
     }
 
-    private func rulesSummary(_ list: TaskList) -> String {
-        let count = list.rules?.rules.count ?? 0
-        guard count > 0 else { return "No rules yet" }
-        if count == 1 { return "Matches 1 rule" }
-        return list.rules?.match == .any ? "Matches any of \(count) rules" : "Matches all \(count) rules"
-    }
-
     // MARK: - Content
 
     private func content(_ list: TaskList) -> some View {
@@ -237,6 +203,7 @@ struct ListScreen: View {
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
         .motion(Motion.smooth, value: model.tasks.map(\.id))
+        .clearsBottomBar()
         .pullsToRefresh(with: model.refresher)
     }
 
@@ -287,8 +254,44 @@ struct ListScreen: View {
         }
     }
 
+    private func ruleTitle(_ rule: SmartRule) -> String {
+        let verb = rule.isNegated ? " is not " : " is "
+        switch rule.kind {
+        case .tag: return "Tag" + verb + (rule.tag ?? "…")
+        case .project, .area: return rule.kind.name + verb + (model.list(rule.listID)?.displayName ?? "…")
+        case .priority: return "Priority" + verb + (rule.priority?.name ?? "…")
+        case .hasNote: return rule.isNegated ? "No note" : "Has a note"
+        case .when, .deadline:
+            let name = rule.kind == .deadline ? "Due" : "Scheduled"
+            let condition = rule.days.map { $0 == -1 ? "before today" : "within \($0) days" } ?? "any time"
+            return name + (rule.isNegated ? " not " : " ") + condition
+        case .unknown: return rule.kind.name
+        }
+    }
+
     @ViewBuilder private func smartBody(_ list: TaskList) -> some View {
         let found = model.tasks(matching: list.rules ?? SmartRules())
+        if let rules = list.rules {
+            HStack(spacing: Space.s2) {
+                ForEach(SmartRules.Match.allCases, id: \.self) { match in
+                    FilterPill(match == .all ? "All of these" : "Any of these", isSelected: rules.match == match) {
+                        Task { await model.changeList(list.id) { $0.rules?.match = match } }
+                    }
+                }
+            }.plainRow(vertical: Space.s2)
+            GlassGroup {
+                ForEach(rules.rules) { rule in
+                    Button {
+                        editingRules = true
+                    } label: {
+                        Text(ruleTitle(rule)).padding(.vertical, Space.s3)
+                    }.buttonStyle(.plain)
+                    Divider()
+                }
+                Button("Add a rule", systemImage: "plus") { editingRules = true }.padding(.vertical, Space.s3)
+            }.plainRow()
+            SectionHeading(text: found.count == 1 ? "1 task" : "\(found.count) tasks").plainRow()
+        }
         if found.isEmpty {
             VStack(spacing: Space.s3) {
                 Text((list.rules?.rules.isEmpty ?? true) ? "Add a rule to fill this list." : "Nothing matches these rules right now.")

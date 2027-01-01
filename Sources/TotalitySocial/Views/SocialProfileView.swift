@@ -36,6 +36,7 @@ struct SocialProfileView: View {
     let open: (SocialHomeView.Route) -> Void
     /// Your own profile shown as the Profile tab, where there is nothing to go back to.
     var isTab = false
+    var onActivity: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var refresher = Refresher()
@@ -48,6 +49,7 @@ struct SocialProfileView: View {
     @State private var loadingMore = false
     @State private var busy = false
     @State private var confirmingUnfollow = false
+    @State private var subscribed: Bool?
     @State private var editingCloseFriends = false
     @State private var reporting = false
     @State private var editingBackground = false
@@ -60,11 +62,12 @@ struct SocialProfileView: View {
     /// Posts is everything in time order, each in its own form; Media is the photo and video grid; Articles
     /// only articles; Saved, on your own profile only (approved redesign, 2026-12-05).
     private enum Tab: String, CaseIterable {
-        case posts = "Posts", media = "Media", articles = "Articles", saved = "Saved"
+        case posts = "Posts", articles = "Articles", about = "About", media = "Media", saved = "Saved"
 
         var symbol: String {
             switch self {
             case .posts: "square.and.pencil"
+            case .about: "person"
             case .media: "photo.on.rectangle"
             case .articles: "doc.text"
             case .saved: "bookmark"
@@ -74,6 +77,7 @@ struct SocialProfileView: View {
         func includes(_ post: SocialPost) -> Bool {
             switch self {
             case .posts, .saved: true
+            case .about: false
             case .media: post.repostedBy == nil && !post.isArticle && (post.video != nil || !post.photos.isEmpty)
             case .articles: post.repostedBy == nil && post.isArticle
             }
@@ -106,14 +110,25 @@ struct SocialProfileView: View {
                 }
             }
             .padding(.bottom, Space.s4)
-            // The cover runs to the screen's edges and fades into the page, with no card around it.
-            .background(alignment: .top) {
-                if profile != nil {
-                    cover.frame(height: Self.coverHeight + Self.coverOverscroll).offset(y: -Self.coverOverscroll)
+        }
+        .clippedAboveBar()
+        .topScrollFade()
+        #if DEBUG
+        .overlay {
+            if let profile, let page = model.sampleScreen, ["m-profile", "m-follow"].contains(page) {
+                ZStack {
+                    Color.clear.contentShape(Rectangle()).onTapGesture { model.sampleScreen = nil }
+                    VStack(spacing: 0) {
+                        if page == "m-follow" { followActions(profile) } else { otherProfileActions(profile) }
+                    }
+                    .labelStyle(PostMenuLabel())
+                    .buttonStyle(PostMenuButton())
+                    .frame(width: Metric.headerButton * 6)
+                    .background(Theme.current.surface.color, in: RoundedRectangle(cornerRadius: Radius.tile))
                 }
             }
         }
-        .topScrollFade(after: Self.coverHeight - Space.s8)
+        #endif
         // Pinned above the scroll, as glass buttons with no band behind them (redesign).
         .safeAreaInset(edge: .top, spacing: 0) {
             navigationRow(profile)
@@ -148,6 +163,7 @@ struct SocialProfileView: View {
                 editingBackground = true
             }) { showingSettings = false }
         }
+        .task(id: username) { if !isMe { subscribed = try? await model.articleSubscription(username) } }
         .task(id: model.profileRevision) { if model.profileRevision > 0 { await load() } }
         .sheet(isPresented: $reporting) { ReportSheet(model: model, username: username, post: nil, comment: nil, backgroundKey: profile?.backgroundKey) { reporting = false } }
         .confirmationDialog("Block \(Handle.display(username))?", isPresented: $confirmingBlock, titleVisibility: .visible) {
@@ -160,7 +176,8 @@ struct SocialProfileView: View {
     }
 
     private var profileTabs: some View {
-        WordTabs(Tab.allCases.filter { $0 != .saved || isMe }, selection: $tab) { $0.rawValue }
+        FilterPills(Tab.allCases.filter { ($0 != .saved || isMe) && ($0 != .media || tab == .media) },
+                    selection: $tab, icon: { $0 == .saved ? "bookmark" : nil }) { $0.rawValue }
             .padding(.horizontal, Space.s4)
             .onChange(of: tab) { if tab == .saved { Task { await model.loadSaved() } } }
             .accessibilityLabel("Profile sections")
@@ -170,14 +187,14 @@ struct SocialProfileView: View {
     /// post shows who wrote it.
     @ViewBuilder
     private func timeline(_ posts: [SocialPost], authors: Bool, onShow: @escaping (SocialPost) -> Void = { _ in }) -> some View {
-        if tab == .media {
+        if tab == .media || tab == .posts {
             PostGrid(model: model, posts: posts, photos: model.photos, layout: .otherProfile, onShow: onShow) { open(.post($0.id)) }
                 .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                 .padding(.horizontal, Space.s4)
         } else {
             LazyVStack(spacing: Space.s5) {
                 ForEach(posts) { post in
-                    PostTile(model: model, post: post, showsAuthor: authors || post.repostedBy != nil,
+                    PostTile(model: model, post: post,
                              onAuthor: { if post.author != username { open(.profile(post.author)) } },
                              onOpen: { open(.post(post.id)) })
                         .onAppear { onShow(post) }
@@ -189,17 +206,28 @@ struct SocialProfileView: View {
 
     @ViewBuilder
     private func profilePosts(_ profile: SocialProfile) -> some View {
-        if profile.isClosed && !isMe {
+        if tab == .about {
+            GlassGroup {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    if let bio = profile.bio, !bio.isEmpty { Text(bio).font(Typeface.body) }
+                    ProfileLinkChips(stored: profile.links)
+                    let count = model.postCount(profile)
+                    stat(count, Self.label(count, "post", "posts"))
+                    if profile.followsMe && !isMe { Text(profile.isFriend ? "Friends" : "Follows you") }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(Space.s4)
+            }.padding(.horizontal, Space.s4)
+        } else if profile.isClosed && !isMe {
             EmptyFeed(systemImage: "lock", title: "This account is private")
                 .padding(.horizontal, Space.s4)
         } else if tab == .saved {
             if !model.savedLoaded && model.saved.isEmpty {
                 loading("Loading saved posts…")
-            } else if model.saved.isEmpty {
+            } else if model.saved.isEmpty, model.savedFromBluesky.isEmpty {
                 EmptyFeed(systemImage: "bookmark", title: "Nothing saved yet", detail: "Your saved list is private.")
                     .padding(.horizontal, Space.s4)
             } else {
-                timeline(model.saved, authors: true)
+                if !model.saved.isEmpty { timeline(model.saved, authors: true) }
+                SavedFromBlueskyList(links: model.savedFromBluesky).padding(.horizontal, Space.s4)
             }
         } else {
             if let problem {
@@ -253,9 +281,29 @@ struct SocialProfileView: View {
             Spacer(minLength: 0)
             if let profile {
                 if isMe {
+                    HeaderMenu("More", systemImage: "ellipsis") {
+                        Button("Media", systemImage: "photo") { tab = .media }
+                        Button("Saved", systemImage: "bookmark") { open(.saved) }
+                        if let onActivity { Button("Activity", systemImage: "bell", action: onActivity) }
+                    }
                     HeaderButton("Social settings", systemImage: "gearshape") { showingSettings = true }
                 } else {
-                    HeaderMenu("More", systemImage: "ellipsis") { otherProfileActions(profile) }
+                    HeaderMenu("More", systemImage: "ellipsis") {
+                        otherProfileActions(profile)
+                        Button("Media", systemImage: "photo") { tab = .media }
+                        if let maker = model.contactMaker {
+                            Button("Add to Contacts", systemImage: "person.crop.circle.badge.plus") {
+                                Task {
+                                    do {
+                                        if !(await maker.hasContact(username: username)) {
+                                            _ = try await maker.addContact(username: username, displayName: profile.displayName)
+                                        }
+                                        model.notice = "In Contacts"
+                                    } catch { model.notice = SocialModel.message(error) }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -271,19 +319,17 @@ struct SocialProfileView: View {
             let theme = Theme.current
             ZStack {
                 theme.highlightStrong.color
+                #if DEBUG
+                if model.usesHomeSample { SceneArt("lake4") }
+                #endif
                 if showsBackground, let backgroundImage {
                     Image(decorative: backgroundImage, scale: 1)
                         .resizable()
                         .scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height)
-                        .clipped()
+                        .clipShape(Rectangle())
                 }
             }
-        }
-        .mask {
-            let ink = Theme.current.accent.color
-            LinearGradient(stops: [.init(color: ink, location: 0.3), .init(color: ink.opacity(0.55), location: 0.55),
-                                   .init(color: ink.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom)
         }
         .accessibilityHidden(true)
     }
@@ -311,38 +357,42 @@ struct SocialProfileView: View {
 
     @ViewBuilder
     private func otherProfileActions(_ profile: SocialProfile) -> some View {
-        if model.privateReason == nil {
-            let close = model.closeFriends.contains(username)
-            Button(close ? "Remove from close friends" : "Add to close friends", systemImage: close ? "star.slash" : "star") {
-                Task {
-                    _ = await model.setCloseFriends(close ? model.closeFriends.subtracting([username]) : model.closeFriends.union([username]))
-                }
-            }
-        }
-        Button(profile.muted ? "Unmute" : "Mute", systemImage: profile.muted ? "speaker.wave.2" : "speaker.slash") {
-            Task { if await model.setMuted(!profile.muted, profile) { await load() } }
-        }
+        Menu("Share profile", systemImage: "square.and.arrow.up") { ShareMenuItems(link: ProfileLink.web(for: username)) }
         if profile.followsMe {
             Button("Remove follower", systemImage: "person.badge.minus") {
                 Task { if await model.removeFollower(username) { await load() } }
             }
         }
-        Button("Report", systemImage: "flag") { reporting = true }
+        Button(profile.muted ? "Unmute" : "Mute", systemImage: profile.muted ? "speaker.wave.2" : "speaker.slash") {
+            Task { if await model.setMuted(!profile.muted, profile) { await load() } }
+        }
+        // Following has it in its own menu; without following, it's here.
+        if !profile.iFollow { ArticleMailMenuItem(model: model, handle: username, subscribed: $subscribed) }
+        Button("Report", systemImage: "flag", role: .destructive) { reporting = true }
         Button("Block", systemImage: "hand.raised", role: .destructive) { confirmingBlock = true }
+    }
+
+    @ViewBuilder private func followActions(_ profile: SocialProfile) -> some View {
+        let close = model.closeFriends.contains(username)
+        Button(close ? "Remove from close friends" : "Close friend", systemImage: close ? "star.slash" : "star") {
+            Task { _ = await model.setCloseFriends(close ? model.closeFriends.subtracting([username]) : model.closeFriends.union([username])) }
+        }.disabled(model.privateReason != nil && !model.usesHomeSample)
+        ArticleMailMenuItem(model: model, handle: username, subscribed: $subscribed)
+        Button("Unfollow", systemImage: "xmark", role: .destructive) { confirmingUnfollow = true }
     }
 
     private var isMe: Bool { username == model.me }
 
-    /// How tall the cover is before it fades out, and how far it reaches up under the status bar.
-    static let coverHeight: CGFloat = Space.s8 * 5
-    static let coverOverscroll: CGFloat = Space.s8 * 2
+    /// How tall the cover card is.
+    static let coverHeight: CGFloat = Space.s8 * 2 + Space.s6 + Space.s2
 
     /// Internal so renders can draw it without the scroll view. The cover sits behind it, set by the scroll.
     @ViewBuilder
     func header(_ profile: SocialProfile) -> some View {
-        VStack(alignment: .leading, spacing: Space.s3) {
-            avatar(profile)
-                .padding(.top, Space.s8 + Space.s7)
+        VStack(spacing: Space.s2) {
+            cover.frame(height: Self.coverHeight)
+                .clipShape(RoundedRectangle(cornerRadius: Radius.tile))
+            avatar(profile).padding(.top, -Space.s7 - Space.s1)
             identity(profile)
             profileDetails(profile)
         }
@@ -355,8 +405,8 @@ struct SocialProfileView: View {
         if let bio = profile.bio, !bio.isEmpty {
             Text(bio).font(Typeface.tileRow).foregroundStyle(theme.textPrimary.color)
                 .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.center)
         }
-        ProfileLinkChips(stored: profile.links)
         profileStats(profile)
         if profile.backgroundKey != nil && backgroundFailed {
             ViewThatFits(in: .horizontal) {
@@ -373,14 +423,12 @@ struct SocialProfileView: View {
             VStack(alignment: .leading, spacing: Space.s2) { profileActions(profile, expands: true) }
         } else {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: Space.s2) { profileActions(profile, expands: false) }
+                HStack(spacing: Space.s2) { profileActions(profile, expands: true) }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 VStack(alignment: .leading, spacing: Space.s2) { profileActions(profile, expands: true) }
             }
         }
-        if !isMe {
-            ArticleSubscribeButton(model: model, handle: profile.username)
-        }
+
     }
 
     @ViewBuilder
@@ -393,12 +441,10 @@ struct SocialProfileView: View {
     private func profileStats(_ profile: SocialProfile) -> some View {
         // A private account's lists are only for it and its approved followers.
         let canOpen = isMe || !profile.isClosed
-        let postCount = model.postCount(profile)
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Space.s4))
         return layout {
-            stat(postCount, Self.label(postCount, "post", "posts"))
             stat(profile.followers, Self.label(profile.followers, "follower", "followers"), canOpen: canOpen) {
                 open(.people(username, followers: true))
             }
@@ -408,13 +454,18 @@ struct SocialProfileView: View {
 
     @ViewBuilder private func profileActions(_ profile: SocialProfile, expands: Bool) -> some View {
         if isMe {
-            if let edit = model.onEditProfile { HeaderPill("Edit profile", expands: true, action: edit) }
+            if let edit = model.onEditProfile { HeaderPill("Edit", expands: true, action: edit) }
             if let share = model.onShareProfile { HeaderPill("Share", expands: true, action: share) }
             if model.onEditProfile == nil && model.onShareProfile == nil {
                 HeaderPill("Settings", systemImage: "gearshape", expands: true) { showingSettings = true }
             }
         } else if profile.iFollow {
-            HeaderPill("Following", systemImage: "checkmark", expands: expands) { confirmingUnfollow = true }.disabled(busy)
+            Menu { followActions(profile) } label: {
+                Text("Following").font(Typeface.callout.weight(.semibold))
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
+                    .neumorphic(.subtle, in: Capsule())
+            }.menuIndicator(.hidden).disabled(busy)
             messageButton(profile, expands: expands)
         } else if profile.requested {
             HeaderPill("Requested", systemImage: "clock", expands: expands) { Task { await follow(false) } }.disabled(busy)
@@ -430,16 +481,12 @@ struct SocialProfileView: View {
 
     private func identity(_ profile: SocialProfile) -> some View {
         let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s1) {
-            Text(profile.name).font(Typeface.screenTitle)
+        return VStack(spacing: Space.s1) {
+            Text(profile.name).font(Typeface.display)
                 .foregroundStyle(theme.textPrimary.color)
                 .accessibilityAddTraits(.isHeader)
             Text(Handle.display(profile.username)).font(Typeface.tileRow)
                 .foregroundStyle(theme.textSecondary.color)
-            if profile.followsMe && !isMe {
-                Text(profile.iFollow ? "Friends" : "Follows you").font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
         }
     }
 
@@ -447,9 +494,15 @@ struct SocialProfileView: View {
         let theme = Theme.current
         return StoryFace(photo: model.photos[username], name: profile.name, ring: model.ring(for: username),
                   diameter: Space.s8 + Space.s5)
-            .onTapGesture { if model.ring(for: username) != nil { model.requestedStories = username } }
+            .onTapGesture {
+                if model.ring(for: username) != nil { model.requestedStories = username }
+                else if isMe { model.requestsStoryComposer = true }
+            }
+            .accessibilityAddTraits(isMe || model.ring(for: username) != nil ? .isButton : [])
+            .accessibilityHint(isMe && model.ring(for: username) == nil ? "Adds to your story" : "")
             .overlay(alignment: .bottomTrailing) {
-                if isMe {
+                // With no story yet, your face itself starts one.
+                if isMe, model.ring(for: username) != nil {
                     AddStoryButton { model.requestsStoryComposer = true }
                 }
             }
@@ -458,15 +511,8 @@ struct SocialProfileView: View {
     /// Opens your chat with them in Messages, when their "Who can message me" lets you.
     @ViewBuilder
     private func messageButton(_ profile: SocialProfile, expands: Bool) -> some View {
-        if profile.canMessage && model.onMessage != nil || model.contactMaker != nil {
-            HStack(spacing: Space.s2) {
-                if let onMessage = model.onMessage, profile.canMessage {
-                    HeaderPill("Message", systemImage: "bubble.left", expands: expands) { onMessage(profile.username) }
-                }
-                if let maker = model.contactMaker {
-                    AddToContactsButton(maker: maker, username: profile.username, displayName: profile.displayName)
-                }
-            }
+        if let onMessage = model.onMessage, profile.canMessage {
+            HeaderPill("Message", expands: expands) { onMessage(profile.username) }
         }
     }
 
@@ -501,6 +547,9 @@ struct SocialProfileView: View {
     @discardableResult
     private func load(reportProblem: Bool = true) async -> RefreshOutcome {
         do {
+            #if DEBUG
+            if model.usesHomeSample, model.phase == .loading { return .done }
+            #endif
             if profile?.backgroundKey != nil && backgroundFailed { backgroundRetry += 1 }
             profile = try await model.profile(username)
             fetched = try await model.posts(by: username)
@@ -546,73 +595,137 @@ struct SocialProfileView: View {
     }
 
     private func follow(_ on: Bool) async {
+        guard !busy else { return }
         busy = true
-        if await model.setFollowing(on, username) { await load() }
+        let previous = profile
+        if on, previous?.privateAccount == true { profile?.requested = true }
+        if await model.setFollowing(on, username) {
+            if !on { profile?.iFollow = false; profile?.requested = false }
+            await load()
+        } else { profile = previous }
         busy = false
     }
 }
 
-/// Finding people by handle or name.
+/// Find people: names, usernames and tags in one search, people you already know first.
 struct PeopleSearchView: View {
     let model: SocialModel
-    let onPick: (String) -> Void
+    let onBack: () -> Void
+    let open: (SocialHomeView.Route) -> Void
     @State private var query = ""
     @State private var results: [SocialProfile] = []
     /// The query the shown results answer, so "No one matches" never shows while a newer search is still running.
     @State private var answered = ""
+    @State private var groups: [PublicGroupCard] = []
 
     private var wanted: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var people: [SocialProfile] { wanted.isEmpty ? model.suggestedPeople : model.knownFirst(results) }
 
     var body: some View {
         let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s4) {
-            ScreenTitle("Search")
-            SearchBox("People on Totality", text: $query)
-            PageScroll {
-                VStack(alignment: .leading, spacing: Space.s3) {
-                    if !results.isEmpty {
-                        GlassGroup {
-                            ForEach(Array(results.enumerated()), id: \.element.username) { index, person in
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                ModuleHeader("Find people", backTitle: "Back", onBack: onBack)
+                SearchBox("Name, username or tag", text: $query)
+                if !people.isEmpty {
+                    GlassGroup {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(people.enumerated()), id: \.element.username) { index, person in
                                 if index > 0 {
                                     Rectangle().fill(theme.textSecondary.color.opacity(Glass.chip)).frame(height: Space.hairline)
                                 }
-                                Button { onPick(person.username) } label: {
-                                    HStack(spacing: Space.s3) {
-                                        PersonFace(photo: model.photos[person.username], name: person.name, diameter: Space.s6 + Space.s2)
-                                        VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                                            Text(person.name).font(Typeface.tileRow.weight(.medium)).foregroundStyle(theme.textPrimary.color)
-                                            Text(person.followsMe ? "\(Handle.display(person.username)) · Follows you" : Handle.display(person.username))
-                                                .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                                        }
-                                        Spacer(minLength: Space.s2)
-                                        Image(systemName: "chevron.right").font(Typeface.caption).foregroundStyle(theme.textTertiary.color)
-                                    }
-                                    .frame(minHeight: Metric.headerButton + Space.s2)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(SoftPress())
+                                row(person)
                             }
                         }
                     }
-                    if results.isEmpty && !wanted.isEmpty && answered != wanted {
-                        ProgressView().padding(Space.s4).frame(maxWidth: .infinity).accessibilityLabel("Searching")
-                    } else if results.isEmpty && !wanted.isEmpty {
-                        EmptyCard("No one matches “\(wanted)”", systemImage: "magnifyingglass")
+                }
+                if !wanted.isEmpty && answered != wanted && people.isEmpty {
+                    ProgressView().padding(Space.s4).frame(maxWidth: .infinity).accessibilityLabel("Searching")
+                } else if !wanted.isEmpty && people.isEmpty {
+                    EmptyCard("No one matches “\(wanted)”", systemImage: "magnifyingglass")
+                }
+                if !groups.isEmpty {
+                    SectionLabel("Public groups")
+                    GlassGroup {
+                        ForEach(Array(groups.enumerated()), id: \.element.id) { index, card in
+                            if index > 0 { RowLine() }
+                            Button { PublicGroupsRouter.shared.shown = .group(card) } label: {
+                                HStack(spacing: Space.s2) {
+                                    Text(card.name).font(Typeface.tileRow.weight(.medium)).foregroundStyle(theme.textPrimary.color)
+                                    Spacer(minLength: Space.s2)
+                                    if let members = card.members {
+                                        Text(members).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                                    }
+                                }
+                                .frame(minHeight: Metric.headerButton + Space.s4)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(SoftPress())
+                        }
                     }
                 }
-                .padding(.bottom, Space.s5)
+                let tags = model.tags(matching: wanted)
+                if !tags.isEmpty {
+                    SectionLabel("Tags")
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: Space.s2) {
+                            ForEach(tags, id: \.self) { tag in
+                                FilterPill("#" + tag, isSelected: false) { open(.tag(tag)) }
+                            }
+                        }
+                        .padding(.vertical, Space.s2)
+                    }
+                    .scrollClipDisabled()
+                }
             }
-            .topScrollFade()
-            .scrollDismissesKeyboard(.interactively)
+            .padding(Space.s4)
         }
-        .padding(Space.s4)
+        .topScrollFade()
+        .scrollDismissesKeyboard(.interactively)
         .background(Backdrop().ignoresSafeArea())
+        .hidesNavigationBar()
+        .task { await model.loadSuggestions() }
         .task(id: wanted) {
             try? await Task.sleep(for: Motion.askingPause)
             guard !Task.isCancelled else { return }
             let asked = wanted
             results = await model.search(asked)
             answered = asked
+            // A server without public groups, or one that can't be reached, shows none.
+            let found = asked.count >= 3 ? try? await PublicGroupsRouter.shared.directory?.searchPublicGroups(asked) : nil
+            guard !Task.isCancelled else { return }
+            groups = found ?? []
         }
+    }
+
+    private func row(_ person: SocialProfile) -> some View {
+        let theme = Theme.current
+        let follows = model.follows(person.username)
+        let requested = model.outgoingRequests.contains(person.username) || (person.requested && !follows)
+        return HStack(spacing: Space.s3) {
+            Button { open(.profile(person.username)) } label: {
+                HStack(spacing: Space.s3) {
+                    PersonFace(photo: model.photos[person.username], name: person.name, diameter: Space.s6 + Space.s2)
+                    VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                        Text(person.name).font(Typeface.tileRow.weight(.medium)).foregroundStyle(theme.textPrimary.color)
+                        Text(model.suggestionReasons[person.username] ?? (person.followsMe ? "Follows you" : Handle.display(person.username)))
+                            .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(SoftPress())
+            if person.username.lowercased() != model.me?.lowercased() {
+                HeaderPill(requested ? "Requested" : follows ? "Following" : "Follow", isProminent: !follows && !requested) {
+                    Task {
+                        guard await model.setFollowing(!follows && !requested, person.username) else { return }
+                        // The search answer is older than a cancel.
+                        if requested, let i = results.firstIndex(where: { $0.username == person.username }) { results[i].requested = false }
+                    }
+                }
+            }
+        }
+        .frame(minHeight: Metric.headerButton + Space.s4)
     }
 }

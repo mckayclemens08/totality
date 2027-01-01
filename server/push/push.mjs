@@ -260,6 +260,28 @@ export class PushStore {
     if (this.state.devices[account] || this.state.calls[account]) return
     for (const [name, id] of Object.entries(this.state.names)) if (id === account) delete this.state.names[name]
   }
+
+  /** Removes every device, call token, username mapping, and Gmail push link for an account. */
+  async removeAccount(account) {
+    if (!ID.test(account)) throw new Error('not an account')
+    await this.load()
+    delete this.state.devices[account]
+    delete this.state.calls[account]
+    for (const [name, id] of Object.entries(this.state.names)) {
+      if (id === account) delete this.state.names[name]
+    }
+    for (const [hash, list] of Object.entries(this.state.gmail)) {
+      const kept = list.filter((id) => id !== account)
+      if (kept.length) this.state.gmail[hash] = kept
+      else delete this.state.gmail[hash]
+    }
+    await this.save()
+    const remaining = Boolean(this.state.devices[account] || this.state.calls[account])
+      || Object.values(this.state.names).includes(account)
+      || Object.values(this.state.gmail).some((list) => list.includes(account))
+    if (remaining) throw new Error('push data remains')
+    return { deleted: true, store: 'push_tokens', account }
+  }
 }
 
 /** Apple's sign-in for its push service: a JWT signed with the team's push key (ES256). */
@@ -279,14 +301,17 @@ const ROOM_ID = /^!(?:[A-Za-z0-9._=\-\/+]{1,200}:[A-Za-z0-9.\-]{1,100}|[A-Za-z0-
 const EVENT_ID = /^\$[A-Za-z0-9._=\-\/+]{1,200}(:[A-Za-z0-9.\-]{1,100})?$/
 
 /** A Messages alert for a phone with the notification extension: generic words, which the phone replaces
- *  with the message's own once it has decrypted it, and the two IDs it needs to find it. */
-export function messageAlert(roomId, eventId) {
-  return Buffer.from(JSON.stringify({
+ *  with the message's own once it has decrypted it, the two IDs it needs to find it, and an optional
+ *  opaque recipient binding so raw pushes never route under the wrong account. */
+export function messageAlert(roomId, eventId, recipient) {
+  const payload = {
     // No sound here: the phone adds one only if Messages alerts are on and it isn't quiet hours.
     aps: { alert: { title: 'Totality', body: 'New message' }, 'mutable-content': 1 },
     room_id: roomId,
     event_id: eventId,
-  }))
+  }
+  if (recipient) payload.recipient = recipient
+  return Buffer.from(JSON.stringify(payload))
 }
 
 /** What makes a phone ring: where the call is, its random ID, when it was made, and the random ID the phone made
@@ -477,19 +502,32 @@ export const MATRIX_NOTIFY = '/_matrix/push/v1/notify'
 /** `gmail` is null until the server has its address key and knows Google's Pub/Sub sender:
  *  `{ addressKey, keys, clientIDs, pubsubAudience, pubsubSender }`. */
 export class PushGate {
-  constructor({ checkSignIn, store, apns = null, gmail = null, pushGate = null, alertSecret = null, mailSecret = null, callSecret = null, refuseUnstamped = false, clock = Date.now, later = (fn, ms) => setTimeout(fn, ms).unref?.() }) {
-    Object.assign(this, { checkSignIn, store, apns, gmail, pushGate, alertSecret, mailSecret, callSecret, refuseUnstamped, clock, later })
+  constructor({ checkSignIn, store, apns = null, gmail = null, pushGate = null, previousPushGate = null, alertSecret = null, mailSecret = null, callSecret = null, deletionSecret = null, refuseUnstamped = false, clock = Date.now, later = (fn, ms) => setTimeout(fn, ms).unref?.() }) {
+    Object.assign(this, { checkSignIn, store, apns, gmail, pushGate, previousPushGate, alertSecret, mailSecret, callSecret, deletionSecret, refuseUnstamped, clock, later })
     this.quiet = new Map()
     // Names each account poked in the last minute: `{ at, count }`. Memory only.
     this.pokes = new Map()
     // Visible alerts each phone got in the last minute: `{ at, count }`. Memory only.
     this.visible = new Map()
     // Non-identifying counts only (no tokens, room IDs, or usernames) since the container has logging off.
-    this.matrixStats = { received: 0, woken: 0, rejected: 0, stamped: 0, unstamped: 0, forged: 0, apnsSent: 0, apnsFailed: 0 }
+    this.matrixStats = { received: 0, woken: 0, rejected: 0, stamped: 0, old: 0, unstamped: 0, forged: 0, apnsSent: 0, apnsFailed: 0 }
   }
 
   async respond({ method, path, headers = {}, body }) {
     if (path === '/push/health') return method === 'GET' ? json(200, { ok: true, sending: Boolean(this.apns), gmail: Boolean(this.gmail), calls: Boolean(this.callSecret), matrix: { ...this.matrixStats } }) : empty(405)
+    const adminAccount = /^\/push\/admin\/accounts\/([^/]+)$/.exec(path)?.[1]
+    if (adminAccount !== undefined) {
+      if (!this.deletionSecret || this.deletionSecret.length < 32) return empty(404)
+      if (method !== 'DELETE') return empty(405)
+      const token = TOKEN.exec(headers.authorization ?? '')?.[1]
+      if (!token || !sameSecret(token, this.deletionSecret)) return empty(401)
+      if (!ID.test(adminAccount)) return empty(400)
+      try {
+        return json(200, await this.store.removeAccount(adminAccount))
+      } catch {
+        return empty(503)
+      }
+    }
     if (path === MATRIX_NOTIFY) return method === 'POST' ? this.matrix(body) : empty(405)
     if (path === '/push/mail') return method === 'POST' ? this.mailArrived(TOKEN.exec(headers.authorization ?? '')?.[1], body) : empty(405)
     if (path === '/push/alert') return method === 'POST' ? this.ownerAlert(TOKEN.exec(headers.authorization ?? '')?.[1], body) : empty(405)
@@ -519,7 +557,8 @@ export class PushGate {
     if (path === '/push/device') {
       if (typeof request.sandbox !== 'boolean') return empty(400)
       if (request.visible !== undefined && typeof request.visible !== 'boolean') return empty(400)
-      await this.store.addDevice(account.id, device, request.sandbox, account.name, request.visible === true)
+      if (request.registration !== undefined && (typeof request.registration !== 'string' || !ID.test(request.registration))) return empty(400)
+      await this.store.addDevice(account.id, device, request.sandbox, account.name, request.visible === true, 'devices', request.registration ?? null)
       return empty(204)
     }
     await this.store.removeDevice(account.id, device)
@@ -599,9 +638,7 @@ export class PushGate {
     // Only for a phone that asked for visible alerts, and only IDs of the right shape.
     const roomId = request.notification.room_id
     const eventId = request.notification.event_id
-    const alert = typeof roomId === 'string' && ROOM_ID.test(roomId) && typeof eventId === 'string' && EVENT_ID.test(eventId)
-      ? messageAlert(roomId, eventId)
-      : null
+    const validIDs = typeof roomId === 'string' && ROOM_ID.test(roomId) && typeof eventId === 'string' && EVENT_ID.test(eventId)
     this.matrixStats.received += devices.length
     const rejected = []
     const waking = []
@@ -620,6 +657,11 @@ export class PushGate {
             this.matrixStats.rejected += 1
             continue
           }
+        } else if (typeof stamp === 'string' && this.previousPushGate && sameSecret(stamp, this.previousPushGate)) {
+          // A pusher signed with the previous gate key during rotation: wake silently so the phone renews
+          // its pusher with the current key, and track separately from forged requests.
+          this.matrixStats.old += 1
+          stamped = false
         } else if (typeof stamp !== 'string' || !sameSecret(stamp, this.pushGate)) {
           // Not from the homeserver. Nothing wakes, and the answer says nothing about the token.
           this.matrixStats.forged += 1
@@ -638,7 +680,8 @@ export class PushGate {
       this.matrixStats.woken += 1
       // Every message is its own alert, so these aren't held back; silent wakes still are.
       // Only for a note the homeserver stamped, so nobody else can make a phone show alerts, and only so
-      // many a minute.
+      // many a minute. Each device gets its own random registration UUID as `recipient` (never a username).
+      const alert = validIDs ? messageAlert(roomId, eventId, device.registration ?? null) : null
       if (device.visible && alert && stamped && this.allowVisible(token)) waking.push(this.wakeDevices([device], true, alert))
       else waking.push(this.coalesce(`d:${token}`, () => this.wakeDevices([device], true)))
     }
@@ -699,7 +742,10 @@ export class PushGate {
     if (![username, title, words].every((value) => typeof value === 'string' && value)) return empty(400)
     const account = await this.store.accountNamed(username)
     if (!account || !this.apns) return empty(503)
-    const alert = Buffer.from(JSON.stringify({ aps: { alert: { title: title.slice(0, 80), body: words.slice(0, 200) }, sound: 'default' } }))
+    const alert = Buffer.from(JSON.stringify({
+      aps: { alert: { title: title.slice(0, 80), body: words.slice(0, 200) }, sound: 'default' },
+      'totality.open': 'activity',
+    }))
     return await this.wakeDevices(await this.store.devices(account), false, alert) ? json(200, { sent: true }) : empty(503)
   }
 
@@ -810,10 +856,12 @@ function liveGate() {
   // Usernames are hashed with a key made from the address key, when there is one, so they last restarts.
   const nameKey = addressKey && addressKey.length >= 32 ? createHmac('sha256', addressKey).update('push names').digest() : null
   const pushGate = process.env.PUSH_GATE_SECRET && process.env.PUSH_GATE_SECRET.length >= 32 ? process.env.PUSH_GATE_SECRET : null
+  const previousPushGate = process.env.PUSH_GATE_SECRET_PREVIOUS && process.env.PUSH_GATE_SECRET_PREVIOUS.length >= 32 ? process.env.PUSH_GATE_SECRET_PREVIOUS : null
   const alertSecret = process.env.ALERT_SECRET && process.env.ALERT_SECRET.length >= 32 ? process.env.ALERT_SECRET : null
   const mailSecret = process.env.MAIL_PUSH_SECRET && process.env.MAIL_PUSH_SECRET.length >= 32 ? process.env.MAIL_PUSH_SECRET : null
   const callSecret = process.env.CALL_PUSH_SECRET && process.env.CALL_PUSH_SECRET.length >= 32 ? process.env.CALL_PUSH_SECRET : null
-  return new PushGate({ checkSignIn: rememberingSignIns(checkSignIn), store: new PushStore(root, { nameKey }), apns, gmail, pushGate, alertSecret, mailSecret, callSecret, refuseUnstamped: pushGate !== null && process.env.PUSH_REFUSE_UNSTAMPED === '1' })
+  const deletionSecret = process.env.ACCOUNT_DELETION_SECRET && process.env.ACCOUNT_DELETION_SECRET.length >= 32 ? process.env.ACCOUNT_DELETION_SECRET : null
+  return new PushGate({ checkSignIn: rememberingSignIns(checkSignIn), store: new PushStore(root, { nameKey }), apns, gmail, pushGate, previousPushGate, alertSecret, mailSecret, callSecret, deletionSecret, refuseUnstamped: pushGate !== null && process.env.PUSH_REFUSE_UNSTAMPED === '1' })
 }
 
 export function serve(gate, port, host = '0.0.0.0') {

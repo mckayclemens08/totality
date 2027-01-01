@@ -13,6 +13,8 @@ public enum RoomMessage: Equatable, Sendable {
     /// A Friends or Close-friends story. Its file, if any, is sealed and on the story shelf, which deletes it
     /// after a day; every device stops showing the story after 24 hours. `.delete` takes one down early.
     case story(id: UUID, kind: SocialStory.Kind, text: String, background: StoryBackground?, media: [PostMedia])
+    /// New words for a post. A version from before edits skips this and keeps showing the old words.
+    case edit(post: UUID, title: String?, body: String, tags: [String])
     /// Removes a post or a story.
     case delete(post: UUID)
     case like(post: UUID, on: Bool)
@@ -52,6 +54,7 @@ public enum RoomMessage: Equatable, Sendable {
             w = Wire(type: "article", id: id, title: title, subtitle: subtitle, body: body, tags: tags, media: media)
         case .story(let id, let kind, let text, let background, let media):
             w = Wire(type: "story", id: id, body: text, kind: kind.rawValue, background: background?.rawValue, media: media.isEmpty ? nil : media)
+        case .edit(let post, let title, let body, let tags): w = Wire(type: "edit", post: post, title: title, body: body, tags: tags)
         case .delete(let post): w = Wire(type: "delete", post: post)
         case .like(let post, let on): w = Wire(type: "like", post: post, on: on)
         case .comment(let id, let post, let parent, let body): w = Wire(type: "comment", id: id, post: post, parent: parent, body: body)
@@ -68,7 +71,7 @@ public enum RoomMessage: Equatable, Sendable {
               let audience = w.audience.flatMap(Audience.init(rawValue:)), audience.isEncrypted,
               let message = RoomMessage(text) else { return nil }
         switch message {
-        case .timeline, .post, .article, .story, .delete: return audience
+        case .timeline, .post, .article, .story, .edit, .delete: return audience
         default: return nil
         }
     }
@@ -106,6 +109,11 @@ public enum RoomMessage: Equatable, Sendable {
             if w.background != nil, background == nil { return nil }
             guard StoryLimits.problem(kind: kind, text: text, media: media, encrypted: true) == nil else { return nil }
             self = .story(id: id, kind: kind, text: text, background: background, media: media)
+        case "edit":
+            guard let post = w.post, let body = w.body,
+                  body.count <= PostLimits.body, (w.title ?? "").count <= PostLimits.title else { return nil }
+            let tags = (w.tags ?? []).filter { $0.range(of: "^[a-z0-9_]{1,30}$", options: .regularExpression) != nil }
+            self = .edit(post: post, title: (w.title?.isEmpty ?? true) ? nil : w.title, body: body, tags: Array(tags.prefix(PostTags.limit)))
         case "delete":
             guard let post = w.post else { return nil }
             self = .delete(post: post)
@@ -133,6 +141,10 @@ public struct RoomTimeline: Equatable, Sendable {
     public let audience: Audience?
     public let posts: [SocialPost]
     public let comments: [UUID: [SocialComment]]
+    /// Maps each Matrix event ID to the post UUID it created or updated, so room alerts resolve the exact post.
+    public var postByEventID: [String: UUID] = [:]
+    /// The words each edited post had before, newest first.
+    public var versions: [UUID: [PostVersion]] = [:]
     /// Posts this device couldn't open, such as ones sent before it joined.
     public let unreadable: Int
     /// The owner's stories still inside their 24 hours, oldest first.
@@ -157,7 +169,10 @@ public struct RoomTimeline: Equatable, Sendable {
         var comments: [UUID: SocialComment] = [:]
         var commentPost: [UUID: UUID] = [:]
         var commentOrder: [UUID] = []
+        var postByEventID: [String: UUID] = [:]
         var unreadable = 0
+        var versions: [UUID: [PostVersion]] = [:]
+        var editedAt: [UUID: Date] = [:]
 
         for event in history.events {
             switch event {
@@ -166,7 +181,7 @@ public struct RoomTimeline: Equatable, Sendable {
                 if owner == nil { owner = new.first { $0.value >= SharedRole.owner.rawValue }?.key }
             case .unreadable:
                 unreadable += 1
-            case .post(_, let sender, let date, let body):
+            case .post(let eventID, let sender, let date, let body):
                 guard let message = RoomMessage(body) else { continue }
                 let isOwner = (levels[sender] ?? 0) >= SharedRole.owner.rawValue && (owner == nil || owner == sender)
                 switch message {
@@ -176,6 +191,7 @@ public struct RoomTimeline: Equatable, Sendable {
                     guard isOwner, let audience, posts[id] == nil, !deleted.contains(id) else { continue }
                     // The server's time, not the one written in the post, so an author can't backdate.
                     posts[id] = SocialPost(id: id, author: sender, audience: audience, title: title, body: body, tags: tags, date: date, room: room, media: media)
+                    postByEventID[eventID] = id
                     order.append(id)
                 case .article(let id, let title, let subtitle, let body, let tags, let media):
                     guard isOwner, let audience, !deleted.contains(id), stories[id] == nil else { continue }
@@ -188,11 +204,13 @@ public struct RoomTimeline: Equatable, Sendable {
                         post.media = media
                         post.edited = true
                         posts[id] = post
+                        postByEventID[eventID] = id
                     } else {
                         var post = SocialPost(id: id, author: sender, audience: audience, title: title, body: body,
                                               tags: tags, date: date, room: room, media: media)
                         post.articleSubtitle = subtitle
                         posts[id] = post
+                        postByEventID[eventID] = id
                         order.append(id)
                     }
                 case .story(let id, let kind, let text, let background, let media):
@@ -201,6 +219,18 @@ public struct RoomTimeline: Equatable, Sendable {
                     stories[id] = SocialStory(id: id, author: sender, audience: audience, kind: kind, text: text, background: background,
                                               media: media, date: date, room: room)
                     storyOrder.append(id)
+                case .edit(let id, let title, let body, let tags):
+                    // Only the author's words change. Media, date and audience stay as posted.
+                    guard isOwner, var post = posts[id], !post.isArticle,
+                          PostLimits.problem(title: title ?? "", body: body, hasMedia: !post.media.isEmpty) == nil,
+                          title != post.title || body != post.body else { continue }
+                    versions[id, default: []].insert(PostVersion(title: post.title, body: post.body, date: editedAt[id] ?? post.date), at: 0)
+                    editedAt[id] = date
+                    post.title = title
+                    post.body = body
+                    post.tags = tags
+                    post.edited = true
+                    posts[id] = post
                 case .delete(let id):
                     guard isOwner else { continue }
                     deleted.insert(id)
@@ -239,6 +269,8 @@ public struct RoomTimeline: Equatable, Sendable {
             return post
         }.sorted { $0.date > $1.date }
         var timeline = RoomTimeline(room: room, owner: owner, audience: audience, posts: built, comments: byPost, unreadable: unreadable)
+        timeline.postByEventID = postByEventID
+        timeline.versions = versions.filter { posts[$0.key] != nil }
         timeline.stories = storyOrder.compactMap { stories[$0] }.filter { $0.isLive(at: now) }.sorted { $0.date < $1.date }
         for post in built {
             let snippet = String((post.title.flatMap { $0.isEmpty ? nil : $0 } ?? post.body).prefix(140))
@@ -303,7 +335,18 @@ public struct RoomTimeline: Equatable, Sendable {
 @MainActor
 public final class PrivatePosts {
     let rooms: any SharedRooms
-    private(set) var timelines: [String: RoomTimeline] = [:]
+    var onChange: (@MainActor () -> Void)?
+    // Membership can catch up after decryption, with exactly the same posts and event IDs.
+    private var joinedTimelines: Set<String> = []
+    private(set) var timelines: [String: RoomTimeline] = [:] {
+        didSet {
+            if timelines.keys != oldValue.keys || timelines.contains(where: { room, timeline in
+                guard let old = oldValue[room] else { return true }
+                return timeline.postByEventID != old.postByEventID || timeline.posts != old.posts
+                    || timeline.comments != old.comments
+            }) { onChange?() }
+        }
+    }
 
     public init(rooms: any SharedRooms) {
         self.rooms = rooms
@@ -323,6 +366,11 @@ public final class PrivatePosts {
             // A room nobody you follow owns, or one with no audience, isn't a timeline: leave it be.
             guard let owner = timeline.owner, timeline.audience != nil, owner == me || following.contains(owner) else { continue }
             found[room] = timeline
+        }
+        let joined = Set(found.keys.filter { rooms.localMembership(in: $0, for: me) == true })
+        if joined != joinedTimelines {
+            joinedTimelines = joined
+            onChange?()
         }
         timelines = found
         return found.values.sorted { $0.room < $1.room }
@@ -488,6 +536,16 @@ public final class PrivatePosts {
         try await rooms.post(RoomMessage.delete(post: story.id).encoded(for: story.audience), to: room)
     }
 
+    /// New words go to the room the post is already in, and nowhere else.
+    func edit(_ post: SocialPost, title: String?, body: String, tags: [String]) async throws {
+        guard let room = post.room else { throw SocialError.offline }
+        try await rooms.post(RoomMessage.edit(post: post.id, title: title, body: body, tags: tags).encoded(for: post.audience), to: room)
+    }
+
+    func versions(of post: SocialPost) -> [PostVersion] {
+        post.room.flatMap { timelines[$0]?.versions[post.id] } ?? []
+    }
+
     public func delete(_ post: SocialPost) async throws {
         guard let room = post.room else { return }
         try await rooms.post(RoomMessage.delete(post: post.id).encoded(for: post.audience), to: room)
@@ -498,9 +556,42 @@ public final class PrivatePosts {
         try await rooms.post(RoomMessage.like(post: post.id, on: liked).encoded, to: room)
     }
 
-    public func comment(_ body: String, on post: SocialPost, replyingTo parent: UUID?) async throws {
+    public func comment(_ body: String, on post: SocialPost, replyingTo parent: UUID?, id: UUID = UUID()) async throws {
         guard let room = post.room else { return }
-        try await rooms.post(RoomMessage.comment(id: UUID(), post: post.id, parent: parent, body: body).encoded, to: room)
+        try await rooms.post(RoomMessage.comment(id: id, post: post.id, parent: parent, body: body).encoded, to: room)
+    }
+
+    func deleteComment(_ id: UUID, on post: SocialPost) async throws {
+        guard let room = post.room else { throw SocialError.offline }
+        try await rooms.post(RoomMessage.uncomment(id: id).encoded, to: room)
+    }
+
+    /// Whether this person may still see the room, asked of the transport. Nil when it isn't known yet.
+    func stillIn(_ room: String) async throws -> Bool? {
+        guard let me = await rooms.ownUsername else { return nil }
+        if rooms.localMembership(in: room, for: me) == false { return false }
+        guard try await rooms.historyForAccessCheck(of: room).isEncrypted else { return false }
+        return rooms.localMembership(in: room, for: me)
+    }
+
+    /// Whether your post or comment with this ID has already reached the room.
+    func reached(_ id: UUID, room: String) async throws -> Bool {
+        guard let me = await rooms.ownUsername else { return false }
+        return try await rooms.history(of: room).events.contains {
+            // Matrix event IDs begin with $, unlike a local echo's transaction ID.
+            guard case .post(let eventID, let sender, _, let body) = $0, eventID.hasPrefix("$"), sender == me else { return false }
+            switch RoomMessage(body) {
+            case .post(let found, _, _, _, _, _), .comment(let found, _, _, _): return found == id
+            default: return false
+            }
+        }
+    }
+
+    /// The same, for a post whose room isn't written down: any of your rooms for that audience.
+    func reached(_ id: UUID, audience: Audience) async throws -> Bool {
+        guard let me = await rooms.ownUsername else { return false }
+        for room in try await ownRooms(audience, me: me) where try await reached(id, room: room) { return true }
+        return false
     }
 
     public func comments(on post: SocialPost) -> [SocialComment] {

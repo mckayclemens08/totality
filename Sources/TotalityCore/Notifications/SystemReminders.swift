@@ -26,6 +26,7 @@ public protocol ReminderScheduler: Sendable {
 }
 
 /// Decision B6: priority order when iOS's 64 pending-alert limit is full.
+/// Canonical single source of truth shared by `PendingAlertBudget` and `AlertBudget` (NOTE-08, BG-05).
 public enum AlertPriority: Int, Comparable, Sendable, CaseIterable {
     case clockAlarm = 0
     case calendar = 1
@@ -48,10 +49,29 @@ public enum AlertPriority: Int, Comparable, Sendable, CaseIterable {
         if identifier.hasPrefix("ask.") || identifier.hasPrefix("ai.") { return .askReminder }
         return .other
     }
+
+    /// Maps a module directly to its B6 alert priority.
+    public static func forModule(_ module: ModuleID) -> Self {
+        switch module {
+        case .clock: .clockAlarm
+        case .calendar: .calendar
+        case .tasks, .reader, .messages, .mail, .social: .tasks
+        case .health: .health
+        case .ai: .askReminder
+        default: .other
+        }
+    }
 }
 
 public enum PendingAlertBudget {
     public static let systemLimit = 64
+
+    /// Allocation result exposing both scheduled reminders and how many had to wait (NOTE-08).
+    public struct Allocation: Equatable, Sendable {
+        public let scheduled: [PlannedReminder]
+        public let deferred: [PlannedReminder]
+        public var deferredCount: Int { deferred.count }
+    }
 
     public static func available(replacing prefix: String, pending: [String]) -> Int {
         guard !prefix.isEmpty else { return 0 }
@@ -78,24 +98,99 @@ public enum PendingAlertBudget {
             .prefix(over).map(\.identifier)
     }
 
-    /// Call before adding `count` alerts under `prefix`. iOS drops what's past its limit without saying
-    /// which, so the lower-priority ones give way here. Their modules plan them again on the next refresh.
-    public static func makeRoom(
-        for count: Int, prefix: String, backend: any NotificationCenterBackend = DefaultNotificationCenterBackend.shared
-    ) async {
-        guard count > 0 else { return }
-        backend.removePending(identifiers: evictions(for: count, prefix: prefix, pending: await backend.pendingRequests()))
+    private final class EvictionTracker: @unchecked Sendable {
+        private let lock = NSLock()
+        private var counts: [String: Int] = [:]
+
+        func count(for prefix: String) -> Int {
+            lock.withLock { counts[prefix] ?? 0 }
+        }
+
+        func clear(for prefix: String) {
+            lock.withLock { _ = counts.removeValue(forKey: prefix) }
+        }
+
+        func reset() {
+            lock.withLock { counts.removeAll() }
+        }
+
+        func record(_ evicted: [String]) -> [String: Int] {
+            lock.withLock {
+                var deltas: [String: Int] = [:]
+                for id in evicted {
+                    let owner = PendingAlertBudget.ownerPrefix(for: id)
+                    counts[owner, default: 0] += 1
+                    deltas[owner, default: 0] += 1
+                }
+                return deltas
+            }
+        }
     }
 
-    /// Keeps up to `limit` reminders ordered by B6 priority first, then earliest fireDate.
-    public static func prioritize(_ reminders: [PlannedReminder], limit: Int = systemLimit) -> [PlannedReminder] {
-        guard limit > 0 else { return [] }
-        return reminders.sorted { lhs, rhs in
+    private static let evictionsTracker = EvictionTracker()
+
+    /// Best-effort owner prefix for tracking evicted alerts across modules (NOTE-08).
+    public static func ownerPrefix(for identifier: String) -> String {
+        for known in ["clock.", "alarm.", "calendar.", "groupCalendar.", "tasks.", "task.", "health.", "ask.", "ai.", RemindMe.prefix, NotificationHub.snoozePrefix] {
+            if identifier.hasPrefix(known) { return known }
+        }
+        return identifier.split(separator: ".").first.map { "\($0)." } ?? "other."
+    }
+
+    public static func evictedCount(for prefix: String) -> Int {
+        evictionsTracker.count(for: prefix)
+    }
+
+    public static func clearEvicted(for prefix: String) {
+        evictionsTracker.clear(for: prefix)
+    }
+
+    public static func resetEvictions() {
+        evictionsTracker.reset()
+    }
+
+    /// Call before adding `count` alerts under `prefix`. iOS drops what's past its limit without saying
+    /// which, so the lower-priority ones give way here, and their owners' deferred counts update immediately.
+    @discardableResult
+    public static func makeRoom(
+        for count: Int, prefix: String, backend: any NotificationCenterBackend = DefaultNotificationCenterBackend.shared,
+        onEvicted: (@MainActor @Sendable ([String: Int]) -> Void)? = nil
+    ) async -> [String] {
+        guard count > 0 else { return [] }
+        let evicted = evictions(for: count, prefix: prefix, pending: await backend.pendingRequests())
+        guard !evicted.isEmpty else { return [] }
+        backend.removePending(identifiers: evicted)
+        let deltas = evictionsTracker.record(evicted)
+        if let onEvicted {
+            await onEvicted(deltas)
+        } else {
+            await MainActor.run {
+                for (owner, delta) in deltas {
+                    NotificationHub.shared.recordDeferredCount(prefix: owner, count: NotificationHub.shared.deferredByPrefix[owner, default: 0] + delta)
+                }
+            }
+        }
+        return evicted
+    }
+
+    /// Allocates reminders by B6 priority first, then earliest fireDate, returning both scheduled and deferred lists.
+    public static func allocate(_ reminders: [PlannedReminder], limit: Int = systemLimit) -> Allocation {
+        let cap = max(0, limit)
+        let sorted = reminders.sorted { lhs, rhs in
             let lp = AlertPriority.forIdentifier(lhs.id)
             let rp = AlertPriority.forIdentifier(rhs.id)
             if lp != rp { return lp < rp }
             return lhs.fireDate < rhs.fireDate
-        }.prefix(limit).map { $0 }
+        }
+        return Allocation(
+            scheduled: Array(sorted.prefix(cap)),
+            deferred: Array(sorted.dropFirst(cap))
+        )
+    }
+
+    /// Keeps up to `limit` reminders ordered by B6 priority first, then earliest fireDate.
+    public static func prioritize(_ reminders: [PlannedReminder], limit: Int = systemLimit) -> [PlannedReminder] {
+        allocate(reminders, limit: limit).scheduled
     }
 }
 
@@ -332,7 +427,13 @@ public struct SystemReminders: ReminderScheduler {
         }
         guard stillOwner, allowedNow else { return }
         let available = PendingAlertBudget.available(replacing: prefix, pending: pending.map(\.identifier))
-        let selected = Self.eligible(reminders, prefix: prefix, room: available, now: now())
+        let allocation = PendingAlertBudget.allocate(
+            Self.eligible(reminders, prefix: prefix, room: max(available, reminders.count), now: now()),
+            limit: available
+        )
+        let selected = allocation.scheduled
+        PendingAlertBudget.clearEvicted(for: prefix)
+        await MainActor.run { hubProvider().recordDeferredCount(prefix: prefix, count: allocation.deferredCount) }
         await PendingAlertBudget.makeRoom(for: selected.count, prefix: prefix, backend: backend)
         for reminder in selected {
             let preAddAllowed = await MainActor.run {

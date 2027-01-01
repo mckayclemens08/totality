@@ -14,10 +14,14 @@ struct ContactRow: View {
     var body: some View {
         let theme = Theme.current
         HStack(spacing: Space.s3) {
-            PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s6 + Space.s1)
+            if card.photo == nil, card.username == nil, !card.company.isEmpty {
+                TileIconSquare("person", color: theme.textTertiary.color, size: Metric.groupFace)
+            } else {
+                PersonFace(photo: card.photo, name: card.shownName, diameter: Metric.groupFace)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 Text(card.shownName)
-                    .font(Typeface.body)
+                    .font(Typeface.callout.weight(.semibold))
                     .foregroundStyle(theme.textPrimary.color)
                     .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 if !summary.text.isEmpty {
@@ -28,12 +32,6 @@ struct ContactRow: View {
                 }
             }
             Spacer(minLength: 0)
-            if card.isFavourite {
-                Image(systemName: "star.fill")
-                    .font(Typeface.micro)
-                    .foregroundStyle(theme.accent.color)
-                    .accessibilityLabel("Favourite")
-            }
             Image(systemName: "chevron.right")
                 .font(Typeface.caption.weight(.semibold))
                 .foregroundStyle(theme.textSecondary.color)
@@ -42,38 +40,6 @@ struct ContactRow: View {
         .frame(minHeight: Space.s7 + Space.s1)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// The favourites, four across, in a labelled glass tile as on the canvas.
-struct FavouritesRow: View {
-    let cards: [ContactCard]
-    let onOpen: (ContactCard) -> Void
-
-    var body: some View {
-        let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s3) {
-            SectionLetter(text: "Favorites")
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s2), count: 4), spacing: Space.s4) {
-                ForEach(cards) { card in
-                    Button { onOpen(card) } label: {
-                        VStack(spacing: Space.s2) {
-                            PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s7 + Space.s1 + Space.s1 / 2)
-                            Text(card.shortName)
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(SoftPress())
-                    .accessibilityLabel(card.shownName)
-                }
-            }
-        }
-        .padding(Space.s4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 }
 
@@ -90,75 +56,83 @@ struct SectionLetter: View {
     }
 }
 
-/// The canvas's search box at the top of the list. It opens the search sheet, so it's a button that
-/// looks like the raised field, not a field.
-struct SearchBoxButton: View {
-    let action: () -> Void
+struct DuplicateBanner: View {
+    let name: String
+    let merge: () -> Void
 
     var body: some View {
         let theme = Theme.current
-        Button(action: action) {
-            HStack(spacing: Space.s3) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(theme.textSecondary.color)
-                    .accessibilityHidden(true)
-                placeholder("Search")
-                    .font(Typeface.body)
-                Spacer(minLength: 0)
-            }
-            .raisedField()
-            .contentShape(Rectangle())
+        SideBySide(alignment: .center, spacing: Space.s2) {
+            Image(systemName: "person.2")
+                .foregroundStyle(theme.gold.color)
+                .accessibilityHidden(true)
+            Text("\(name) is here twice")
+                .font(Typeface.callout.weight(.semibold))
+                .foregroundStyle(theme.textPrimary.color)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HeaderPill("Merge", action: merge)
+                .fixedSize()
         }
-        .buttonStyle(SoftPress())
-        .accessibilityLabel("Search contacts")
+        .padding(.vertical, Space.s3)
+        .padding(.horizontal, Space.s4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 }
 
-/// "Priya Patel's birthday is Sunday", on the soft accent wash.
+/// Opens the next birthday’s card.
 struct BirthdayBanner: View {
     let upcoming: Birthdays.Upcoming
-    let calendar: Calendar
+    let detail: String
 
     var body: some View {
         let theme = Theme.current
-        HStack(spacing: Space.s3) {
-            Image(systemName: "birthday.cake")
+        SideBySide(alignment: .center) {
+            Text("🎂")
                 .font(Typeface.title)
                 .foregroundStyle(theme.accent.color)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
-                Text(Birthdays.headline(upcoming, in: calendar))
+                Text("\(upcoming.card.shortName)’s birthday")
                     .font(Typeface.callout.weight(.semibold))
                     .foregroundStyle(theme.textPrimary.color)
-                Text(Birthdays.detail(upcoming, in: calendar))
+                Text(detail)
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
             }
-            Spacer(minLength: 0)
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "chevron.right").font(Typeface.caption).accessibilityHidden(true)
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)
-        .background(RoundedRectangle(cornerRadius: Radius.md, style: .continuous).fill(theme.highlight.color))
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }
 
-/// All, then each label. The chosen one is the group that Mail all writes to.
+/// Favorites, then each label. The chosen one is the group that Mail all writes to.
 struct LabelPills: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let labels: [String]
+    let hasFavorites: Bool
     @Binding var selection: String?
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Space.s2) {
-                FilterPill("All", isSelected: selection == nil) { withMotion(Motion.snappy) { selection = nil } }
+                HeaderPill(hasFavorites ? "Favorites" : "All", systemImage: hasFavorites ? "star" : nil,
+                           isProminent: selection == nil) { withMotion(Motion.snappy) { selection = nil } }
+                    .accessibilityAddTraits(selection == nil ? .isSelected : [])
                 ForEach(labels, id: \.self) { label in
                     FilterPill(label, isSelected: selection == label) { withMotion(Motion.snappy) { selection = label } }
                 }
             }
-            .padding(.vertical, Space.s2)
         }
-        .scrollClipDisabled()
+        .scrollClipDisabled(!typeSize.isAccessibilitySize)
     }
 }
 
@@ -209,7 +183,7 @@ struct NoticeLine: View {
 /// ciphertext (rule 5).
 struct PrivacyLine: View {
     var body: some View {
-        Label("Your contacts are end-to-end encrypted. Your call history is encrypted on this iPhone and never uploaded.", systemImage: "lock")
+        Label("Your contacts and call history are end-to-end encrypted and sync across your devices.", systemImage: "lock")
             .labelStyle(.snug)
             .font(Typeface.micro)
             .foregroundStyle(Theme.current.textSecondary.color)
@@ -264,6 +238,27 @@ extension View {
         }
         #else
         self
+        #endif
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func contactPage<Item: Identifiable, Page: View>(item: Binding<Item?>,
+                                                     @ViewBuilder content: @escaping (Item) -> Page) -> some View {
+        #if os(iOS)
+        fullScreenCover(item: item, content: content)
+        #else
+        sheet(item: item, content: content)
+        #endif
+    }
+
+    @ViewBuilder
+    func contactPage<Page: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Page) -> some View {
+        #if os(iOS)
+        fullScreenCover(isPresented: isPresented, content: content)
+        #else
+        sheet(isPresented: isPresented, content: content)
         #endif
     }
 }

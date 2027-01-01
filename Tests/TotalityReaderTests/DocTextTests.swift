@@ -144,6 +144,16 @@ import Testing
         #expect(DocText(markdown: doc.markdown) == doc)
     }
 
+    @Test("Malformed web links stay literal alongside system links without slashes")
+    func slashlessLinks() {
+        let prefix = "[guide](http:trail) "
+        for address in ["MAILTO:guide@example.org", "tel:123", "maps:trail"] {
+            let doc = DocText(markdown: prefix + "[contact](\(address))")
+            #expect(doc.paragraphs.first?.text == prefix + "contact")
+            #expect(doc.paragraphs.first?.runs.last?.link == URL(string: address))
+        }
+    }
+
     @Test("Hostile lines stay quick", arguments: [
         String(repeating: "[a](", count: 40_000), String(repeating: "[", count: 200_000),
         String(repeating: "[a](http:", count: 20_000) + String(repeating: ")", count: 20_000), String(repeating: "*", count: 200_000),

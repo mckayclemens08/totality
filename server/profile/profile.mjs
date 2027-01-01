@@ -4,7 +4,7 @@
 // device's own sign-in, so it holds nothing it couldn't read anyway and can't be told what to say. The
 // username always comes from the account, never from the request. Only the name, photo, and bio are kept,
 // all of which are public already. Nothing here logs a request.
-import { createHash } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
@@ -94,23 +94,28 @@ export const homePage = () => page('Totality', `<h1>Totality</h1>
 <p><a href="/privacy">Privacy policy</a></p>`, { kind: 'doc', indexed: true })
 
 /** What Totality keeps and where. Every line has to be literally true of the code. */
-export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy policy</h1>
-<p class="lead">Last updated 26 December 2026. This covers the Totality app, the website at app.usetotality.com, and Totality's servers at usetotality.com.</p>
+export const privacyPage = (live = false) => page('Totality privacy policy', `<h1>Privacy policy</h1>
+<p class="lead">Updated 31 December 2026, and in effect from the app release that comes with it. This covers the Totality app, the website at app.usetotality.com, and Totality's servers at usetotality.com.</p>
 
 <h2>The short version</h2>
 <ul>
-<li>Your private content is encrypted on your device before it's uploaded. Totality's servers hold it sealed and can't read it.</li>
+<li>Your private content (messages, private files, photos, notes, journal, tasks, calendar, health, contacts, hikes, and your own music files) is encrypted on your device before it's uploaded. Totality's servers hold it sealed and can't read it. People you share something with can read it.</li>
+<li>Some things aren't sealed: public posts and profiles, outside email while it passes through, ${live ? 'public group listings, ' : ''}pages you publish, and form answers until your phone adds them.</li>
 <li>Social posts you share with Everyone are public. They're stored readable on Totality's server, so other people can see them and For You can rank them. Friends and Close-friends posts are end-to-end encrypted.</li>
 <li>There are no ads, no analytics, and no tracking, and nothing is sold or shared for marketing.</li>
 <li>Gmail, iCloud, and the Google services you connect are reached from your device straight to Google or Apple. Totality's servers never see that mail. Anything else from them that syncs, your sign-in included, reaches the servers only sealed, where they can't read it.</li>
 </ul>
+
+<h2>What our servers still know</h2>
+<p>Sealing hides what's inside, not everything around it. The servers know which account owns each sealed thing, what kind it is, how big it is, and when it changed. For messages and calls they know who is talking with whom and when. For groups they know who is in each room.</p>
 
 <h2>Your account</h2>
 <p>An account is a username and a password. Totality doesn't ask for an email address or a phone number. Your password goes over HTTPS only to the account server, which keeps a one-way hash of it. The app never stores it, and it's never used to encrypt anything.</p>
 <p>The account server also keeps your profile (your username, and the name, bio, and photo you choose to add), the people you've added or blocked, and the devices and browsers you've signed in on, with a name like "Safari on Mac" and when each was last used. Other people signed in to Totality can see your username, name, bio, and photo, so they can find you. Your profile photo isn't encrypted, and anyone who has its link can open it.</p>
 
 <h2>What you keep in Totality</h2>
-<p>Private things like Reader documents, calendar events, tasks, bookmarks, photos, and mail settings are encrypted on your device before upload. The servers keep the sealed copy and what's needed to sync it: an ID, which kind of thing it is, which account it belongs to, its size, and when it changed. The keys stay on your devices. A backup of them is kept on the server, sealed with a recovery key that only you have.</p>
+<p>Private things like Reader documents, calendar events, tasks, bookmarks, photos, and mail settings are encrypted on your device before upload. The servers keep the sealed copy and what's needed to sync it: an ID, which kind of thing it is, which account it belongs to, its size, and when it changed. A copy of your keys is kept on the server, sealed with your recovery key, so the server can't open it.</p>
+<p>Your iPhone makes the recovery key and keeps it in its Keychain, and in iCloud Keychain, which Apple encrypts, if you have that on. Totality's servers don't get it. To let you set a new password with it, the account server keeps a matching check that opens nothing. If you lose the recovery key and all your devices, nobody can get your things back. If you turn on two-step sign-in, the account server keeps what it needs to check your codes.</p>
 
 <h2>Social</h2>
 <p>When you post in Social, you choose who it's for: Everyone, Friends (people you follow who follow you back), or Close friends (a list you choose).</p>
@@ -122,6 +127,9 @@ export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy po
 <p>For You is Totality's own ranking. It looks only at public posts from the last 30 days, and only at what happens inside Social: how new a post is, how many likes and comments it has, whether people you follow follow its author, the tags of posts you've liked, and the tags of posts you said Not interested to. It never shows you your own posts or people you've muted, and each post in it says why it's there. Friends and Close-friends posts are never used for ranking.</p>
 <p>To work, For You remembers which posts it has already shown you and which you said Not interested to. That list, the posts you save, and the people you mute are stored on the server unencrypted. Only you can see them in Totality, and nobody else is told.</p>
 
+${live ? `<h2>Public groups</h2>
+<p>A group you choose to make public has a listing that isn't encrypted: its name, description, picture, number of members, and an invite link if someone adds one. People signed in to Totality can find it. What's said and kept inside the group stays end-to-end encrypted.</p>` : ''}
+
 <h2>Blocking, muting, and reports</h2>
 <p>Blocking someone in Social or Messages works across Totality: you stop following each other, neither of you sees the other's posts, likes, comments, or follows, their messages don't reach you, mail from their Totality address goes to Spam, and they aren't told. Muting hides someone's posts from your feeds without telling them.</p>
 <p>You can report a person, a post, or a comment. A report holds who sent it, who it's about, the public post or comment it's about if there is one, the reason you picked, and when. Reports are stored readable on the server and go to Totality's moderator, who for now is the person who runs Totality. The person you report can't see your report. Friends and Close-friends posts are end-to-end encrypted, so a report about one gives the moderator only the person and the reason, never the post. Nothing deletes reports on a timer: each one is kept until the moderator deletes it.</p>
@@ -131,14 +139,19 @@ export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy po
 <p>Deleting a Friends or Close-friends post tells everyone in that room to remove it, and their apps stop showing it. The encrypted copy stays on the Matrix server, which can't read it, and anyone who already saw the post may have kept a copy.</p>
 <h2>Backups</h2>
 <p>Every night the server makes a backup, so an accident can't wipe out what people keep in Totality. It holds the account database, messages, files, and mailboxes. The account database, with usernames, profiles, public posts, and hashed passwords, is sealed with a key that isn't kept on any of Totality's servers. Your private content stays sealed to your own key there too, so nobody can read it from a backup. The last seven nights are kept, so something you delete is gone from Totality right away and from the backups about a week later.</p>
-<h2>Deleting your account, and contact</h2>
-<p>The app can't delete a whole account yet. Until it can, email mckay_clemens@usetotality.com, from Totality Mail or from anywhere else, to have your account and its data deleted, or with any question about privacy.</p>
+<h2>Taking your things with you</h2>
+<p>You can save copies from inside the app: Reader documents, hikes, your food diary and workouts, a group, and Ask's activity log. There's no one button that saves everything yet.</p>
+
+${live ? `<h2>Deleting your account, and contact</h2>
+<p>You can delete your account in the app, under Account. Groups you own need a new owner first. You then have 7 days to cancel. After that, your files, mail, posts, profile, and address are deleted from Totality's servers, and from the backups about a week later. Messages you sent stay, still sealed, in the chats of the people you sent them to. Nobody else can take your username. Reports you made go with your account, and reports about you are kept until the moderator deletes them, but no longer point to you.</p>` : '<h2>Contact</h2>'}
+<p>Deleting, or turning a feature off, doesn't undo what was already sent. Other people keep their copies of messages and mail, and other companies keep what they were sent under their own rules. With any question about privacy, email mckay_clemens@usetotality.com, from Totality Mail or from anywhere else.</p>
 
 <h2>Messages</h2>
-<p>Messages, the photos and videos sent in them, group chats, and shared task lists go through Totality's Matrix server and are end-to-end encrypted, so the server can't read them. It does know which accounts are in a conversation and when messages are sent, because it has to deliver them.</p>
+<p>Messages, the photos and videos sent in them, group chats, and shared task lists go through Totality's Matrix server and are end-to-end encrypted, so the server can't read them. It does know which accounts are in a conversation, when messages are sent, and how big they are, because it has to deliver them.</p>
+<p>Calls are encrypted between the phones. In a direct call, each phone can learn the other's internet address. Some calls go through a relay run by Cloudflare, which gets both phones' addresses, never the sound or picture.</p>
 
 <h2>Totality Mail</h2>
-<p>Every account has an address at usetotality.com. Mail between Totality accounts is sealed end to end. Mail from outside Totality arrives readable, as all email does. The mail server checks it for spam and holds it in memory for a moment, then seals it to your key before it's written anywhere. Mail you send to an outside address has to reach the other side readable, so it passes through Cloudflare's email service unsealed. Neither step keeps a log of the mail.</p>
+<p>Every account has an address at usetotality.com. Mail between Totality accounts is sealed end to end. Mail from outside Totality arrives readable, as all email does. The mail server checks it for spam and holds it in memory for a moment, then seals it to your key before it's written anywhere. Mail you send to an outside address has to reach the other side readable, so it passes through Cloudflare's email service unsealed. Mail from outside also comes in through Cloudflare's email service. Totality keeps no log of it. Cloudflare can keep its own record of who sent mail to whom and when. A calendar invitation you send to someone outside Totality is an ordinary email, which they and their mail company can read. Pictures in an email load from the sender's servers only when you choose to show them, once or always, and then the sender can see your internet address and that you looked.</p>
 
 <h2>Gmail and iCloud</h2>
 <p>When you add a Gmail or iCloud account, your device connects to it directly. Gmail uses Google sign-in, and iCloud uses an app-specific password. The sign-in is kept in your device's Keychain. So the account works on your other devices too, a copy of the sign-in syncs sealed with your key, which Totality's servers can't open. Mail downloaded from these accounts is stored encrypted on that device only, and isn't uploaded to Totality's servers.</p>
@@ -164,17 +177,36 @@ export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy po
 <h2>Web search</h2>
 <p>Searches go through Totality's own search gateway, which passes them to search engines without your account or address attached. Neither the gateway nor the search service logs what you search for.</p>
 
+<h2>Other companies, and what each one gets</h2>
+<p>Your device talks to these directly unless it says "through our server". Each can see your internet address when it's reached directly.</p>
+<ul>
+<li>Apple: wakes your phone for alerts. Gives weather and Apple Music what they need for your area, searches, and what you play. Apple Maps gets places you look up, draws trail maps, and for "Leave by" gets your location and the event's place.</li>
+<li>Open-Meteo: your area, or a city you type, for the forecast and air quality. The website sends your rough location to it too.</li>
+<li>National Weather Service: your rough location in the United States, for weather warnings.</li>
+<li>OpenStreetMap: the area you look for trails in, sent to public servers that search its map.</li>
+<li>Wikidata: words you type to search for a news publisher. GDELT: words you search news for, and topics you follow.</li>
+<li>News publishers, such as the BBC, NPR, and the USGS: that your device asked for their stories and pictures.</li>
+<li>Google: what you do with Gmail, Calendar, Photos, and Drive once you connect them.</li>
+<li>iCloud Mail: your device reaches your mailbox directly once you connect it.</li>
+<li>Spotify and YouTube: your sign-in there if you give one, and what you search and play. A music server of your own gets your sign-in for it and what you ask it to play.</li>
+<li>Bluesky, for now: posts from Bluesky show in Social unless you turn them off, so your device asks Bluesky for them. If you connect a Bluesky account, Bluesky also gets what you like, repost, follow, or reply to there.</li>
+<li>Open Food Facts and USDA: foods and barcodes you look up, through our server, without your name.</li>
+<li>Search services, such as Bing, Brave, and Wikipedia: your web searches, through our server. DuckDuckGo gets a search only if you tap to search on its site.</li>
+<li>Hugging Face: sends you the Ask model when you tap Download. What you ask Ask, and your history with it, stays on your phone, and dictation is done there too.</li>
+<li>Websites you open see your internet address, as with any browser.</li>
+</ul>
+
 <h2>Where it's kept</h2>
-<p>Totality's servers run on Supabase (the account, profile photos, public Social posts, and sealed sync data), Oracle Cloud (messages, Friends and Close-friends posts, mail, and sealed files), and Cloudflare (the connection to those servers, the website, and email delivery). Each of them holds only what's described above.</p>
+<p>Totality's servers run on Supabase (the account, profile photos, public Social posts, and sealed sync data) and Oracle Cloud (messages, Friends and Close-friends posts, mail, sealed files, and the photos and videos of public posts, which aren't sealed). Cloudflare carries the connection to our server, hosts the website, carries outside email in and out, checks that a public form is being filled in by a person, and relays some calls. Because connections to our server pass through Cloudflare, it can see what isn't sealed as it passes.</p>
 
 <h2>Changes</h2>
 <p>If this policy changes, the date at the top changes with it.</p>`, { kind: 'doc', indexed: true })
 
 /** The page for one card. Every piece of it that a person typed is escaped. */
-export function profilePage(username, card, photoBase) {
+export function profilePage(username, card) {
   const shown = card.name ?? `@${username}`
   const photo = card.photo
-    ? `<img class="photo" src="${escapeHTML(`${photoBase}/${card.photo}`)}" alt="">`
+    ? `<img class="photo" src="/@${escapeHTML(username)}/photo" alt="">`
     : `<div class="photo blank" aria-hidden="true">&#9679;</div>`
   return page(`${shown} on Totality`,
     photo +
@@ -208,32 +240,76 @@ export class Cards {
   }
 
   async remove(username) { await rm(this.path(username), { force: true }) }
+
+  async removeAndVerify(username) {
+    await rm(this.path(username), { force: true })
+    if ((await this.read(username)) !== null) throw new Error('profile card remains')
+    return { deleted: true, store: 'profile', username }
+  }
 }
 
 /** No sockets in here, so every rule can be tested. `checkSignIn(token)` returns an account or null and
  *  throws if it can't tell. `readProfile(token, account)` returns the row the owner's sign-in can read. */
 export class Profiles {
-  constructor({ checkSignIn, readProfile, cards, photoBase, photoOrigin }) {
-    Object.assign(this, { checkSignIn, readProfile, cards, photoBase, photoOrigin })
+  constructor({ checkSignIn, readProfile, readPhoto, cards, live = false, deletionSecret = null }) {
+    Object.assign(this, { checkSignIn, readProfile, readPhoto, cards, live, deletionSecret })
   }
 
-  async respond(method, url, authorization) {
+  deletionAuthorized(authorization) {
+    const token = /^Bearer ([A-Za-z0-9._-]{1,4096})$/.exec(authorization ?? '')?.[1]
+    if (!this.deletionSecret || this.deletionSecret.length < 32 || !token) return false
+    const left = Buffer.from(token)
+    const right = Buffer.from(this.deletionSecret)
+    return left.length === right.length && timingSafeEqual(left, right)
+  }
+
+  /** The photo of a page that is up. A new photo has a new key, so an unchanged key needs no fetch. */
+  async photo(key, ifNoneMatch) {
+    const reply = { status: 200, body: Buffer.alloc(0), type: 'image/jpeg' }
+    const missing = json(404, { error: 'not found' })
+    if (!key) return missing
+    const known = revalidated(reply, key, ifNoneMatch)
+    if (known.status === 304) return known
+    let body
+    try { body = await this.readPhoto(key) } catch { return json(503, { error: 'busy' }) }
+    return body ? { ...known, body } : missing
+  }
+
+  async respond(method, url, authorization, ifNoneMatch) {
     const path = new URL(url ?? '/', 'http://local').pathname
     if (path === '/profile/health') return json(200, { ok: true })
+    const adminCard = /^\/profile\/admin\/cards\/([^/]+)$/.exec(path)?.[1]
+    if (adminCard !== undefined) {
+      if (!this.deletionSecret || this.deletionSecret.length < 32) return json(404, { error: 'not found' })
+      if (method !== 'DELETE') return json(405, { error: 'method' })
+      if (!this.deletionAuthorized(authorization)) return json(401, { error: 'sign in' })
+      const username = adminCard.toLowerCase()
+      if (!USERNAME.test(username)) return json(400, { error: 'invalid username' })
+      try {
+        return json(200, await this.cards.removeAndVerify(username))
+      } catch {
+        return json(503, { error: 'busy' })
+      }
+    }
 
-    const fixed = { '/': homePage, '/privacy': privacyPage }[path]
+    const fixed = { '/': homePage, '/privacy': () => privacyPage(this.live) }[path]
     if (fixed) {
       if (method !== 'GET' && method !== 'HEAD') return json(405, { error: 'method' })
       return { status: 200, body: Buffer.from(fixed()), type: 'text/html; charset=utf-8', headers: pageHeaders("'none'"), cache: 'public, max-age=300' }
     }
 
-    const shown = /^\/@([A-Za-z0-9_]{3,24})$/.exec(path)
+    const shown = /^\/@([A-Za-z0-9_]{3,24})(\/photo)?$/.exec(path)
     if (shown) {
       if (method !== 'GET' && method !== 'HEAD') return json(405, { error: 'method' })
       const username = shown[1].toLowerCase()
       const card = USERNAME.test(username) ? await this.cards.read(username) : null
-      const body = Buffer.from(card ? profilePage(username, card, this.photoBase) : missingPage())
-      return { status: card ? 200 : 404, body, type: 'text/html; charset=utf-8', headers: pageHeaders(this.photoOrigin), cache: card ? 'public, max-age=60' : 'no-store' }
+      // The photo comes through here, so it goes when the page goes.
+      if (shown[2]) return this.photo(card?.photo, ifNoneMatch)
+      const html = card ? profilePage(username, card) : missingPage()
+      const page = { status: 200, body: Buffer.from(html), type: 'text/html; charset=utf-8', headers: pageHeaders("'self'") }
+      // Nothing about a profile that can be taken down is served without asking here first.
+      if (!card) return { ...page, status: 404, cache: 'no-store' }
+      return revalidated(page, html, ifNoneMatch)
     }
 
     const action = /^\/profile\/(publish|unpublish|mine)$/.exec(path)?.[1]
@@ -258,6 +334,14 @@ export class Profiles {
     await this.cards.write(account.name, card)
     return json(200, { published: true })
   }
+}
+
+/** `reply` marked to be checked again every time, or an empty 304 when the asker's copy is still right. */
+function revalidated(reply, of, ifNoneMatch) {
+  const etag = `"${createHash('sha256').update(of).digest('base64url')}"`
+  const answer = { ...reply, cache: 'no-cache', headers: { ...reply.headers, ETag: etag } }
+  const same = (ifNoneMatch ?? '').split(',').some((tag) => tag.trim().replace(/^W\//, '') === etag)
+  return same ? { ...answer, status: 304, body: Buffer.alloc(0) } : answer
 }
 
 function json(status, value) {
@@ -288,8 +372,16 @@ function liveProfiles() {
   return new Profiles({
     checkSignIn, readProfile,
     cards: new Cards(process.env.PROFILE_ROOT ?? '/var/lib/totality-profiles'),
-    photoBase: `${supabase}/storage/v1/object/public/avatars`,
-    photoOrigin: new URL(supabase).origin,
+    readPhoto: async (key) => {
+      const reply = await fetch(`${supabase}/storage/v1/object/public/avatars/${key}`, { signal: AbortSignal.timeout(6_000) })
+      if (reply.status >= 400 && reply.status < 500) return null
+      if (!reply.ok) throw new Error('photo unavailable')
+      return Buffer.from(await reply.arrayBuffer())
+    },
+    live: process.env.DELETION_AND_GROUPS_LIVE === 'true',
+    deletionSecret: process.env.ACCOUNT_DELETION_SECRET && process.env.ACCOUNT_DELETION_SECRET.length >= 32
+      ? process.env.ACCOUNT_DELETION_SECRET
+      : null,
   })
 }
 
@@ -297,7 +389,7 @@ export function serve(profiles, port) {
   const server = createServer(async (request, response) => {
     // Nothing is read from a request body, so nothing is accepted in one.
     request.resume()
-    const { status, body, type, headers = {}, cache } = await profiles.respond(request.method, request.url, request.headers.authorization)
+    const { status, body, type, headers = {}, cache } = await profiles.respond(request.method, request.url, request.headers.authorization, request.headers['if-none-match'])
     response.writeHead(status, {
       'Content-Length': body.length, 'Content-Type': type, 'Cache-Control': cache,
       'X-Content-Type-Options': 'nosniff', ...headers,

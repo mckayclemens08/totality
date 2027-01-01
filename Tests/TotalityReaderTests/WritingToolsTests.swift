@@ -4,7 +4,7 @@ import TotalityCore
 import WebKit
 @testable import TotalityReader
 
-@Suite struct WritingToolsTests {
+@Suite(ScratchFolder()) struct WritingToolsTests {
     @Test("Counts, the outline and find results are read strictly")
     func messages() {
         #expect(WritingMessage.parse(["type": "stats", "stats": ["words": 1204, "selection": 12, "section": 312, "characters": 7000]])
@@ -121,7 +121,7 @@ import WebKit
         #expect(sealed.range(of: Data("totality-photo:".utf8)) == nil)
         for photo in result.photos { #expect(sealed.range(of: photo.data) == nil) }
 
-        let incoming = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let incoming = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: incoming) }
         try sealed.write(to: incoming)
         let object = try #require(try await vault.sealedObject(note.id))
@@ -166,7 +166,7 @@ import WebKit
 #if os(macOS)
 /// The tools in the real page.
 @MainActor
-@Suite(.serialized) struct WritingToolsWebTests {
+@Suite(.serialized, ScratchFolder()) struct WritingToolsWebTests {
     private let chapter = """
     # Chapter One: The Harbour
 
@@ -182,7 +182,7 @@ import WebKit
     """
 
     private func readyEditor(_ text: String, settings: WritingSettings = WritingSettings()) async throws -> WritingEditorController {
-        let rules = WritingRules(directory: FileManager.default.temporaryDirectory.appendingPathComponent("WritingRulesTests-\(UUID())"))
+        let rules = WritingRules(directory: ScratchFolder.root.appendingPathComponent("WritingRulesTests-\(UUID())"))
         let editor = WritingEditorController(rules: rules)
         await editor.start()
         try #require(editor.webView).frame = CGRect(x: 0, y: 0, width: 600, height: 800)

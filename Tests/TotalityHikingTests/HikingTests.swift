@@ -86,6 +86,12 @@ let overpassAnswer = """
 """
 
 @Suite struct GeoTests {
+    @Test func homeDistanceSpellsOutTheSelectedUnit() {
+        #expect(HikeUnits(metric: false).homeDistance(6.8 * 1609.344) == "6.8 miles")
+        #expect(HikeUnits(metric: true).homeDistance(1000) == "1.0 kilometer")
+        #expect(HikeUnits(metric: true).homeDistance(6800) == "6.8 kilometers")
+    }
+
     @Test func forecastUsesTheFirstMappedPointAndNeverNeedsAPhoneLocation() {
         let start = GeoPoint(latitude: 40.407, longitude: -111.605)
         let summit = GeoPoint(latitude: 40.390, longitude: -111.646)

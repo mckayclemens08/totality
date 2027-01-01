@@ -5,6 +5,8 @@ enum ReaderRoute: Hashable {
     case folder(UUID)
     case item(ReaderItem)
     case trash
+    /// Search, over the library or one folder.
+    case find(UUID?)
     /// A folder in Google Drive (issue 102).
     case drive(DriveLocation)
     /// A file in Google Drive, opened in the Reader's viewers.
@@ -19,7 +21,7 @@ enum ReaderRoute: Hashable {
         switch self {
         case .folder(let id): id
         case .item(let item): item.id
-        case .trash, .drive, .driveFile, .journal, .shared, .sharedDoc: nil
+        case .trash, .find, .drive, .driveFile, .journal, .shared, .sharedDoc: nil
         }
     }
 
@@ -37,7 +39,6 @@ public struct ReaderHomeView: View {
     private let showsPlaybackControls: Bool
     private let onClose: (() -> Void)?
     @State private var path: [ReaderRoute] = []
-    @State private var searching = false
 
     public init(model: ReaderModel, showsPlaybackControls: Bool = true, onClose: (() -> Void)? = nil) {
         self.model = model
@@ -61,25 +62,38 @@ public struct ReaderHomeView: View {
             }
             .buttonStyle(SoftPress())
             .accessibilityHint("Opens the player")
+            .modifier(ListenQueueGesture(listen: model.listen))
         }
     }
 
+    @State private var showingUpNext = false
+
     private var player: some View {
         VStack(spacing: Space.s4) {
-            ModuleHeader("Listen", backTitle: "Close", onBack: { model.showsListenPlayer = false }) { EmptyView() }
+            PageBar(onBack: { model.showsListenPlayer = false }) { EmptyView() } trailing: {
+                HeaderButton("Up next", systemImage: "list.bullet") { showingUpNext = true }
+            }
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)
             ScrollView {
                 if let current = model.listen.current {
-                    Button(current.title) {
+                    Button {
                         model.showsListenPlayer = false
-                        if model.visibleReadingID(routeReadingID: path.last?.readingItemID) != current.id {
+                        if current.source == nil, model.visibleReadingID(routeReadingID: path.last?.readingItemID) != current.id {
                             model.requestedItem = current.id
                         }
+                    } label: {
+                        let item = model.items.first { $0.id == current.id }
+                        VStack(spacing: Space.s4) {
+                            ReaderBookArt(id: current.id, title: current.title, item: item, model: model)
+                                .frame(width: 150, height: 216)
+                            Text(model.listeningChapter(for: current) ?? current.title).font(Typeface.title)
+                        }
                     }
-                    .font(Typeface.headline)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.current.textPrimary.color)
                 }
-                ListenBar(listen: model.listen, timer: model.playerTimer) {
+                ListenBar(listen: model.listen, timer: model.playerTimer, isFull: true) {
                     Task { await model.readHeadingsChanged() }
                 }
                 .padding(Space.s4)
@@ -87,39 +101,68 @@ public struct ReaderHomeView: View {
             .topScrollFade()
         }
         .background(Backdrop())
+        .simultaneousGesture(DragGesture(minimumDistance: Space.s6).onEnded { drag in
+            if Self.opensUpNext(drag.translation) { showingUpNext = true }
+        })
+        .sheet(isPresented: $showingUpNext) { UpNextSheet(listen: model.listen) }
+    }
+
+    /// One swipe up, more up than sideways.
+    nonisolated static func opensUpNext(_ translation: CGSize) -> Bool {
+        translation.height < -Space.s7 && -translation.height > abs(translation.width)
     }
 
     public var body: some View {
+        #if DEBUG
+        if let route = model.debugBookRoute {
+            BookSample(route: route, model: model).id(route).clearsBottomBar()
+        } else { libraryBody }
+        #else
+        libraryBody
+        #endif
+    }
+
+    private var libraryBody: some View {
         // Stacked, not a safe area inset: an inset never reaches a pushed page, so the end of a document
         // stayed behind the bar.
         VStack(spacing: 0) {
             NavigationStack(path: $path) {
-                ReaderFolderView(folder: nil, model: model, path: $path, searching: $searching, onClose: onClose)
-                    .edgeSwipeBack(onClose)
+                ReaderFolderView(folder: nil, model: model, path: $path)
+                    .edgeSwipeBack(onClose, closesModule: true)
+                    .clearsBottomBar()
                     .navigationDestination(for: ReaderRoute.self) { route in
-                        switch route {
-                        case .folder(let id):
-                            ReaderFolderView(folder: id, model: model, path: $path, searching: $searching, onClose: nil)
-                        case .item(let item) where item.kind == .journal:
-                            JournalView(model: model, showing: item.journal?.about ?? item.journal?.day)
-                        case .item(let item):
-                            ReaderItemView(item: item, model: model)
-                        case .journal(let day):
-                            JournalView(model: model, showing: day)
-                        case .trash:
-                            ReaderTrashView(model: model)
-                        case .drive(let location):
-                            if let drive = model.drive {
-                                DriveFolderView(location: location, drive: drive)
+                        Group {
+                            switch route {
+                            case .folder(let id):
+                                ReaderFolderView(folder: id, model: model, path: $path)
+                            case .item(let item) where item.kind == .journal:
+                                JournalView(model: model, showing: item.journal?.about ?? item.journal?.day)
+                            case .item(let item):
+                                ReaderItemView(item: item, model: model)
+                            case .journal(let day):
+                                JournalView(model: model, showing: day)
+                            case .trash:
+                                ReaderTrashView(model: model)
+                            case .find(let scope):
+                                ReaderFindView(scope: scope, model: model, path: $path)
+                            case .drive(let location):
+                                if let drive = model.drive {
+                                    DriveFolderView(location: location, drive: drive)
+                                }
+                            case .driveFile(let file):
+                                DriveFileView(route: file, model: model)
+                            case .shared:
+                                if let shared = model.shared { SharedDocsView(shared: shared) }
+                            case .sharedDoc(let room):
+                                if let shared = model.shared { SharedDocScreen(room: room, model: model, shared: shared) }
                             }
-                        case .driveFile(let file):
-                            DriveFileView(route: file, model: model)
-                        case .shared:
-                            if let shared = model.shared { SharedDocsView(shared: shared) }
-                        case .sharedDoc(let room):
-                            if let shared = model.shared { SharedDocScreen(room: room, model: model, shared: shared) }
                         }
+                        .clearsBottomBar()
                     }
+            }
+            // With its own player below the pages, they already stop above the bar.
+            .transformEnvironment(\.bottomBarInset) { height in
+                if showsPlaybackControls, model.showsFloatingPlaybackBar(routeOpens: path.last?.readingItemID) { height = 0 }
             }
             .tint(Theme.current.accent.color)
             if showsPlaybackControls, model.showsFloatingPlaybackBar(routeOpens: path.last?.readingItemID) {
@@ -131,7 +174,11 @@ public struct ReaderHomeView: View {
         // One backdrop under the pages and the player, so the player floats as glass rather than sitting
         // in a strip of its own (canvas, 2026-12-03).
         .background(Backdrop())
+        #if os(iOS)
+        .fullScreenCover(isPresented: $model.showsListenPlayer) { player }
+        #else
         .sheet(isPresented: $model.showsListenPlayer) { player }
+        #endif
         .onChange(of: model.listen.isActive) {
             if !model.listen.isActive { model.showsListenPlayer = false }
         }
@@ -145,11 +192,18 @@ public struct ReaderHomeView: View {
         .task {
             // Loading the voice takes seconds, so it starts when the Reader opens, not when Listen is pressed.
             ListenPreferences.applySavedSpeed(to: model.listen)
+            // One writing page is kept ready, so a doc can be typed in sooner.
+            // A moment later, so a doc being opened at once isn't made to share the work.
+            Task {
+                try? await Task.sleep(for: .seconds(1.5))
+                await WritingPagePool.shared.warm()
+            }
             model.listen.warmUp()
             await model.load()
         }
         .onDisappear { model.goBack = nil }
         .onChange(of: path) {
+            if !path.contains(where: { if case .find = $0 { true } else { false } }) { model.query = "" }
             if path.isEmpty, let back = model.goBack {
                 model.goBack = nil
                 back()
@@ -168,23 +222,24 @@ public struct ReaderHomeView: View {
         )) { copy in
             ConflictReviewSheet(model: model, copy: copy) { model.requestedConflict = nil }
         }
-        .task(id: model.requestedItem) {
+        .task(id: "\(model.requestedItem?.uuidString ?? "")-\(model.library.items.map { "\($0.id):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ","))") {
             guard let id = model.requestedItem else { return }
-            defer {
-                if model.requestedItem == id, !Task.isCancelled { model.requestedItem = nil }
-            }
             // A linked Drive folder, or a file opened from one, on the home tile.
             if let route = await model.openDriveShelfEntry(id) {
                 guard !Task.isCancelled, model.requestedItem == id else { return }
-                if let route { path = [route] } else {
+                if let route {
+                    model.requestedItem = nil
+                    path = [route]
+                } else {
+                    // Retain pending if Drive isn't cached yet rather than declaring gone on first miss.
                     model.listenWhenOpened = false
-                    model.notice = DriveProblem.notFound.message
                 }
                 return
             }
             let item = try? await model.currentItem(id)
             guard !Task.isCancelled, model.requestedItem == id else { return }
             if let item {
+                model.requestedItem = nil
                 if item.kind == .journal, let day = item.journal?.about ?? item.journal?.day {
                     let journalOnTop: Bool = switch path.last {
                     case .journal: true
@@ -200,8 +255,8 @@ public struct ReaderHomeView: View {
                     path = [.item(item)]
                 }
             } else {
+                // Keep pending across cache misses so refreshed library data retries automatically (#5).
                 model.listenWhenOpened = false
-                model.notice = ReaderError.notFound.message
             }
         }
         .task(id: model.requestedDriveHit) {
@@ -268,18 +323,28 @@ struct ReaderRow: View {
     let snippet: String?
     var location: String? = nil
     var model: ReaderModel? = nil
+    /// Adds how many marks a PDF has to its line.
+    var countsMarks = false
+    var isDrive = false
+
+    @State private var marks = 0
+
+    private var line: String {
+        let base = snippet ?? item.detail
+        guard countsMarks, marks > 0, base.hasPrefix("PDF"), model?.sampleDetail(of: item.id) == nil else { return base }
+        return "\(base) · \(marks == 1 ? "1 mark" : "\(marks) marks")"
+    }
 
     var body: some View {
         let theme = Theme.current
         HStack(spacing: Space.s3) {
-            ReaderCover(systemImage: item.systemImage, isAccent: item.kind == .folder || item.isBook,
-                        toneID: item.kind == .folder ? nil : item.id, item: item, model: model)
+            ReaderRowIcon(item: item, model: model, isDrive: isDrive)
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(item.displayTitle)
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
                     .lineLimit(2)
-                Text(snippet ?? item.detail)
+                Text(line)
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .lineLimit(2)
@@ -293,6 +358,10 @@ struct ReaderRow: View {
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
+        .task(id: item.id) {
+            guard countsMarks, item.mime == "application/pdf", let model else { return }
+            marks = await model.markCount(of: item.id)
+        }
     }
 }
 
@@ -306,37 +375,23 @@ struct ReaderCover: View {
     var item: ReaderItem? = nil
     var model: ReaderModel? = nil
 
-    @State private var thumbnail: CGImage?
-    @State private var loadedID: UUID?
-
     var body: some View {
         let theme = Theme.current
         let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-        Group {
-            if let thumbnail, loadedID == item?.id {
-                Image(decorative: thumbnail, scale: 1)
-                    .resizable()
-                    .aspectRatio(contentMode: fills(thumbnail) ? .fill : .fit)
-            } else {
-                Image(systemName: systemImage)
-                    .font(Typeface.headline)
-                    .foregroundStyle(toneID != nil ? Theme.light.accentOn.color : (isAccent ? theme.accentOn.color : theme.accent.color))
-            }
+        ReaderCoverPicture(item: item, model: model) { thumbnail in
+            Image(decorative: thumbnail, scale: 1)
+                .resizable()
+                .aspectRatio(contentMode: fills(thumbnail) ? .fill : .fit)
+        } fallback: {
+            Image(systemName: systemImage)
+                .font(Typeface.headline)
+                .foregroundStyle(toneID != nil ? Theme.light.accentOn.color : (isAccent ? theme.accentOn.color : theme.accent.color))
         }
         .frame(width: width, height: height)
         .background(toneID.map { CoverTone.tone(for: $0.uuidString).color }
                     ?? (isAccent ? theme.accent.color : theme.highlight.color), in: shape)
         .clipShape(shape)
         .accessibilityHidden(true)
-        .task(id: item?.id) {
-            guard let model, let item, item.isBook else { return }
-            let image = await CoverThumbnails.shared.image(for: item, in: model.vault) { [weak model] in
-                await model?.drive?.keptCopy(forShelf: item.id)
-            }
-            guard !Task.isCancelled else { return }
-            thumbnail = image
-            loadedID = item.id
-        }
     }
 
     /// A page nearly the cover's own shape fills it, so no strip of colour shows along two edges. A real cover

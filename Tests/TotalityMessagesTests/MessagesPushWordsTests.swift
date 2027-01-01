@@ -69,6 +69,9 @@ import TotalityCore
         let first = message("1", 0), second = message("2", 100)
         let old = call(-50), between = call(50), latest = call(200), later = call(300)
         let all = [later, latest, between, old]
+        let sameTime = call(0)
+        #expect(ChatTranscript.calls(all + [sameTime], after: nil, before: first) == [old])
+        #expect(ChatTranscript.calls(all + [sameTime], after: first, before: second) == [sameTime, between])
         #expect(ChatTranscript.calls(all, after: first, before: second) == [between])
         #expect(ChatTranscript.calls(all, after: second, before: nil) == [latest, later])
         #expect(ChatTranscript.calls(all, after: nil, before: nil) == [old, between, latest, later])
@@ -140,11 +143,11 @@ import TotalityCore
     }
 }
 
-@Suite struct MessagesStoreMoveTests {
+@Suite(ScratchFolder()) struct MessagesStoreMoveTests {
     private let account = "11111111-2222-3333-4444-555555555555"
 
     private func folders() throws -> (URL, URL) {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("move-\(UUID().uuidString)")
+        let root = ScratchFolder.root.appendingPathComponent("move-\(UUID().uuidString)")
         let old = root.appendingPathComponent("old"), new = root.appendingPathComponent("new")
         try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
         return (old, new)
@@ -188,11 +191,11 @@ final class KeysInMemory: KeyStore, @unchecked Sendable {
     func delete(_ name: String) throws { _ = lock.withLock { secrets.removeValue(forKey: name) } }
 }
 
-@Suite struct MessagesKeySafetyTests {
+@Suite(ScratchFolder()) struct MessagesKeySafetyTests {
     private let account = "11111111-2222-3333-4444-555555555555"
 
     @Test func aReplacedStoreKeyIsKeptAside() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("keys-\(UUID().uuidString)")
+        let root = ScratchFolder.root.appendingPathComponent("keys-\(UUID().uuidString)")
         let paths = try MessagesStorePaths(account: account, support: root.appendingPathComponent("s"), caches: root.appendingPathComponent("c"))
         let keys = KeysInMemory()
         let secrets = MessagesSecrets(keys: keys, account: account)
@@ -203,7 +206,7 @@ final class KeysInMemory: KeyStore, @unchecked Sendable {
     }
 
     @Test func aStoreThatsThereKeepsItsKey() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("keys-\(UUID().uuidString)")
+        let root = ScratchFolder.root.appendingPathComponent("keys-\(UUID().uuidString)")
         let paths = try MessagesStorePaths(account: account, support: root.appendingPathComponent("s"), caches: root.appendingPathComponent("c"))
         try Data("db".utf8).write(to: paths.data.appendingPathComponent("matrix-sdk-crypto.sqlite3"))
         let keys = KeysInMemory()

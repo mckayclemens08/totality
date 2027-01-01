@@ -13,10 +13,12 @@ public struct NewTaskSheet: View {
     @State private var saving = false
     @State private var problem: String?
     @FocusState private var focused: Bool
+    private let firstTitle: String
 
     public init(model: TasksModel, title: String, list: UUID? = nil, onDone: @escaping (TaskItem?) -> Void) {
         self.model = model
         self.onDone = onDone
+        firstTitle = String(title.prefix(500))
         _title = State(initialValue: String(title.prefix(500)))
         _list = State(initialValue: list.flatMap { id in model.activeProjects.contains { $0.id == id } ? id : nil })
         let calendar = Calendar.current
@@ -76,7 +78,8 @@ public struct NewTaskSheet: View {
         .tint(theme.accent.color)
         .background(Backdrop().ignoresSafeArea())
         .onAppear { focused = title.isEmpty }
-        .interactiveDismissDisabled(saving)
+        // A swipe can't drop what was typed; Cancel still leaves.
+        .interactiveDismissDisabled(saving || !notes.isEmpty || title != firstTitle)
     }
 
     private func create() {

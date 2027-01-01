@@ -15,6 +15,11 @@ final class FakeSocialWorld: @unchecked Sendable {
     var groupPages: [UUID: (name: String, publishers: Set<String>)] = [:]
     var articleGroups: [UUID: UUID] = [:]
     var offline = false
+    var blueskyRows: [UUID: [BlueskyActivity.Row]] = [:]
+    var batches = false
+    var batchRequests = 0
+    /// The next writes arrive, but the answer is lost on the way back.
+    var loseReplies = false
     var feedRequests = 0
     var settings: [String: SocialSettings] = [:]
     var omitAccountVisibility = false
@@ -25,6 +30,9 @@ final class FakeSocialWorld: @unchecked Sendable {
     var blocks: [String: Set<UUID>] = [:]
     var reports: [(from: String, about: String, post: UUID?, comment: UUID?, reason: String)] = []
     var requests: [String: Set<String>] = [:]
+    var requestIDs: [[String]: UUID] = [:]
+    var subscriptions: Set<[String]> = []
+    var mail: [String: [UUID]] = [:]
     var ids: [String: UUID] = [:]
     /// Display names, for lists that show them.
     var names: [String: String] = [:]
@@ -74,6 +82,11 @@ struct FakeSocial: SocialServer {
     let world: FakeSocialWorld
     let signedIn: SignedIn
     var me: String { signedIn.name }
+
+    func blueskyActivity(_ list: BlueskyActivity.List, owner: UUID) async throws -> [BlueskyActivity.Row] {
+        if world.offline { throw SocialError.offline }
+        return list == .saves ? world.lock.withLock { world.blueskyRows[owner] ?? [] } : []
+    }
 
     private func view(_ row: FakeSocialWorld.Row) -> SocialPost {
         var p = row.post
@@ -130,7 +143,22 @@ struct FakeSocial: SocialServer {
         }
     }
 
-    func post(_ id: UUID) async throws -> SocialPost? { world.lock.withLock { world.posts[id].map(view) } }
+    /// Off by default, as on today's server.
+    func posts(withIDs ids: [UUID]) async throws -> [SocialPost] {
+        try world.lock.withLock {
+            if world.offline { throw SocialError.offline }
+            guard world.batches else { throw SocialError.refused("no such function") }
+            world.batchRequests += 1
+            return ids.compactMap { world.posts[$0].map(view) }
+        }
+    }
+
+    func post(_ id: UUID) async throws -> SocialPost? {
+        try world.lock.withLock {
+            if world.offline { throw SocialError.offline }
+            return world.posts[id].map(view)
+        }
+    }
 
     func publish(title: String?, body: String, tags: [String], media: [PostMedia]) async throws -> UUID {
         // As `private.social_media_valid` does: no keys, only the author's own folder.
@@ -139,15 +167,27 @@ struct FakeSocial: SocialServer {
             throw SocialError.refused("bad media")
         }
         return try world.lock.withLock {
+            if world.offline { throw SocialError.offline }
             let id = UUID()
             world.posts[id] = .init(post: SocialPost(id: id, author: me, audience: .everyone, title: title, body: body, tags: tags,
                                                      date: world.tick(), media: media))
+            if world.loseReplies { throw SocialError.postDeliveryUnknown }
             if world.omitPublicPostReceipt { throw SocialError.missingPostReceipt }
             return id
         }
     }
 
     /// As `private.group_article_guard` does: the page's list counts at that moment, for a new article and for a change.
+    func articleSubscription(_ handle: String, subscribe: Bool?) async throws -> Bool {
+        world.lock.withLock {
+            let key = [me, handle]
+            if let subscribe {
+                if subscribe { world.subscriptions.insert(key) } else { world.subscriptions.remove(key) }
+            }
+            return world.subscriptions.contains(key)
+        }
+    }
+
     func publishArticle(title: String, subtitle: String, body: String, tags: [String], media: [PostMedia],
                         replacing: UUID?, group: UUID?) async throws -> UUID {
         try world.lock.withLock {
@@ -170,6 +210,9 @@ struct FakeSocial: SocialServer {
             post.groupName = group.flatMap { world.groupPages[$0]?.name }
             world.posts[id] = .init(post: post)
             world.articleGroups[id] = group
+            for pair in world.subscriptions where pair[1] == me {
+                world.mail[pair[0], default: []].append(id)
+            }
             return id
         }
     }
@@ -185,7 +228,8 @@ struct FakeSocial: SocialServer {
     func uploadMedia(_ data: Data, contentType: String, store: PostMedia.Store) async throws -> String {
         let most = contentType == "video/mp4" || contentType == "application/octet-stream" ? MediaLimits.most(.video) : MediaLimits.most(.photo)
         guard data.count <= most else { throw SocialError.refused("That file is too big to post.") }
-        return world.lock.withLock {
+        return try world.lock.withLock {
+            if world.offline { throw SocialError.offline }
             let path = world.id(me).uuidString.lowercased() + "/" + UUID().uuidString.lowercased()
             if store == .stories { world.storyFiles[path] = data } else { world.files[path] = data }
             return path
@@ -225,16 +269,30 @@ struct FakeSocial: SocialServer {
     }
 
     func setLiked(_ liked: Bool, post: UUID) async throws {
-        world.lock.withLock {
+        try world.lock.withLock {
+            if world.offline { throw SocialError.offline }
             if liked { world.posts[post]?.likedBy.insert(me) } else { world.posts[post]?.likedBy.remove(me) }
         }
     }
 
     func comments(on post: UUID) async throws -> [SocialComment] { world.lock.withLock { world.posts[post]?.comments ?? [] } }
 
+    func deleteComment(_ id: UUID) async throws {
+        try world.lock.withLock {
+            if world.offline { throw SocialError.offline }
+            for (post, row) in world.posts {
+                guard let c = row.comments.first(where: { $0.id == id }) else { continue }
+                guard c.author == me || row.post.author == me else { throw SocialError.failed("Not yours.") }
+                world.posts[post]?.comments.removeAll { $0.id == id || $0.parent == id }
+            }
+        }
+    }
+
     func comment(_ body: String, on post: UUID, replyingTo parent: UUID?) async throws {
-        world.lock.withLock {
+        try world.lock.withLock {
+            if world.offline { throw SocialError.offline }
             world.posts[post]?.comments.append(SocialComment(id: UUID(), parent: parent, author: me, body: body, date: world.tick()))
+            if world.loseReplies { throw SocialError.offline }
         }
     }
 
@@ -261,7 +319,9 @@ struct FakeSocial: SocialServer {
         try world.lock.withLock {
             guard world.people.contains(username) else { throw SocialError.refused("That person isn't on Totality.") }
             if follow, world.settings[username]?.privateAccount == true {
-                world.requests[username, default: []].insert(me)
+                if world.requests[username, default: []].insert(me).inserted {
+                    world.requestIDs[[me, username]] = UUID()
+                }
             } else if follow {
                 world.follows.insert([me, username])
             } else {
@@ -309,6 +369,16 @@ struct FakeSocial: SocialServer {
 
     func settings() async throws -> SocialSettings { world.lock.withLock { world.settings[me] ?? SocialSettings() } }
     func save(_ settings: SocialSettings) async throws { world.lock.withLock { world.settings[me] = settings } }
+    func pendingRequest(_ username: String, id: UUID) async throws -> Bool {
+        world.lock.withLock { world.requests[me]?.contains(username) == true && world.requestIDs[[username, me]] == id }
+    }
+
+    func declineRequest(_ username: String, id: UUID) async throws {
+        world.lock.withLock {
+            if world.requestIDs[[username, me]] == id { world.requests[me]?.remove(username) }
+        }
+    }
+
     func followRequests() async throws -> [String] { world.lock.withLock { (world.requests[me] ?? []).sorted() } }
     func approveFollower(_ username: String) async throws {
         world.lock.withLock {

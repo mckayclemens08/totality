@@ -1,3 +1,4 @@
+import TotalityUI
 import Foundation
 import Testing
 import TotalityCore
@@ -215,7 +216,11 @@ private actor CountingStore: MailStore {
             let mailbox: Mailbox
             var saves: [MailDraft] = []
             var sends: [MailDraft] = []
+            private var duringSave: (@MainActor @Sendable () async -> Void)?
             init(_ mailbox: Mailbox) { self.mailbox = mailbox }
+            func onFirstSave(_ action: @escaping @MainActor @Sendable () async -> Void) {
+                duringSave = action
+            }
             func open(progress: @escaping @Sendable (MailDownload) -> Void) async throws -> MailOpening {
                 MailOpening(mailbox: mailbox)
             }
@@ -225,7 +230,9 @@ private actor CountingStore: MailStore {
             func data(of attachment: UUID) async throws -> Data { Data() }
             func save(_ draft: MailDraft) async throws {
                 saves.append(draft)
-                try? await Task.sleep(for: .milliseconds(30))
+                let action = duringSave
+                duringSave = nil
+                await action?()
             }
             func discard(draft: UUID) async throws {}
             func send(_ draft: MailDraft) async throws -> MailSendResult {
@@ -238,9 +245,9 @@ private actor CountingStore: MailStore {
         let model = MailModel(store: store)
         await model.load()
         let composer = MailComposer(draft: MailDraft(to: [dana], subject: "Second tap"), model: model, hold: .milliseconds(5))
-        async let first: Void = composer.pressSend()
-        async let second: Void = composer.pressSend()
-        _ = await (first, second)
+        // Run the second tap while the first press is suspended inside save.
+        await store.onFirstSave { await composer.pressSend() }
+        await composer.pressSend()
         await composer.waitForSend()
         #expect(await store.saves.count == 1)
         #expect(await store.sends.count == 1)
@@ -250,10 +257,11 @@ private actor CountingStore: MailStore {
         let model2 = MailModel(store: store2)
         await model2.load()
         let composer2 = MailComposer(draft: MailDraft(to: [dana], subject: "With extra recipient"), model: model2, hold: .milliseconds(5))
-        let sendTask = Task { await composer2.pressSend() }
-        for _ in 0..<50 where await store2.saves.isEmpty { try? await Task.sleep(for: .milliseconds(2)) }
-        composer2.typed[.to] = sam.address
-        await sendTask.value
+        let extraAddress = sam.address
+        await store2.onFirstSave { composer2.typed[.to] = extraAddress }
+        await composer2.pressSend()
+        #expect(await store2.saves.count == 1)
+        #expect(composer2.typed[.to] == extraAddress)
         await composer2.waitForSend()
         #expect(await store2.sends.isEmpty)
         #expect(composer2.phase == .writing)
@@ -300,9 +308,10 @@ private actor CountingStore: MailStore {
         #expect(model.mailbox.drafts.isEmpty)
     }
 
-    @Test("Mail uses one Undo time for its actions and for sending")
+    @Test("Mail uses C4 5s Undo for actions and MAIL-20 10s default Undo Send")
     func oneUndoTime() {
-        #expect(MailTiming.undo == .seconds(6))
+        #expect(MailTiming.undo == .seconds(5))
+        #expect(MailTiming.undoSend == .seconds(10))
     }
 
     // MARK: When it doesn't send
@@ -440,6 +449,64 @@ private actor CountingStore: MailStore {
 
     // MARK: Drafts and signature
 
+    @Test func reminderResumesTheNamedDraftOnlyOnce() async throws {
+        let model = await ready(CountingStore(mailbox()))
+        let wanted = MailDraft(subject: "Cabin dates", body: "Friday works.")
+        let saved = await model.saveForReminder(wanted)
+        #expect(saved)
+        await model.save(MailDraft(subject: "Other plans"))
+        let target = NotificationTarget(module: .mail, kind: "draft", item: wanted.id.uuidString)
+        let result = await model.open(target, request: UUID())
+        guard case .opened = result else { Issue.record("Draft alert did not open"); return }
+        #expect(model.takeRequestedDraft()?.draft == wanted)
+        #expect(model.takeRequestedDraft() == nil)
+    }
+
+    @Test func switchingFromReplacesOnlyGeneratedSignatures() async throws {
+        var box = mailbox()
+        let sender = OutsideAccountLabel(id: UUID(), provider: .gmail, address: "test_account2@example.com")
+        box.senders = [sender]
+        let model = await ready(CountingStore(box))
+        await model.setSignature("Dana")
+        await model.setSignature("Dana at work", for: sender)
+        let composer = MailComposer.new(in: model)
+        composer.draft.body = "See you Friday" + composer.draft.body
+        composer.send(from: sender)
+        #expect(composer.fromAddress == sender.address)
+        #expect(composer.draft.body == "See you Friday\n\n-- \nDana at work")
+        let saved = try JSONDecoder().decode(MailDraft.self, from: JSONEncoder().encode(composer.draft))
+        let reopened = MailComposer.resume(saved, in: model)
+        reopened.send(from: nil)
+        #expect(reopened.draft.body == "See you Friday\n\n-- \nDana")
+        reopened.draft.body += " Whitfield"
+        reopened.send(from: sender)
+        #expect(reopened.draft.body == "See you Friday\n\n-- \nDana Whitfield")
+    }
+
+    /// Item 12.
+    @Test func anAddressWithNoSignatureUsesTheUsualOneUntilItsCleared() async throws {
+        var box = mailbox()
+        let sender = OutsideAccountLabel(id: UUID(), provider: .icloud, address: "Test_Account2@example.com")
+        box.senders = [sender]
+        let store = CountingStore(box)
+        let model = await ready(store)
+        await model.setSignature("Dana")
+        func body() -> String {
+            let composer = MailComposer.new(in: model)
+            composer.send(from: sender)
+            return composer.draft.body
+        }
+        #expect(body() == "\n\n-- \nDana")
+        await model.setSignature("", for: sender)
+        #expect(!body().contains("Dana"))
+        // Still empty once saved and opened again, and after the usual one changes.
+        let kept = try #require(await store.settings.last)
+        let opened = try JSONDecoder().decode(MailSettings.self, from: JSONEncoder().encode(kept))
+        #expect(opened.signature(for: sender) == "")
+        await model.setSignature("Dana Whitfield")
+        #expect(!body().contains("Dana"))
+    }
+
     @Test("A new message's signature alone isn't saved, and a change is, once")
     func autosaveOnlyChanges() async throws {
         let store = CountingStore(mailbox())
@@ -466,6 +533,41 @@ private actor CountingStore: MailStore {
         let composer = MailComposer.reply(to: original, all: false, in: model)
         #expect(composer.draft.to == [dana])
         #expect(composer.draft.body.hasPrefix("\n\n-- \nMcKay\n\nOn "))
+    }
+
+    @Test("Discard with Undo keeps the draft until the Undo is over")
+    func discardWithUndo() async {
+        let store = CountingStore(mailbox())
+        let model = await ready(store)
+        model.use(HeldDeletions("test.draft.\(UUID())", wait: .seconds(60)), HeldDeletions("test.folder.\(UUID())", wait: .seconds(60)))
+        let composer = MailComposer(draft: MailDraft(to: [dana], subject: "Lost Lake", body: "7:30."), model: model)
+        await composer.discardWithUndo()
+        #expect(composer.phase == .discarded)
+        #expect(model.shownDrafts.isEmpty)
+        #expect(await store.discards.isEmpty)
+        model.heldDrafts.undo()
+        #expect(model.shownDrafts.map(\.body) == ["7:30."])
+        model.discardWithUndo(composer.draft)
+        await model.heldDrafts.finish()
+        #expect(model.mailbox.drafts.isEmpty)
+        #expect(await store.discards == [composer.draft.id])
+    }
+
+    @Test("A removed folder stays whole until the Undo is over")
+    func folderWithUndo() async throws {
+        let store = CountingStore(mailbox())
+        let model = await ready(store)
+        model.use(HeldDeletions("test.draft.\(UUID())", wait: .seconds(60)), HeldDeletions("test.folder.\(UUID())", wait: .seconds(60)))
+        await model.addFolder(named: "Trips")
+        let folder = try #require(model.mailbox.settings.folders.first)
+        model.removeWithUndo(folder)
+        #expect(!model.isShown(.own(folder.id)))
+        #expect(model.mailbox.settings.folders == [folder])
+        model.heldFolders.undo()
+        #expect(model.isShown(.own(folder.id)))
+        model.removeWithUndo(folder)
+        await model.heldFolders.finish()
+        #expect(model.mailbox.settings.folders.isEmpty)
     }
 
     @Test("Discard removes the draft through the model")

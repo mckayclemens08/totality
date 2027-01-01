@@ -56,6 +56,9 @@ public struct WebSavedTabs: Codable, Equatable, Sendable {
         public let id: UUID
         public let url: URL
         public let title: String
+        /// A small picture of the page, sealed with the rest. Older saves have none.
+        public var preview: Data?
+        public var previewDate: Date?
     }
 
     public var tabs: [Tab] = []
@@ -66,6 +69,10 @@ public struct WebSavedTabs: Codable, Equatable, Sendable {
 public struct WebSettings: Codable, Equatable, Sendable {
     /// Sites the person turned blocking off for.
     public var unblockedSites: Set<String> = []
+    // Optional, so settings saved before these existed still open.
+    public var blockingOff: Bool?
+    /// Site, then camera, microphone or location, then whether it was allowed.
+    public var permissions: [String: [String: Bool]]?
 }
 
 public enum WebVaultError: Error, Equatable {

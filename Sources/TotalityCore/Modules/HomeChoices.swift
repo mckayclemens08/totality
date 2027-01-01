@@ -158,6 +158,16 @@ public final class HomeChoicesModel {
         await keep()
     }
 
+    /// Takes several modules off at once, for a new account's starting Home.
+    public func remove(_ modules: Set<ModuleID>) async {
+        let date = now()
+        for module in modules {
+            choices.remove(module, at: date)
+            editsWhileOpening?.remove(module, at: date)
+        }
+        await keep()
+    }
+
     public func restore(_ module: ModuleID) async {
         let date = now()
         choices.restore(module, at: date)

@@ -8,18 +8,35 @@ import TotalityCore
 public final class GroupsModel {
     public enum Phase: Equatable { case loading, ready, unavailable(String) }
 
-    public private(set) var phase: Phase = .loading
-    public private(set) var groups: [Group] = []
-    public private(set) var invites: [SharedRoomInvite] = []
+    public private(set) var alertRevision = 0
+    public internal(set) var phase: Phase = .loading
+    public internal(set) var groups: [Group] = [] {
+        didSet {
+            if !groups.elementsEqual(oldValue, by: {
+                $0.room == $1.room && $0.channels == $1.channels && $0.docs == $1.docs
+            }) { alertRevision += 1 }
+        }
+    }
+    public internal(set) var invites: [SharedRoomInvite] = [] {
+        didSet { if invites != oldValue { alertRevision += 1 } }
+    }
     /// Invitations to a real Totality group, from someone the server names. Only these can be accepted.
-    public private(set) var confirmedInvites: Set<SharedRoomInvite> = []
+    public internal(set) var confirmedInvites: Set<SharedRoomInvite> = []
     /// The role an invitation gives, when the server says. It leaves the role out of invitations, so this is
     /// usually empty until you've joined.
     public private(set) var inviteRoles: [SharedRoomInvite: GroupRole] = [:]
     public internal(set) var verifiedLinkInvites: [SharedRoomInvite: PersistedJoinRequest] = [:]
     public var incomingInviteURL: URL?
+    /// The invitation from a link opened just now, shown on Home.
+    public internal(set) var openedLink: OpenedInviteLink?
+    /// A group this person just joined, for Home to open once it's listed.
+    var groupToOpen: String?
+    @ObservationIgnored private var joinedHere: Set<String> = []
+    @ObservationIgnored private var triedToJoin: Set<SharedRoomInvite> = []
     /// The Reader, for adding what's in it to a group's Docs.
     @ObservationIgnored public var readerAttachments: (any ReaderAttachmentSource)?
+    /// Where group docs' files came from, on this person's side only.
+    @ObservationIgnored public var origins: (any GroupOriginKeeping)?
     /// What's on its way from the Reader, by group, so a failed one can be made again.
     /// What was last added from the Reader to each group, and whether it's there yet.
     struct ReaderAdd: Equatable { let id: UUID; let item: UUID; var isDone: Bool }
@@ -28,6 +45,10 @@ public final class GroupsModel {
     public internal(set) var activeInviteLinks: [String: [StoredCreatedInviteLink]] = [:]
     public internal(set) var pendingJoinRequests: [PersistedJoinRequest] = []
     public internal(set) var processingInviteLinks = false
+    /// Links other admins sent this phone. Never saved.
+    var sharedInviteLinks: [String: [StoredCreatedInviteLink]] = [:]
+    var syncingLinkKeys: Set<String> = []
+    var madeLinksRooms: [String: String] = [:]
     /// People this phone invited by link who aren't Members yet.
     public internal(set) var linkInvitees: [LinkInvitee] = []
     public private(set) var joining: SharedRoomInvite?
@@ -57,6 +78,7 @@ public final class GroupsModel {
         let missing = ownRole(in: group) != .guest && group.channels.contains {
             $0.kind == .text && opens($0, in: group) && !verified.contains(Self.pair(group.room, $0))
         }
+        if isSaved(group) { return .ready }
         if phase == .loading { return .loading }
         if stale.contains(group.room) || missing || group.listingIncomplete { return refreshing ? .loading : .failed }
         return .ready
@@ -64,28 +86,50 @@ public final class GroupsModel {
 
     /// Channels you're in whose own history names their group, as "group channel" pairs. A room listed by
     /// one group never counts for another, and nothing here changes a room that isn't in this set.
-    var verified: Set<String> = []
+    var verified: Set<String> = [] {
+        didSet { if verified != oldValue { alertRevision += 1 } }
+    }
     /// Groups whose latest history didn't load, so what's shown may be out of date.
     var stale: Set<String> = []
     /// Listed rooms whose history, fully read, binds them to some other group or none. Not this group's.
     var mismatched: Set<String> = []
     /// True when some group or channel didn't load, so Home can offer to try again.
     public private(set) var isIncomplete = false
+    /// Rooms whose membership was confirmed as joined, but whose history failed to load this refresh.
+    public private(set) var unresolvedRooms: Set<String> = []
     var makingGroup = false
+    public func openNewGroupSheet() { makingGroup = true }
     var showingHidden = false
     var homeOrder: [String]
     var hiddenRooms: Set<String>
     let homeKey: String?
     // A refresh can observe several increases at once. Keep ties instead of guessing their order.
     private(set) var lastIncrease: [String: Int] = [:]
-    public private(set) var unread: [String: Int] = [:]
+    public internal(set) var unread: [String: Int] = [:]
     public private(set) var ownUsername: String?
+    #if DEBUG
+    /// The Docs list is made up for a screenshot, so nothing reads over it.
+    @ObservationIgnored var debugDocs = false
+    @ObservationIgnored var debugDocsPage: String?
+    /// The made-up database behind "Garden plan", given by the app since Groups can't build one.
+    @ObservationIgnored public var debugDatabaseHistory: SharedRoomHistory?
+    @ObservationIgnored var debugDatabasePage: String?
+    @ObservationIgnored public var debugListHistory: SharedRoomHistory?
+    @ObservationIgnored var debugDocHistory: SharedRoomHistory?
+    @ObservationIgnored var debugDocState = ""
+    func debugSignIn(as username: String) { ownUsername = username }
+    #endif
+    /// The notice to show. A made-up screen has no rooms to connect to, so it shows none.
+    var shownNotice: String? {
+        #if DEBUG
+        if debugDocs { return nil }
+        #endif
+        return notice
+    }
     /// How far a deletion has got, 0 to 1, while one runs.
     public internal(set) var deletionProgress: Double?
     /// Rooms a deletion that stopped part way couldn't empty, by group.
     public internal(set) var unfinishedGroupDeletions: [String: [String]] = [:]
-    /// Rooms a deletion already emptied, by group, so a retry after a failed leave doesn't stop on them.
-    var emptiedForDeletion: [String: Set<String>] = [:]
     /// People whose removal didn't finish, by group, with the channels they're still in.
     public internal(set) var unfinishedRemovals: [String: [String: [String]]] = [:]
     /// People whose role change didn't reach every channel, by group, with those channels.
@@ -150,6 +194,7 @@ public final class GroupsModel {
     /// Groups followed to their new rooms, by the new group's room. Kept, so closing the app loses nothing.
     var follows: [String: GroupFollow] = [:] {
         didSet {
+            if follows != oldValue { alertRevision += 1 }
             if let homeKey { (defaults ?? .standard).set(try? JSONEncoder().encode(follows), forKey: homeKey + ".follows") }
         }
     }
@@ -161,8 +206,16 @@ public final class GroupsModel {
     public var notice: String?
     /// Whether the invitations waiting for an answer are on screen, so a chat can open them too.
     public var answeringInvites = false
+    /// Exact invitation room selected from an alert.
+    public var requestedInviteRoom: String?
+    /// Exact group calendar event ID selected from an alert.
+    public var requestedCalendarEvent: (group: String, event: String)?
+    /// Exact channel message event ID selected from an alert.
+    public var requestedChannelEvent: (room: String, event: String)?
     /// What the last change to a doc's access came to, person by person.
     public var accessReport: GroupDocAccessReport?
+    /// Writing is being sealed and sent for a new group doc.
+    @ObservationIgnored var isAddingWriting = false
     /// Busy making, inviting or removing; buttons wait.
     public var isWorking = false {
         didSet { if isWorking { workCount += 1 } }
@@ -173,9 +226,25 @@ public final class GroupsModel {
     public var privateMessageRevision = UUID()
     public var eventDraft: (room: String, title: String)?
     public var documentDraft: (room: String, title: String)?
+    /// The group whose Add sheet is up, and what was picked there for Docs to do.
+    public var addingTo: String?
+    var addRequest: GroupAddChoice?
+    /// The doc whose requests are to be looked at once it's open.
+    var openingDocAccess: String?
+    var joiningWithLink = false
+    /// Starts a new message, from the screen around the pills.
+    @ObservationIgnored var onNewMessage: (() -> Void)?
 
     /// Opens a channel's chat, with its name. The app sets it, so Groups never imports Messages.
     @ObservationIgnored public var openChannel: ((String, String) -> Void)?
+    /// A channel's last line, from the chats already open in memory. Never saved.
+    @ObservationIgnored public var channelPreview: ((String) -> String?)?
+    var forumSort = Forum.Filter.popular
+    /// Opens a channel alert directly through Messages' alert opener so the request stays arriving
+    /// until the exact message event or thread exists and is selected.
+    @ObservationIgnored public var channelMessageOpener: (@MainActor (NotificationTarget, UUID, String) async -> AlertOpenResult)?
+    /// Optional guard letting `GroupsAlertOpening` drop stale results if a request was replaced mid-await.
+    @ObservationIgnored public var isRequestCurrent: (@MainActor (UUID) -> Bool)?
 
     @ObservationIgnored public var quoteInChannel: ((String, String, String) -> Bool)?
     public var searchStorage: (() -> GroupSearchStore?)?
@@ -189,6 +258,7 @@ public final class GroupsModel {
     public var linkedDoc: GroupDocLink?
     /// A doc the Docs tab should open as soon as it appears, from a link that turned out readable.
     public var openingDoc: String?
+    public var requestedHandover: String?
     /// The link it came from, which may name one file of a folder.
     @ObservationIgnored var openingFile: GroupDocLink?
     var linkedReply: UUID?
@@ -209,7 +279,15 @@ public final class GroupsModel {
     @ObservationIgnored public var documentEditor: (any DocumentEditing)?
     var wikis: [String: Wiki] = [:]
     var wikiFailures = Set<String>()
-    var calendars: [String: GroupCalendar] = [:]
+    var calendars: [String: GroupCalendar] = [:] {
+        didSet {
+            if calendars.keys != oldValue.keys || calendars.contains(where: { room, calendar in
+                guard let old = oldValue[room] else { return true }
+                return calendar.items.keys != old.items.keys || calendar.cancelled != old.cancelled
+            }) { alertRevision += 1 }
+        }
+    }
+    public var calendarItemsCount: Int { calendars.values.reduce(0) { $0 + $1.items.count } }
     var calendarFailures = Set<String>()
     /// Agent jobs by group, read with each Calendar room.
     public internal(set) var agentBoards: [String: AgentBoard] = [:]
@@ -219,14 +297,25 @@ public final class GroupsModel {
     @ObservationIgnored public var modelSettings: GroupModelSettingsProvider?
     public internal(set) var agentGrants: [AgentGrant] = []
     public internal(set) var agentActivity: [AgentActivity] = []
+    /// The app copies each entry into Ask's own log, so it shows under "What it did" too.
+    @ObservationIgnored public var onAgentActivity: (@MainActor (AgentActivity) -> Void)?
+    /// What standing grants answered in the last day.
+    @ObservationIgnored var standingAnswers: [StandingAnswer] = []
     /// Groups where this person turned on Ask.
     public internal(set) var askOn: Set<String> = []
+    #if DEBUG
+    /// Set only by the sample pages: keeps their made-up board, and opens a group on its Ask tab.
+    @ObservationIgnored var holdsSampleBoards = false
+    @ObservationIgnored var debugOpensAsk: String?
+    #endif
     /// Groups this person shares their availability with, and what it reads. Only on this phone.
     public internal(set) var availabilitySharing: [String: AvailabilitySharing] = [:]
     /// Groups whose last status couldn't be sent.
     public internal(set) var availabilityFailed: Set<String> = []
     /// A sharing choice that didn't reach the group, kept so "Try again" sends that choice.
     var availabilityWanted: [String: AvailabilitySharing?] = [:]
+    /// Groups that were stopped and haven't been told "hidden" yet. Kept on this phone.
+    var availabilityOwed: Set<String> = []
     @ObservationIgnored var availabilityPosts: [String: Task<Void, any Error>] = [:]
     /// When the running Clock focus session ends, or nil when there isn't one.
     @ObservationIgnored public var focusingUntil: (@MainActor () -> Date?)?
@@ -234,14 +323,20 @@ public final class GroupsModel {
     public internal(set) var skippedAgentPeople: [UUID: Set<String>] = [:]
     /// Restricted doc rooms this account requested access to via encrypted private message in this session.
     var localPendingDocRequests: Set<String> = []
+    /// Kept in the sealed Groups copy (GroupsModel+Saved.swift).
+    var docDeclinesKept: [String: GroupDocAccessDecline] = [:]
+    var docOpenedKept: [String: Date] = [:]
     var failedAgentRequests: [String: [UUID: [String: AgentPost]]] = [:]
     /// X1 replies and X2 invites sent privately, merged back whenever `agentBoards` reloads from group history.
     var localPrivateReplies: [UUID: String] = [:]
     var localPrivateInvites: [UUID: SentInvite] = [:]
     /// Decision A3: timestamps for pending invites per group room, holding seats for 7 days.
+    var redeemingLinks = Set<String>()
     var inviteTimestamps: [String: [String: Date]] = [:]
     var answeringAgentJobs = Set<UUID>()
     let agentStore: AgentLocalStore
+    /// Whatever module knows the weather, for an event's page. The app sets it.
+    @ObservationIgnored public var placeForecaster: (@MainActor () -> (any PlaceForecastProvider)?)?
     /// This person's busy times from their calendars, for a free/busy reply they allowed. The app sets it, so Groups
     /// never imports Calendar. Nil when no calendar can be read.
     @ObservationIgnored public var busyTimes: (@MainActor (Date, Date) async -> [DateInterval]?)?
@@ -263,12 +358,29 @@ public final class GroupsModel {
     @ObservationIgnored public var documents: (any ContentProvider)?
     @ObservationIgnored public var openReference: ((ContentRef, String) -> Bool)?
     @ObservationIgnored public var docHosts: [GroupDocKind: any GroupDocHosting] = [:]
-    public var docsLoadState: [String: GroupDocsListState] = [:]
-    public var docUploadState: [String: GroupDocUploadState] = [:]
+    public var docsLoadState: [String: GroupDocsListState] = [:] {
+        // Only over groups that have been read, or a failed load offline would empty the saved copy.
+        didSet { if phase == .ready { updateSaved() } }
+    }
+    public var docUploadState: [String: GroupDocUploadState] = [:] {
+        didSet { reportFileUploads() }
+    }
     /// A folder on its way into each group's Docs, by the group's room.
     var folderUploads: [String: GroupFolderUpload] = [:] {
-        didSet { Self.staysAwake(folderUploads.values.contains(where: \.isRunning)) }
+        // Not `oldValue`: holding it would copy every list of files each time one moves on.
+        didSet {
+            Self.staysAwake(folderUploads.values.contains(where: \.isRunning))
+            reportFolderUploads()
+        }
     }
+    /// Where an upload shows once its group is left.
+    @ObservationIgnored var jobs = ProgressJobs.shared
+    /// What the progress box was last told, by group room.
+    @ObservationIgnored var folderReports: [String: FolderReport] = [:]
+    @ObservationIgnored var fileReports: [String: FileReport] = [:]
+    /// Set at sign-out, so nothing late reaches the next account's progress box.
+    @ObservationIgnored var reportsStopped = false
+    @ObservationIgnored var cancellingFromBox = false
     /// Rows read so far while a group's docs load for the first time. Only for show: the rest may still come.
     var docsArriving: [String: [GroupDocRowItem]] = [:]
     /// What `docChanges` was when the row shown for each doc was read. Nil when it isn't shown or must be read again.
@@ -289,9 +401,14 @@ public final class GroupsModel {
     @ObservationIgnored var docRemovalWait: TimeInterval = 5
     /// Work on a folder that Totality being left shouldn't cut off partway: a copy being made, a piece being sent.
     @ObservationIgnored var folderSteps = 0
+    @ObservationIgnored var cancelledFolderIDs = Set<UUID>()
+    @ObservationIgnored var continuedFolders = Set<UUID>()
+    @ObservationIgnored var folderContinuations: [UUID: FolderContinuation] = [:]
     @ObservationIgnored var folderTasks: [String: Task<Void, Never>] = [:]
-    /// Whether the last file that didn't make it failed for want of a connection.
-    @ObservationIgnored var uploadLostConnection = false
+    /// Track the attempt, so a cancelled upload can't change a replacement's card.
+    var waitingFiles: Set<UUID> = [] {
+        didSet { reportFileUploads() }
+    }
     /// Whether Totality is open. With it closed the message store is too, so nothing new starts.
     @ObservationIgnored var isInFront = true
     @ObservationIgnored var timesLeft = 0
@@ -317,12 +434,36 @@ public final class GroupsModel {
         let id: String
         let room: String
         let name: String
+        var by = ""
+
+        /// Who did it, as a username.
+        var remover: String { String(by.drop { $0 == "@" }.prefix { $0 != ":" }) }
     }
 
     private(set) var removals: [Removal] = []
     private let dismissalKey: String?
     private let namesFile: URL?
     private(set) var cachedNames: [String: String]
+    /// Where what Groups last showed is kept, sealed. Set by the app before the first load.
+    @ObservationIgnored var editingDocs = Set<String>()
+    @ObservationIgnored var replayingDocs = false
+    @ObservationIgnored public var snapshotStore: SavedSnapshotStore?
+    /// What was last shown, by room. Only for showing: see `GroupsModel+Saved`.
+    var savedGroups: [String: SavedGroup] = [:]
+    /// The last whole read of each forum, by its room.
+    @ObservationIgnored var readForums: [String: Forum] = [:]
+    // What was approved here and hasn't reached the group yet; see GroupsModel+Outbox.
+    var waiting: [WaitingGroupPost] = []
+    var returnedDrafts: [GroupDraft] = []
+    var sendingWaiting: UUID?
+    @ObservationIgnored var drainingWaiting = false
+    @ObservationIgnored var writingWaiting: Task<Void, any Error>?
+    @ObservationIgnored public var isNetworkDown: () -> Bool = { Outbox.shared.isOffline }
+    @ObservationIgnored var savedIsRead = false
+    @ObservationIgnored var savedNeedsSaving = false
+    @ObservationIgnored var savedLostAccess = false
+    @ObservationIgnored var restoringSaved: Task<Void, Never>?
+    @ObservationIgnored var savingSaved: Task<Void, Never>?
     private var pendingNames: [String: String]?
     private var currentNames: [String: String] { pendingNames ?? cachedNames }
 
@@ -361,7 +502,7 @@ public final class GroupsModel {
     }
 
     private var loadNumber = 0
-    private(set) var forumRevision = 0
+    var forumRevision = 0
     /// Whether a group is on screen. Nothing reloads for a group nobody is looking at.
     @ObservationIgnored private var shownGroups = 0
     @ObservationIgnored private var missedPosts = false
@@ -450,8 +591,10 @@ public final class GroupsModel {
         agentStore = AgentLocalStore(defaults: defaults, account: accountID?.uuidString ?? "local")
         agentGrants = agentStore.grants()
         agentActivity = agentStore.activity()
+        standingAnswers = agentStore.standingAnswers()
         askOn = agentStore.askOn()
         availabilitySharing = agentStore.availability()
+        availabilityOwed = agentStore.availabilityOwed()
         visibleLayers = Set(defaults?.stringArray(forKey: "groups.visible") ?? [])
         mutedLayers = Set(defaults?.stringArray(forKey: "groups.muted") ?? [])
         self.rooms = rooms
@@ -463,7 +606,8 @@ public final class GroupsModel {
         return groups.first { $0.room == current }
     }
 
-    public func ownRole(in group: Group) -> GroupRole? { group.role(of: ownUsername) }
+    /// Nil for a saved copy: what's saved never says what someone may do.
+    public func ownRole(in group: Group) -> GroupRole? { isSaved(group) ? nil : group.role(of: ownUsername) }
 
     static func pair(_ group: String, _ channel: GroupChannel) -> String {
         // A changed listing must never reuse verification for a different audience.
@@ -522,6 +666,25 @@ public final class GroupsModel {
         group.retired.filter { verified.contains(Self.pair(group.room, $0)) }
     }
 
+    /// The groups this person was taken out of and hasn't closed the notice for.
+    var removedRooms: [(room: String, name: String)] { removals.map { ($0.room, $0.name) } }
+
+    public func wasRemoved(from room: String) -> Bool { removals.contains { $0.room == room } }
+
+    /// The channel's chat from before the group changed hands, for the chat itself to link to.
+    public func earlierRoom(behind room: String) -> String? {
+        for group in groups {
+            if let channel = group.channels.first(where: { $0.room == room }) { return earlierRoom(of: channel, in: group) }
+        }
+        return nil
+    }
+
+    #if DEBUG
+    func showSampleRemoval(room: String, name: String, by: String) {
+        removals = [Removal(id: "sample-removal", room: room, name: name, by: by)]
+    }
+    #endif
+
     func dismiss(_ removal: Removal) {
         guard !closed, removals.contains(where: { $0.id == removal.id }) else { return }
         removals.removeAll { $0.id == removal.id }
@@ -538,11 +701,21 @@ public final class GroupsModel {
     // Only names read from encrypted group history enter this device-only cache.
     private func saveNames(_ names: [String: String]) {
         guard pendingNames != nil || names != cachedNames else { return }
+        if snapshotStore != nil {
+            cachedNames = names
+            pendingNames = nil
+            saveSaved()
+            return
+        }
         if let namesFile {
             do {
                 try FileManager.default.createDirectory(at: namesFile.deletingLastPathComponent(),
                                                         withIntermediateDirectories: true)
+                #if os(iOS)
                 try JSONEncoder().encode(names).write(to: namesFile, options: [.atomic, .completeFileProtection])
+                #else
+                try JSONEncoder().encode(names).write(to: namesFile, options: .atomic)
+                #endif
             } catch {
                 // Never use forgotten names as evidence while a replacement is pending.
                 pendingNames = names
@@ -556,7 +729,23 @@ public final class GroupsModel {
         pendingNames = nil
     }
 
+    var namesToSave: [String: String] { currentNames }
+
+    /// Names from the sealed copy, and from the file older builds kept them in.
+    func adoptNames(_ names: [String: String]) {
+        let older = cachedNames
+        cachedNames = older.merging(names) { _, sealed in sealed }
+        if !older.isEmpty { saveSaved() }
+    }
+
+    /// Names are in the sealed copy now.
+    func discardNamesFile() {
+        if let namesFile { try? FileManager.default.removeItem(at: namesFile) }
+    }
+
     func clearGroupNames() {
+        savedGroups = [:]
+        readForums = [:]
         cachedNames = [:]
         pendingNames = nil
         removals = []
@@ -567,7 +756,11 @@ public final class GroupsModel {
     // MARK: Loading
 
     public func load() async {
+        #if DEBUG
+        if debugDocs { return }
+        #endif
         _ = await refresh(checking: nil)
+        if !waiting.isEmpty, !drainingWaiting { Task { await drainWaiting() } }
         scheduleOwnedDocPoolTopUps()
         scheduleDocLevels()
         if settlesRoles, !settlingRoles { Task { await settleRoles() } }
@@ -577,8 +770,15 @@ public final class GroupsModel {
 
     /// Only the newest refresh updates shared state. Creation still gets its own verified channels.
     func refresh(checking target: String?) async -> [GroupChannel]? {
+        #if DEBUG
+        if debugDocs { return nil }
+        #endif
         var result: [GroupChannel]?
         guard !closed else { return result }
+        if snapshotStore != nil {
+            await restoreSaved()
+            guard !closed else { return nil }
+        }
         if groups.isEmpty && (phase != .ready || isIncomplete) { phase = .loading }
         loadNumber += 1
         let number = loadNumber
@@ -617,6 +817,11 @@ public final class GroupsModel {
                 forgetWiki(old)
             }
             await storage?.retain(Set(joinedGroups))
+            if let storage {
+                // Access to one channel can go while the group stays.
+                let lost = await storage.indexedRooms().filter { rooms.membership(in: $0) != .joined }
+                await storage.forget(rooms: lost)
+            }
             let departed = Set(calendars.keys).union(visibleLayers).union(mutedLayers).subtracting(joinedGroups)
             if !departed.isEmpty {
                 forgetCalendars(departed)
@@ -742,6 +947,7 @@ public final class GroupsModel {
             // Leaving a group's old rooms isn't news.
             for follow in follows.values where follow.isDone { names[follow.old] = nil }
             let dismissed = Set(dismissalKey.flatMap { defaults?.stringArray(forKey: $0) } ?? [])
+            let displayedRemoval = removals.first?.id
             removals = []
             for room in departedRooms where changes[room] == nil { names[room] = nil }
             for (room, change) in changes {
@@ -749,10 +955,17 @@ public final class GroupsModel {
                 switch change {
                 case .ownLeave:
                     names[room] = nil
-                case .kicked(_, let id), .banned(_, let id):
+                case .kicked(let by, let id), .banned(let by, let id):
                     if dismissed.contains(id) { names[room] = nil }
-                    else { removals.append(Removal(id: id, room: room, name: name)) }
+                    else { removals.append(Removal(id: id, room: room, name: name, by: by)) }
                 }
+            }
+            // Membership changes come from a dictionary. A sync must not swap
+            // the card under someone's finger while they're dismissing it.
+            removals.sort { $0.id < $1.id }
+            if let index = removals.firstIndex(where: { $0.id == displayedRemoval }), index != 0 {
+                let displayed = removals.remove(at: index)
+                removals.insert(displayed, at: 0)
             }
             saveNames(names)
             ownUsername = own
@@ -809,6 +1022,9 @@ public final class GroupsModel {
             unread = counts
             phase = .ready
             isIncomplete = trouble
+            unresolvedRooms = behind
+            // What someone lost goes from the saved copy now, before the slower reads below.
+            updateSaved()
             // Only the winning refresh can consume the request, once the binding is verified.
             if let request = pendingOpen, !behind.contains(request.group),
                let updated = group(request.group),
@@ -817,6 +1033,14 @@ public final class GroupsModel {
                 openChannel?(created.room, "#\(created.name)")
             }
             let currentGroups = groups.filter { !behind.contains($0.room) }
+            if snapshotStore != nil {
+                Task {
+                    await replayDocDrafts()
+                    for group in currentGroups where !closed && folderUploads[group.room] == nil {
+                        await restoreFolder(in: group)
+                    }
+                }
+            }
             let visibleChannels: [GroupChannel] = currentGroups.flatMap { self.channels(of: $0) }
             let readable = visibleChannels.filter { $0.kind == .wiki || $0.kind == .adminWiki }
             let allowed = Set(readable.map(\.room))
@@ -854,6 +1078,9 @@ public final class GroupsModel {
             calendars = fresh
             calendarFailures = failures
             agentBoards = agentBoards.filter { fresh[$0.key] != nil }
+            await forgetLostRooms(groups)
+            guard !closed, number == loadNumber else { return result }
+            updateSaved()
             await updateReminders()
             if !closed, number == loadNumber { await answerStandingAgentRequests() }
             if !closed, number == loadNumber { await refreshAvailability() }
@@ -968,6 +1195,17 @@ public final class GroupsModel {
         let plan: [Piece]
         var total: Int { plan.count + 1 }
 
+        /// The checklist shown while the group is made.
+        var steps: [CreationStep] {
+            let chats = plan.filter { $0.kind == .text }.map(\.name)
+            return [
+                CreationStep(title: "Group and keys", isDone: room != nil && posted),
+                CreationStep(title: chats.formatted(.list(type: .and).locale(Locale(identifier: "en_US@hours=h12"))),
+                             isDone: !missing.contains { $0.kind == .text }),
+                CreationStep(title: "Docs and calendar", isDone: !missing.contains { $0.kind != .text }),
+            ]
+        }
+
         init(name: String, template: GroupTemplate, showStatus: Bool) {
             self.name = name
             self.template = template
@@ -983,9 +1221,32 @@ public final class GroupsModel {
         let stage: String
         let completed: Int
         let total: Int
+        var steps: [CreationStep] = []
+        /// Set once the group exists, so it can be opened while the rest is made.
+        var room: String?
+    }
+
+    struct CreationStep: Equatable, Identifiable {
+        let title: String
+        let isDone: Bool
+        var id: String { title }
     }
 
     private(set) var creationProgress: CreationProgress?
+
+    #if DEBUG
+    /// Halfway through making a group, for the sample screens.
+    func signSample(as username: String) { ownUsername = username }
+
+    func showSampleCreation(_ name: String) {
+        var setup = Setup(name: name, template: .club, showStatus: false)
+        setup.room = "!sample:totality"
+        setup.details = .confirmed
+        setup.missing.removeAll { $0.kind == .text }
+        creationProgress = CreationProgress(stage: "Making channels", completed: 2, total: setup.total,
+                                            steps: setup.steps, room: setup.room)
+    }
+    #endif
     private(set) var setups: [String: Setup] = [:]
     var pendingSetup: Setup? { setups.keys.sorted().first.flatMap { setups[$0] } }
 
@@ -1041,7 +1302,8 @@ public final class GroupsModel {
         }
         func progress(_ stage: String) {
             creationProgress = CreationProgress(stage: stage,
-                completed: setup.total - setup.missing.count - (setup.posted ? 0 : 1), total: setup.total)
+                completed: setup.total - setup.missing.count - (setup.posted ? 0 : 1), total: setup.total,
+                steps: setup.steps, room: setup.posted ? setup.room : nil)
         }
         let room: String
         do {
@@ -1122,7 +1384,9 @@ public final class GroupsModel {
     }
 
     // Keep only room IDs. A stale offline replay must never undo a known removal.
-    private var tombstones: [String: [String]] = [:]
+    private var tombstones: [String: [String]] = [:] {
+        didSet { if tombstones != oldValue { alertRevision += 1 } }
+    }
 
     func readGroup(_ history: SharedRoomHistory, room: String) -> Group? {
         let known = Set(tombstones[room] ?? [])
@@ -1144,6 +1408,11 @@ public final class GroupsModel {
     func clearChannelCopies(_ id: String) {
         loadNumber += 1
         refreshing = false
+        dropChannelCopies(id)
+    }
+
+    /// The same without setting aside a refresh that's on its way.
+    func dropChannelCopies(_ id: String) {
         wikis[id] = nil
         wikiFailures.remove(id)
         calendars[id] = nil
@@ -1676,7 +1945,11 @@ public final class GroupsModel {
               let role = ownRole(in: group), role >= .member else { throw SharedRoomError.notAllowed }
         let history = try await rooms.history(of: channel.room)
         guard history.isEncrypted else { throw SharedRoomError.notEncrypted }
-        return Forum.reading(history: history, group: group)
+        let forum = Forum.reading(history: history, group: group)
+        guard !closed, channels(of: group).contains(channel) else { throw SharedRoomError.notAllowed }
+        readForums[channel.room] = forum
+        updateSaved()
+        return forum
     }
 
     /// Redact only events this device saw the author send. A snapshot can hold other people's posts too.
@@ -1717,6 +1990,7 @@ public final class GroupsModel {
         // Ending a custom role goes through `settle`, where docs and the editors' views wait for the owner's phone.
         let waits = !keepingCustomRole && !role.manages && ownRole(in: now) != .owner && now.roles.assigned[shown.username.lowercased()] != nil
         let changed = await changeRole(role, for: shown, in: shownGroup, keepingCustomRole: keepingCustomRole)
+        await syncLinkKeys(in: shownGroup.room)
         if changed { forgetLinkInvitee(shown.username, in: shownGroup.room) }
         return waits ? changed : await syncEditorViews(after: changed, in: shownGroup)
     }
@@ -1948,6 +2222,7 @@ public final class GroupsModel {
             notice = "@\(handle) may still be in \(Self.places(stillIn, group: group)). Try again."
         }
         await load()
+        await syncLinkKeys(in: group.room)
         return stillIn.isEmpty
     }
 
@@ -2026,11 +2301,13 @@ public final class GroupsModel {
             await load()
             return false
         }
+        await withdrawHikingRecord(from: group)
         do {
             try await rooms.leave(group.room)
             await searchStorage?()?.leave(group.room)
             forgetWiki(group)
             forgetCalendars([group.room])
+            endSharingWhereLeft()
             await updateReminders()
         } catch {
             notice = Self.describe(error)
@@ -2096,11 +2373,46 @@ public final class GroupsModel {
         }
     }
 
+    /// Accepts an invitation. When tapped directly from Home (`openImmediately`), opens the pending
+    /// "Joining" group screen at once instead of waiting on Home (HOME-12).
+    public func join(_ invite: SharedRoomInvite, openImmediately: Bool = false) async {
+        joinedHere.insert(invite.room)
+        if openImmediately, groupToOpen == nil {
+            groupToOpen = invite.room
+        }
+        await accept(invite)
+        openJoined()
+    }
+
+    /// What `joinAskedFor` depends on: the invitations, and which of them they've already answered.
+    var askedFor: [[SharedRoomInvite]] { [invites, invites.filter(hasAnswered)] }
+
+    /// Someone who pressed Join on a link has already answered, so the invitation it brings is accepted for them.
+    /// `accept` checks again that it's the one the link promised. Each is tried once; after that it's theirs to press.
+    func joinAskedFor() async {
+        openJoined()
+        for invite in invites where hasAnswered(invite) && confirmedInvites.contains(invite)
+            && !pendingChannels.contains(invite) && !failedJoins.contains(invite) && !isWorking && joining == nil && triedToJoin.insert(invite).inserted {
+            await join(invite)
+        }
+    }
+
+    private func openJoined() {
+        guard let room = joinedHere.first(where: { room in
+            groups.contains { $0.room == room } && !invites.contains { $0.room == room }
+        }) else { return }
+        joinedHere.remove(room)
+        forgetAsking(in: room)
+        groupToOpen = room
+    }
+
     public func decline(_ invite: SharedRoomInvite) async {
         guard !isWorking, invites.contains(invite), !pendingChannels.contains(invite) else { return }
         isWorking = true
         defer { isWorking = false }
         failedDecline = nil
+        // First, so an answer lost on the way can't leave them joining by themselves.
+        forgetAsking(in: invite.room)
         guard rooms.membership(in: invite.room) == .invited else {
             await load()
             return
@@ -2120,7 +2432,7 @@ public final class GroupsModel {
                 try? await rooms.leave(channel.room)
             }
             if let docInvites = try? await rooms.docInvites() {
-                let listedDocs = Set(groups.flatMap { $0.docs + $0.docPool + $0.retiredDocs }.map(\.room))
+                let listedDocs = Set(groups.flatMap { $0.docs + $0.docPool + $0.retiredDocs }.map(\.room) + groups.compactMap(\.linksRoom))
                 for doc in docInvites where doc.inviter?.lowercased() == inviter && !listedDocs.contains(doc.room) {
                     try? await rooms.leave(doc.room)
                 }
@@ -2134,9 +2446,11 @@ public final class GroupsModel {
     /// Renames the group or changes its settings. Admins and the owner only.
     @discardableResult
     public func update(
-        _ group: Group, name typed: String, showStatus: Bool, adminTags: Bool? = nil,
+        _ shown: Group, name typed: String, showStatus: Bool, adminTags: Bool? = nil,
         isPublic: Bool? = nil, summary: String? = nil
     ) async -> Bool {
+        // The group as it is now: this screen may be from before the role was taken away.
+        guard let group = await current(shown) else { return false }
         guard ownRole(in: group)?.manages == true else {
             notice = "Only admins and the owner can change the group."
             return false

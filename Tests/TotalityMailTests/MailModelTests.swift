@@ -239,8 +239,14 @@ private actor CapturingTaskMaker: TaskMaker {
             date: now.addingTimeInterval(-3_600), body: .plain("Attached."), route: .outside, marks: MailMarks(isUnread: true)
         )
         let (model, _) = await opened([message(MailMarks(isUnread: true)), older])
-        #expect(model.glance == ModuleGlance(lines: ["2 unread", "Dana Whitfield", sam.displayName]))
         let newest = model.homeConversations(5)
+        #expect(model.glance.lines == ["2 unread", "Dana Whitfield", sam.displayName])
+        #expect(!model.glance.isQuiet)
+        #expect(model.glance.lineTargets == [
+            nil,
+            NotificationTarget(module: .mail, kind: "conversation", item: newest[0].id.uuidString),
+            NotificationTarget(module: .mail, kind: "conversation", item: newest[1].id.uuidString),
+        ])
         #expect(newest.map(\.subject) == ["Saturday", "Deck plans"])
         #expect(model.glanceConversation(at: 1) == newest.first?.id)
         #expect(model.glanceConversation(at: 2) == newest.last?.id)
@@ -250,7 +256,10 @@ private actor CapturingTaskMaker: TaskMaker {
 
     @Test func aQuietInboxSaysSoWithoutRaisingItsVoice() async {
         let (model, _) = await opened([message(MailMarks(isUnread: false))])
-        #expect(model.glance == ModuleGlance(lines: ["No unread mail", "Dana Whitfield"], isQuiet: true))
+        #expect(model.glance.lines == ["No unread mail", "Dana Whitfield"])
+        #expect(model.glance.isQuiet)
+        #expect(model.glance.lineTargets.count == 2)
+        #expect(model.glance.lineTargets[1]?.module == .mail)
         let (empty, _) = await opened([])
         #expect(empty.glance == ModuleGlance(lines: ["No unread mail"], isQuiet: true))
         #expect(empty.glanceConversation(at: 1) == nil)
@@ -262,6 +271,18 @@ private actor CapturingTaskMaker: TaskMaker {
         await model.load()
         #expect(model.glance == ModuleGlance(lines: ["Open inbox"], isQuiet: true), "A key problem is shown in Mail, not on the home page")
         #expect(model.glanceConversation(at: 1) == nil)
+    }
+
+    @Test func storedHomeInboxStillGetsItsFirstLiveCheck() async {
+        let store = FakeStore(Mailbox(address: "mckay@usetotality.com", messages: [message(MailMarks(isUnread: true))]))
+        let model = MailModel(store: store, now: { now })
+        await model.showStored()
+        #expect(model.phase == .ready)
+        #expect(!model.checkedMailbox)
+        #expect(model.glance.lines.first == "1 unread")
+        await model.warmForHome()
+        #expect(model.checkedMailbox)
+        #expect(model.glance.lines.first == "1 unread")
     }
 
     @Test func theTileSettlesWhenNothingStartedTheCheck() async {

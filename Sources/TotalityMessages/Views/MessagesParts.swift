@@ -80,4 +80,11 @@ enum MessagesTime {
         }
         return date.formatted(date: .numeric, time: .omitted)
     }
+
+    /// Search and pins use month names so a day and month cannot be confused.
+    static func result(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day
+        if let days, (0..<7).contains(days) { return short(date, now: now, calendar: calendar) }
+        return date.formatted(.dateTime.month(.abbreviated).day())
+    }
 }

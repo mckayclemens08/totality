@@ -12,7 +12,7 @@ private func freshDefaults() -> UserDefaults {
 }
 
 private func temporaryStore() throws -> FileBlobStore {
-    try FileBlobStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true))
+    try FileBlobStore(directory: ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true))
 }
 
 private func key() throws -> ContentRootKey {
@@ -51,7 +51,7 @@ private func key() throws -> ContentRootKey {
     #expect(again.removedAt["shop"] != nil)
 }
 
-@Test func theRecordIsSealedAndOnlyItsOwnKeyOpensIt() async throws {
+@Test(ScratchFolder()) func theRecordIsSealedAndOnlyItsOwnKeyOpensIt() async throws {
     let store = try temporaryStore()
     let mine = try key()
     let book = HomeChoicesBook(store: store, rootKey: mine)
@@ -71,7 +71,7 @@ private func key() throws -> ContentRootKey {
     #expect(await theirs.owner() != nil)
 }
 
-@Test func syncTakesOnlyACopyThatOpensUnderThisKey() async throws {
+@Test(ScratchFolder()) func syncTakesOnlyACopyThatOpensUnderThisKey() async throws {
     let store = try temporaryStore()
     let mine = try key()
     let book = HomeChoicesBook(store: store, rootKey: mine)
@@ -92,7 +92,7 @@ private func key() throws -> ContentRootKey {
     #expect(await book.load().removed == [.mail])
 }
 
-@Test func aConflictKeepsBothDevicesChoices() async throws {
+@Test(ScratchFolder()) func aConflictKeepsBothDevicesChoices() async throws {
     let mine = try key()
     let phone = HomeChoicesBook(store: try temporaryStore(), rootKey: mine)
     let mac = HomeChoicesBook(store: try temporaryStore(), rootKey: mine)
@@ -121,7 +121,7 @@ private func key() throws -> ContentRootKey {
 }
 
 @MainActor
-@Test func choicesMadeBeforeTheKeyOpensJoinTheRecord() async throws {
+@Test(ScratchFolder()) func choicesMadeBeforeTheKeyOpensJoinTheRecord() async throws {
     let defaults = freshDefaults()
     let model = HomeChoicesModel(defaults: defaults, now: { monday })
     await model.remove(.money)
@@ -133,7 +133,7 @@ private func key() throws -> ContentRootKey {
 }
 
 @MainActor
-@Test func anotherPersonsChoicesNeverJoin() async throws {
+@Test(ScratchFolder()) func anotherPersonsChoicesNeverJoin() async throws {
     let defaults = freshDefaults()
     let model = HomeChoicesModel(defaults: defaults, now: { monday })
     let mine = HomeChoicesBook(store: try temporaryStore(), rootKey: try key())
@@ -149,7 +149,7 @@ private func key() throws -> ContentRootKey {
 }
 
 @MainActor
-@Test func anotherDevicesChoiceArrivesOnReload() async throws {
+@Test(ScratchFolder()) func anotherDevicesChoiceArrivesOnReload() async throws {
     let rootKey = try key()
     let store = try temporaryStore()
     let model = HomeChoicesModel(defaults: freshDefaults(), now: { monday })
@@ -164,7 +164,7 @@ private func key() throws -> ContentRootKey {
 }
 
 @MainActor
-@Test func signInAndSealedChoicesConvergeInEitherArrivalOrder() async throws {
+@Test(ScratchFolder()) func signInAndSealedChoicesConvergeInEitherArrivalOrder() async throws {
     var accountChoices = HomeChoices()
     accountChoices.remove(.weather, at: monday + 60)
     accountChoices.restore(.mail, at: monday + 60)

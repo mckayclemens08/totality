@@ -59,6 +59,8 @@ public struct GroupPost: Codable, Equatable, Sendable {
         /// The group's page on the server, which its articles go out under, or none. Counts only from the owner. Apps
         /// from before groups could publish skip it.
         case articles
+        /// Owner only: the encrypted room where invite links' secrets reach the admins. Older apps skip it.
+        case linksRoom
     }
 
     /// One channel in a snapshot.
@@ -156,6 +158,8 @@ public struct GroupPost: Codable, Equatable, Sendable {
     public static func channel(_ room: String, name: String, order: Int, channelKind: ChannelKind = .text) -> GroupPost {
         GroupPost(kind: .channel, name: name, room: room, order: order, channelKind: channelKind)
     }
+
+    static func linksRoom(_ room: String) -> GroupPost { GroupPost(kind: .linksRoom, room: room) }
 
     public static func docPool(_ room: String, order: Int) -> GroupPost {
         GroupPost(kind: .doc, room: room, order: order, restricted: false, pool: true)
@@ -257,7 +261,7 @@ public struct GroupPost: Codable, Equatable, Sendable {
             } else {
                 guard post.docKind != nil, post.restricted != nil else { return nil }
             }
-        case .channelRemoved, .channelEmptied, .binding:
+        case .channelRemoved, .channelEmptied, .binding, .linksRoom:
             guard let room = post.room, GroupNames.isRoomID(room) else { return nil }
         case .snapshot:
             guard let name = post.name, GroupNames.group(name) == name, post.template != nil,

@@ -14,6 +14,22 @@ import TotalityPhotos
 import TotalityTasks
 import TotalityUI
 
+enum AppLaunchClock {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var startUptime: TimeInterval?
+
+    static func markStart() {
+        lock.withLock {
+            if startUptime == nil { startUptime = ProcessInfo.processInfo.systemUptime }
+        }
+    }
+
+    static func elapsedMilliseconds() -> Int {
+        let start = lock.withLock { startUptime ?? ProcessInfo.processInfo.systemUptime }
+        return Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+    }
+}
+
 @main
 struct TotalityApp: App {
     #if os(iOS)
@@ -22,12 +38,21 @@ struct TotalityApp: App {
     #endif
 
     init() {
+        FocusControls.install()
+        AppLaunchClock.markStart()
+        AppTiming.shared.begin("launch")
+        #if os(iOS)
+        NetworkMonitor.shared.start()
+        #endif
         // Geist and Geist Serif, before the first screen draws.
         BundledFonts.register()
-        MessagesStorePaths.sweepVideoStaging()
-        GroupDocAttachmentCrypto.sweepDecryptedStaging()
-        ReaderCopies.sweep()
-        PlainLeftovers.sweep()
+        // Temp-file sweeps do not affect the first Home frame; keep them off the launch path.
+        Task.detached(priority: .utility) {
+            MessagesStorePaths.sweepVideoStaging()
+            GroupDocAttachmentCrypto.sweepDecryptedStaging()
+            ReaderCopies.sweep()
+            PlainLeftovers.sweep()
+        }
         #if canImport(UIKit)
         SystemAppearance.apply()
         #endif

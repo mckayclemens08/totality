@@ -8,12 +8,25 @@ import TotalityUI
 struct RecentCallsCard: View {
     let model: ContactsModel
     var limit = 3
+    var onSeeAll: (() -> Void)? = nil
 
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: 0) {
-            SectionLetter(text: "Recent calls")
-                .padding(.bottom, Space.s1)
+            HStack(alignment: .center) {
+                SectionLetter(text: "Recent calls")
+                Spacer(minLength: 0)
+                if let onSeeAll, !model.calls.isEmpty {
+                    Button(action: onSeeAll) {
+                        Text("See all")
+                            .font(Typeface.caption.weight(.medium))
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                    .buttonStyle(TextPress())
+                    .accessibilityLabel(model.calls.count == 1 ? "See all calls" : "See all \(model.calls.count) calls")
+                }
+            }
+            .padding(.bottom, Space.s1)
             if model.calls.isEmpty {
                 Text(model.canCall ? "No calls yet" : "Sign in to Messages to make a voice call.")
                     .font(Typeface.caption)

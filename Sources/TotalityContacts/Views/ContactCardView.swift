@@ -15,7 +15,6 @@ struct ContactCardView: View {
     @State private var addingTask = false
     @State private var merging = false
     @State private var linking = false
-    @State private var confirmDelete = false
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -24,7 +23,7 @@ struct ContactCardView: View {
             Group {
                 if let card = model.card(id) {
                     ScrollView { page(card).padding(Space.s4) }
-                        .sheet(isPresented: $editing) {
+                        .contactPage(isPresented: $editing) {
                             ContactEditor(model: model, original: card) { _ in editing = false }
                         }
                         .sheet(isPresented: $sharing) {
@@ -42,24 +41,14 @@ struct ContactCardView: View {
                         .sheet(isPresented: $linking) {
                             LinkSheet(model: model, card: card) { linking = false }
                         }
-                        .confirmationDialog("Delete \(card.shownName)?", isPresented: $confirmDelete, titleVisibility: .visible) {
-                            Button("Delete", role: .destructive) {
-                                Task {
-                                    await model.delete(card)
-                                    onClose()
-                                }
-                            }
-                        } message: {
-                            Text("It stays in Recently deleted for 30 days, on every device.")
-                        }
                 } else {
                     ContactsMessage(systemImage: "person.crop.circle.badge.questionmark", title: "This card is gone", detail: "It may have been deleted on another device.")
                 }
             }
             .background(Backdrop())
-            .sheetHeader("Contact", close: "Done", onClose: onClose) {
+            .sheetHeader("", close: "Back", onClose: onClose) {
                 if let card = model.card(id), !card.isDeleted {
-                    HeaderButton("Edit", systemImage: "pencil") { editing = true }
+                    HeaderButton("Edit", systemImage: "square.and.pencil") { editing = true }
                     menu(card)
                 }
             }
@@ -72,8 +61,12 @@ struct ContactCardView: View {
             AskTotalityMenuButton(context: AIAskContext(
                 id: card.id.uuidString, module: .contacts
             ))
-            Button(card.isFavourite ? "Remove from favourites" : "Add to favourites", systemImage: card.isFavourite ? "star.slash" : "star") {
+            Button(card.isFavourite ? "Remove from Favorites" : "Add to Favorites", systemImage: card.isFavourite ? "star.slash" : "star") {
                 Task { await model.toggleFavourite(card) }
+            }
+            if let address = card.totalityAddress {
+                Button(address, systemImage: "envelope") { sendMail(to: address) }
+                    .disabled(model.onMail == nil)
             }
             Button("Share card", systemImage: "square.and.arrow.up") { sharing = true }
             if model.taskMaker != nil {
@@ -84,50 +77,46 @@ struct ContactCardView: View {
             } else {
                 Button("Unlink profile", systemImage: "link.badge.plus") { Task { await model.unlink(card) } }
             }
+            Menu("About this card", systemImage: "info.circle") {
+                Text(footer(card))
+            }
             Button("Merge with…", systemImage: "arrow.triangle.merge") { merging = true }
-            Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }
+            // At once: the list offers Undo, and the card waits in Recently deleted.
+            Button("Delete", systemImage: "trash", role: .destructive) {
+                Task {
+                    await model.delete(card)
+                    onClose()
+                }
+            }
         }
     }
 
     @ViewBuilder
     private func page(_ card: ContactCard) -> some View {
         let theme = Theme.current
-        VStack(spacing: Space.s4) {
+        VStack(spacing: Metric.tileGap) {
             VStack(spacing: Space.s1) {
-                PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s8 + Space.s6)
+                ContactFace(model: model, card: card, diameter: Metric.attachment)
                 Text(card.name)
                     .font(Typeface.display)
                     .foregroundStyle(theme.textPrimary.color)
                     .multilineTextAlignment(.center)
-                    .padding(.top, Space.s3)
+
                 if !card.nickname.isEmpty, card.nickname != card.name {
                     Text("“\(card.nickname)”")
                         .font(Typeface.callout)
                         .foregroundStyle(theme.textSecondary.color)
                 }
                 if let handle = card.handle {
-                    Text("\(handle) · on Totality")
-                        .font(Typeface.callout.weight(.semibold))
-                        .foregroundStyle(theme.accent.color)
+                    Text(handle)
+                        .font(Typeface.homeMusicArtist)
+                        .foregroundStyle(theme.textSecondary.color)
                         .multilineTextAlignment(.center)
                 }
                 if !card.company.isEmpty {
                     Text(card.company)
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
-                }
-                if !card.labels.isEmpty || card.isFavourite {
-                    HStack(spacing: Space.s2) {
-                        ForEach(card.labels + (card.isFavourite ? ["Favourite"] : []), id: \.self) { label in
-                            Text(label)
-                                .font(Typeface.micro)
-                                .foregroundStyle(theme.textSecondary.color)
-                                .padding(.horizontal, Space.s2)
-                                .padding(.vertical, Space.s1)
-                                .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-                        }
-                    }
-                    .padding(.top, Space.s2)
                 }
             }
             if card.isDeleted {
@@ -144,11 +133,41 @@ struct ContactCardView: View {
                 NoticeLine(text: notice) { model.notice = nil }
             }
             fields(card)
-            Text(footer(card))
-                .font(Typeface.micro)
-                .foregroundStyle(theme.textSecondary.color)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Space.s2)
+            if !card.notes.isEmpty {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    Text("Notes").font(Typeface.homeMusicArtist).foregroundStyle(theme.textSecondary.color)
+                    Text(card.notes).font(Typeface.body).textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).itemCard()
+            }
+            if !card.labels.isEmpty {
+                RowsCard { FieldRow(row: .init(key: "Labels", value: card.labels.joined(separator: ", "))) }
+            }
+            let calls = model.history(for: card)
+            if !calls.isEmpty {
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    Text("Calls").font(Typeface.caption.weight(.medium)).foregroundStyle(theme.textSecondary.color)
+                    RowsCard {
+                        ForEach(calls) { call in
+                            Button {
+                                onClose()
+                                model.onSeeAllCalls?()
+                            } label: {
+                                HStack(spacing: Space.s3) {
+                                    Image(systemName: "phone").foregroundStyle(theme.pine.color)
+                                    Text(call.historyDetail(now: model.now, calendar: model.calendar)).font(Typeface.callout)
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(Typeface.caption)
+                                }
+                                .frame(minHeight: Space.s7 + Space.s3)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(SoftPress())
+                            .disabled(model.onSeeAllCalls == nil)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -159,34 +178,71 @@ struct ContactCardView: View {
     @ViewBuilder
     private func actions(_ card: ContactCard) -> some View {
         let mails = Self.mailAddresses(card)
-        let phone = card.phoneNumbers.first
+        let phones = callChoices(card)
+        let preferredPhone = model.preferredPhone(for: card)
         let handle = card.username
-        if handle != nil || !mails.isEmpty || phone != nil {
-            // One row the width of the card, however many there are. Larger words get three to a row, then one.
-            let count = (handle == nil ? 0 : 2) + (mails.isEmpty ? 0 : 1) + (phone == nil ? 0 : 2)
+        if handle != nil || !mails.isEmpty || preferredPhone != nil {
+            // Order matching person-light.jpg: Message, Call, Mail, Profile (Text stays reachable in fields).
+            let count = (handle == nil ? 0 : 2) + (mails.isEmpty ? 0 : 1) + (preferredPhone == nil ? 0 : 1)
             let columns = typeSize.isAccessibilitySize ? 1 : typeSize > .xLarge ? min(count, 3) : count
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s2), count: columns), spacing: Space.s2) {
                 if let handle {
-                    ActionTile("Message", systemImage: "message", isEnabled: model.onMessage != nil) { model.onMessage?(handle) }
+                    ActionTile("Message", systemImage: "message", isEnabled: model.onMessage != nil) { openMessage(handle) }
+                }
+                if let phone = preferredPhone {
+                    ActionTile("Call", systemImage: "phone") { open("tel", phone) }
+                        .contextMenu {
+                            if phones.count > 1 {
+                                ForEach(phones, id: \.self) { number in
+                                    Button(number == phone ? "\(number) (default)" : number, systemImage: "phone") {
+                                        Task { await model.rememberPhone(number, for: card) }
+                                        open("tel", number)
+                                    }
+                                }
+                            } else {
+                                Button("Call \(phone)", systemImage: "phone") { open("tel", phone) }
+                            }
+                            Button("Text \(phone)", systemImage: "text.bubble") { open("sms", phone) }
+                        }
                 }
                 if mails.count > 1 {
                     Menu {
-                        ForEach(mails, id: \.self) { address in Button(address) { model.onMail?([address]) } }
+                        ForEach(mails, id: \.self) { address in Button(address) { sendMail(to: address) } }
                     } label: { ActionLabel(title: "Mail", systemImage: "envelope", isEnabled: model.onMail != nil) }
                     .buttonStyle(SoftPress())
                     .accessibilityLabel("Mail")
+                    .disabled(model.onMail == nil)
                 } else if !mails.isEmpty {
-                    ActionTile("Mail", systemImage: "envelope", isEnabled: model.onMail != nil) { model.onMail?(mails) }
-                }
-                if let phone {
-                    ActionTile("Call", systemImage: "phone") { open("tel", phone) }
-                    ActionTile("Text", systemImage: "text.bubble") { open("sms", phone) }
+                    ActionTile("Mail", systemImage: "envelope", isEnabled: model.onMail != nil) { sendMail(to: mails[0]) }
                 }
                 if let handle {
-                    ActionTile("Profile", systemImage: "person.crop.circle", isEnabled: model.onProfile != nil) { model.onProfile?(handle) }
+                    ActionTile("Profile", systemImage: "person", isEnabled: model.onProfile != nil) { openProfile(handle) }
                 }
             }
         }
+    }
+
+    func callChoices(_ card: ContactCard) -> [String] {
+        var seen = Set<String>()
+        return card.phoneNumbers.filter { seen.insert($0).inserted }
+    }
+
+    func sendMail(to address: String) {
+        guard let mail = model.onMail else { return }
+        onClose()
+        mail([address])
+    }
+
+    func openMessage(_ handle: String) {
+        guard let message = model.onMessage else { return }
+        onClose()
+        message(handle)
+    }
+
+    func openProfile(_ handle: String) {
+        guard let profile = model.onProfile else { return }
+        onClose()
+        profile(handle)
     }
 
     /// Totality Mail first when linked, then the card's own addresses.
@@ -198,10 +254,16 @@ struct ContactCardView: View {
 
     /// Hands a number to the iPhone's Phone or Messages app. Only digits and a leading + go in the link.
     private func open(_ scheme: String, _ number: String) {
+        guard let url = Self.phoneURL(scheme, number) else { return }
+        openURL(url)
+    }
+
+    static func phoneURL(_ scheme: String, _ number: String) -> URL? {
+        guard scheme == "tel" || scheme == "sms" else { return nil }
         let plus = number.trimmingCharacters(in: .whitespaces).hasPrefix("+") ? "+" : ""
         let digits = ContactSearch.digits(number)
-        guard !digits.isEmpty, let url = URL(string: "\(scheme):\(plus)\(digits)") else { return }
-        openURL(url)
+        guard !digits.isEmpty else { return nil }
+        return URL(string: "\(scheme):\(plus)\(digits)")
     }
 
     // MARK: Fields
@@ -211,8 +273,21 @@ struct ContactCardView: View {
         let rows = fieldRows(card)
         if !rows.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(rows) { row in
-                    FieldRow(row: row)
+                ForEach(rows.indices, id: \.self) { index in
+                    let row = rows[index]
+                    if index > 0 { Divider() }
+                    if row.isEmail {
+                        Button { sendMail(to: row.value) } label: {
+                            HStack {
+                                FieldRow(row: row)
+                                Image(systemName: "chevron.right").font(Typeface.caption)
+                            }
+                        }
+                        .buttonStyle(SoftPress())
+                        .disabled(model.onMail == nil)
+                    } else {
+                        FieldRow(row: row)
+                    }
                 }
             }
             .padding(.horizontal, Space.s4)
@@ -222,14 +297,12 @@ struct ContactCardView: View {
         }
     }
 
-    private func fieldRows(_ card: ContactCard) -> [FieldRow.Row] {
+    func fieldRows(_ card: ContactCard) -> [FieldRow.Row] {
         var rows: [FieldRow.Row] = []
         for phone in card.phones { rows.append(.init(key: phone.label, value: phone.value)) }
-        if let address = card.totalityAddress { rows.append(.init(key: "Totality Mail", value: address, isAccent: true)) }
-        for email in card.emails { rows.append(.init(key: email.label, value: email.value)) }
+        for email in card.emails { rows.append(.init(key: email.label, value: email.value, isEmail: true)) }
         for place in card.addresses { rows.append(.init(key: place.label, value: place.oneLine)) }
         if let birthday = card.birthday { rows.append(.init(key: "Birthday", value: Birthdays.shown(birthday, in: model.calendar))) }
-        if !card.notes.isEmpty { rows.append(.init(key: "Notes", value: card.notes)) }
         return rows
     }
 
@@ -270,12 +343,23 @@ struct ActionLabel: View {
     let systemImage: String
     let isEnabled: Bool
 
+    private var symbolColor: Color {
+        let theme = Theme.current
+        guard isEnabled else { return theme.textTertiary.color }
+        switch systemImage {
+        case "message": return theme.blue.color
+        case "phone": return theme.pine.color
+        case "envelope": return theme.clay.color
+        default: return theme.plum.color
+        }
+    }
+
     var body: some View {
         let theme = Theme.current
-        VStack(spacing: Space.s1) {
+        VStack(spacing: Space.s2) {
             Image(systemName: systemImage)
                 .font(Typeface.headline)
-                .foregroundStyle(isEnabled ? theme.accent.color : theme.textTertiary.color)
+                .foregroundStyle(symbolColor)
                 // One height for every symbol, so the words beside each other line up.
                 .frame(minHeight: Space.s5)
             Text(title)
@@ -283,7 +367,7 @@ struct ActionLabel: View {
                 .foregroundStyle(isEnabled ? theme.textPrimary.color : theme.textSecondary.color)
         }
         .padding(.vertical, Space.s2)
-        .frame(maxWidth: .infinity, minHeight: Space.s8)
+        .frame(maxWidth: .infinity, minHeight: Metric.tabBar)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
@@ -293,7 +377,7 @@ struct FieldRow: View {
     struct Row: Identifiable {
         let key: String
         let value: String
-        var isAccent = false
+        var isEmail = false
         var id: String { "\(key)|\(value)" }
     }
 
@@ -301,17 +385,44 @@ struct FieldRow: View {
 
     var body: some View {
         let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.hairline) {
-            Text(row.key)
-                .font(Typeface.micro)
-                .foregroundStyle(theme.textSecondary.color)
+        VStack(alignment: .leading, spacing: Space.s1) {
             Text(row.value)
-                .font(Typeface.body)
-                .foregroundStyle(row.isAccent ? theme.accent.color : theme.textPrimary.color)
+                .font(Typeface.callout.weight(.semibold))
+                .foregroundStyle(theme.textPrimary.color)
                 .textSelection(.enabled)
+            Text(row.key)
+                .font(Typeface.homeMusicArtist)
+                .foregroundStyle(theme.textSecondary.color)
         }
         .padding(.vertical, Space.s2)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: Space.s7 + Space.s3, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Profile photos are transient. They never replace the private photo in a saved or shared card.
+struct ContactFace: View {
+    let model: ContactsModel
+    let card: ContactCard
+    let diameter: CGFloat
+    @State private var profile: PublicProfile?
+
+    var body: some View {
+        PersonFace(photo: card.photo ?? (profile?.username == card.username ? profile?.photo : nil),
+                   name: card.shownName, diameter: diameter)
+            .task(id: card.photo == nil ? card.username : nil) {
+                profile = nil
+                let result = await linkedProfile()
+                if !Task.isCancelled { profile = result }
+            }
+    }
+
+    func linkedProfile() async -> PublicProfile? {
+        guard card.photo == nil, let handle = card.username, let directory = model.profiles else { return nil }
+        #if DEBUG
+        guard !model.peopleFixture else { return nil }
+        #endif
+        guard let result = try? await directory.profile(of: handle), result.username == handle else { return nil }
+        return result
     }
 }

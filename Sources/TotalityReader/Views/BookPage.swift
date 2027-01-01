@@ -132,6 +132,25 @@ enum BookPage {
         return .cancel
     }
 
+    /// Lays the page out. The line spacing goes in first, so the pages are counted with it. `book.js` has
+    /// no setting for it, so it's a style of its own, added from our world.
+    static let setUpCall = """
+        let style = document.getElementById("totality-line");
+        if (!style) {
+            style = document.createElementNS("http://www.w3.org/1999/xhtml", "style");
+            style.id = "totality-line";
+            (document.head || document.documentElement).appendChild(style);
+        }
+        style.textContent = (options.fontRule || "") + "body, body * { line-height: " + Number(line) + " !important; " + (options.face ? "font-family: " + options.face + " !important;" : "") + " }";
+        if (options.fontRule) {
+            try { await document.fonts.load("1em " + options.face); } catch {}
+        }
+        // setup turns relative to the current page. Reflow from the origin
+        // so applying the saved fraction twice cannot advance the chapter.
+        document.scrollingElement?.scrollTo({left: 0, top: 0, behavior: "instant"});
+        return totalityBook.setup(options);
+        """
+
     /// The text size the Reader uses, as a multiple of the usual size.
     @MainActor static var textScale: Double {
         #if canImport(UIKit)
@@ -143,10 +162,55 @@ enum BookPage {
 
     static var colours: [String: String] {
         let theme = Theme.current
-        return [
+        var colours = [
             "bg": WritingPage.css(theme.bg), "text": WritingPage.css(theme.textPrimary), "highlight": WritingPage.css(theme.highlight),
             "highlightStrong": WritingPage.css(theme.highlightStrong),
+            "markText": WritingPage.css(theme.textPrimary),
         ]
+        for color in ReaderMark.Color.allCases {
+            colours["mark-" + color.rawValue] = WritingPage.css(PDFMarks.highlight(color, theme: theme))
+        }
+        return colours
+    }
+}
+
+/// Words chosen on a book's page, and where they are in Listen's text when they're part of it.
+struct BookSelection: Equatable {
+    var words: String
+    var range: NSRange?
+
+    static func parse(_ body: Any?, length: Int) -> BookSelection? {
+        guard let reply = body as? [String: Any], let words = reply["words"] as? String,
+              !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        var range: NSRange?
+        if let start = reply["start"] as? Int, let end = reply["end"] as? Int, start >= 0, end > start, end <= length {
+            range = NSRange(location: start, length: end - start)
+        }
+        return BookSelection(words: words, range: range)
+    }
+}
+
+/// What choosing words on a book's page offers, beside the system's own Copy.
+enum BookAction: CaseIterable {
+    case highlight, note, addToTasks, ask
+
+    var title: String {
+        switch self {
+        case .highlight: "Highlight"
+        case .note: "Note"
+        case .addToTasks: "Add to Tasks"
+        case .ask: "Ask Totality"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .highlight: "highlighter"
+        case .note: "note.text"
+        case .addToTasks: "checkmark.circle"
+        case .ask: "sparkles"
+        }
     }
 }
 

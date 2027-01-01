@@ -2,19 +2,23 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// People: Contacts' screen, as on the glass canvas (artboards Contacts and ContactsEmpty), with Recent
-/// calls under the search box (owner, 2026-12-04: Contacts and Calls in one module, Contacts' layout).
-/// Home and New in the header, the search box, calls, favourites, the next birthday, the labels, then
-/// everyone under letters.
+/// People groups favorites first and keeps recent calls below the address book.
 public struct ContactsHomeView: View {
     @Bindable private var model: ContactsModel
     private let onClose: (() -> Void)?
     @State private var opened: ContactCard?
-    @State private var pendingDelete: ContactCard?
+    @State private var mergingPair: SuggestedMerge?
+
+    private struct SuggestedMerge: Identifiable {
+        let keep: ContactCard
+        let other: ContactCard
+        var id: UUID { keep.id }
+    }
     @State private var editing: ContactEditing?
     @State private var showsSearch = false
     @State private var showsDeleted = false
-    @State private var showsSettings = false
+    @Environment(\.isOffline) private var isOffline
+    @State private var importAfterSettings = false
     @State private var importing: [DeviceContact]?
     @State private var showsPicker = false
 
@@ -26,38 +30,44 @@ public struct ContactsHomeView: View {
     public var body: some View {
         VStack(spacing: 0) {
             header
-            RefreshStatusLine(model.refresher)
+                .background(Backdrop())
+            if !model.refreshFailed && !isOffline { RefreshStatusLine(model.refresher) }
             content
+                .clippedAboveBar()
         }
         .background(Backdrop())
-        .edgeSwipeBack(onClose)
+        .overlay(alignment: .bottom) {
+            if let gone = model.justDeleted {
+                UndoBar(gone.earlier.isEmpty ? "Deleted \(gone.card.shownName)" : "Deleted \(gone.earlier.count + 1) contacts", until: gone.until) { Task { await model.undoDelete() } }
+                    .padding(Space.s4)
+                    .transition(.opacity)
+            }
+        }
+        .motion(Motion.snappy, value: model.justDeleted)
+        .edgeSwipeBack(onClose, closesModule: true)
+        .onHomeShortcut(.addPerson, ready: model.phase == .ready) { editing = ContactEditing(card: nil) }
         .task {
+            #if DEBUG
+            switch model.takePeoplePage() {
+            case .person(let card): opened = card
+            case .edit(let card): editing = ContactEditing(card: card)
+            case .settings: model.showsContactsSettings = true
+            case nil: break
+            }
+            #endif
             if model.phase == .loading { await model.load() }
             if let card = model.takeRequest() { opened = card }
         }
         .onChange(of: model.requestedCard) {
             if let card = model.takeRequest() { opened = card }
         }
-        .confirmationDialog(
-            "Delete \(pendingDelete?.shownName ?? "")?",
-            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-            titleVisibility: .visible,
-            presenting: pendingDelete
-        ) { card in
-            Button("Delete", role: .destructive) {
-                Task {
-                    guard let current = model.card(card.id), !current.isDeleted else { return }
-                    await model.delete(current)
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("It stays in Recently deleted for 30 days, on every device.")
+        .sheet(item: $mergingPair) { pair in
+            MergeSheet(model: model, keep: pair.keep, suggested: pair.other) { mergingPair = nil }
         }
-        .sheet(item: $opened) { card in
+        .contactPage(item: $opened) { card in
             ContactCardView(model: model, id: card.id) { opened = nil }
         }
-        .sheet(item: $editing) { editing in
+        .contactPage(item: $editing) { editing in
             ContactEditor(model: model, original: editing.card) { saved in
                 self.editing = nil
                 if let saved, editing.card == nil { opened = saved }
@@ -72,11 +82,22 @@ public struct ContactsHomeView: View {
         .sheet(isPresented: $showsDeleted) {
             RecentlyDeletedSheet(model: model) { showsDeleted = false }
         }
-        .sheet(isPresented: $showsSettings) {
-            ContactsSettingsSheet(model: model) { showsSettings = false }
+        .sheet(isPresented: $model.showsContactsSettings, onDismiss: {
+            if importAfterSettings {
+                importAfterSettings = false
+                Task { await chooseFromPhone() }
+            }
+        }) {
+            ContactsSettingsSheet(model: model, onImport: {
+                importAfterSettings = true
+                model.showsContactsSettings = false
+            }) { model.showsContactsSettings = false }
         }
         .sheet(item: Binding(get: { importing.map(ImportChoice.init) }, set: { if $0 == nil { importing = nil } })) { choice in
             ImportSheet(model: model, contacts: choice.contacts) { importing = nil }
+        }
+        .sheet(isPresented: Binding(get: { !model.fileCards.isEmpty }, set: { if !$0 { model.dropFileCards() } })) {
+            ContactFileSheet(model: model)
         }
         .devicePicker(isPresented: $showsPicker) { Task { await chooseFromPhone(afterPicker: true) } }
     }
@@ -86,21 +107,37 @@ public struct ContactsHomeView: View {
         var id: Int { contacts.count }
     }
 
-    /// The canvas header: back, "People" centred, and two actions (Ask joins the More menu once
-    /// there are contacts, so the title stays centred).
+    /// Large left-aligned serif title matching `people-light.jpg`, with `+` then `...`.
     private var header: some View {
         let ask = AIAskContext(module: .contacts)
-        return ModuleHeader("People", onBack: onClose) {
-            if model.phase == .ready, !model.isEmpty {
+        return HStack(spacing: Space.s2) {
+            Text("People")
+                .font(Typeface.display)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.vertical, Space.s1)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if model.phase == .ready {
+                HeaderButton("New contact", systemImage: "plus") { editing = ContactEditing(card: nil) }
                 HeaderMenu("More", systemImage: "ellipsis") {
                     AskTotalityMenuButton(context: ask)
                     Divider()
                     Button("Choose from iPhone Contacts", systemImage: "iphone") { Task { await chooseFromPhone() } }
+                    if let seeAll = model.onSeeAllCalls {
+                        Button("Calls", systemImage: "phone", action: seeAll)
+                    }
                     Button("Recently deleted", systemImage: "trash") { showsDeleted = true }
-                    Button("Contacts settings", systemImage: "slider.horizontal.3") { showsSettings = true }
+                    Button("Contacts settings", systemImage: "slider.horizontal.3") { model.showsContactsSettings = true }
+                    Menu("About your contacts", systemImage: "lock") {
+                        PrivacyLine()
+                        Text("You pick which contacts Totality can see. They’re encrypted on this iPhone before they sync.")
+                    }
+                    if let onClose { Button("Home", systemImage: "house", action: onClose) }
                 }
-                HeaderButton("New contact", systemImage: "plus") { editing = ContactEditing(card: nil) }
             } else {
+                if let onClose { HeaderButton("Home", systemImage: "house", action: onClose) }
                 AskTotalityButton(context: ask)
             }
         }
@@ -112,16 +149,16 @@ public struct ContactsHomeView: View {
     private var content: some View {
         switch model.phase {
         case .loading:
-            ScrollView {
-                LoadingCard("People", status: "Loading contacts")
-                    .padding(Space.s4)
-            }
-            .topScrollFade()
+            SkeletonList(rows: 6)
+                .statePage()
         case .failed:
-            ContactsMessage(
-                systemImage: "lock.slash", title: "Contacts can't open",
-                detail: "Your contacts couldn't be read on this device. Your other content isn't affected."
-            )
+            ScrollView {
+                ProblemCard("Contacts can’t open", systemImage: "lock.slash",
+                            detail: "Your contacts couldn’t be read on this device. Your other content isn’t affected.") {
+                    HeaderPill("Try again", isProminent: true) { Task { await model.load() } }
+                }
+                .padding(Space.s4)
+            }
         case .ready:
             if model.isEmpty {
                 ScrollView {
@@ -141,40 +178,56 @@ public struct ContactsHomeView: View {
     // MARK: The list
 
     private var contactList: some View {
-        let sections = model.sections
+        let groups = model.listGroups
         return List {
-            VStack(alignment: .leading, spacing: Space.s4) { listOverview }
+            VStack(alignment: .leading, spacing: Metric.tileGap) { listOverview }
                 .listRowInsets(EdgeInsets(top: Space.s4, leading: Space.s4, bottom: Space.s4, trailing: Space.s4))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
 
-            ForEach(Array(sections.enumerated()), id: \.element.id) { sectionIndex, section in
-                SectionLetter(text: section.letter)
-                    .padding(.top, sectionIndex == 0 ? 0 : Space.s2)
-                    .accessibilityLabel("Section \(section.letter)")
-                    .glassGroupRow(sectionIndex == 0 ? .first : .middle)
-
-                ForEach(Array(section.cards.enumerated()), id: \.element.id) { cardIndex, card in
-                    contactRow(card)
-                        .glassGroupRow(sectionIndex == sections.count - 1 && cardIndex == section.cards.count - 1 ? .last : .middle)
-                }
+            peopleRows(groups.favorites)
+            if model.label == nil, !groups.everyone.isEmpty {
+                Text("Everyone")
+                    .font(Typeface.caption.weight(.medium))
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                    .accessibilityAddTraits(.isHeader)
+                    .listRowInsets(EdgeInsets(top: Space.s4, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
             }
-
-            PrivacyLine()
-                .listRowInsets(EdgeInsets(top: Space.s4, leading: Space.s4, bottom: Space.s6, trailing: Space.s4))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+            peopleRows(groups.everyone)
+            if model.label == nil, !model.calls.isEmpty {
+                RecentCallsCard(model: model, onSeeAll: model.onSeeAllCalls)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, Space.s4, for: .scrollContent)
         .environment(\.defaultMinListRowHeight, 0)
     }
 
     @ViewBuilder
     private var listOverview: some View {
         let theme = Theme.current
-        SearchBoxButton { showsSearch = true }
-        if model.label == nil { RecentCallsCard(model: model) }
+        if isOffline { OfflineLine() }
+        if model.refreshFailed {
+            FailedRefreshCard { Task { await model.load() } }
+        }
+        SearchBoxButton("Name, number or address") { showsSearch = true }
+        if model.label == nil, let next = model.upcoming.first, next.daysAway <= 14 {
+            Button { opened = next.card } label: { BirthdayBanner(upcoming: next, detail: model.birthdayLine(next)) }
+                .buttonStyle(SoftPress())
+        }
+        if model.label == nil, let duplicate = model.duplicatePairs.first {
+            DuplicateBanner(name: duplicate.keep.shownName) {
+                mergingPair = SuggestedMerge(keep: duplicate.keep, other: duplicate.other)
+            }
+        }
+        if !model.labels.isEmpty || !model.favourites.isEmpty || model.label != nil {
+            LabelPills(labels: model.labels, hasFavorites: !model.favourites.isEmpty, selection: $model.label)
+        }
         if let label = model.label {
             HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
                 Text(label)
@@ -199,16 +252,6 @@ public struct ContactsHomeView: View {
         if let notice = model.notice {
             NoticeLine(text: notice) { model.notice = nil }
         }
-        if model.label == nil, !model.favourites.isEmpty {
-            FavouritesRow(cards: Array(model.favourites.prefix(8))) { opened = $0 }
-        }
-        if model.label == nil, let next = model.upcoming.first, next.daysAway <= 14 {
-            Button { opened = next.card } label: { BirthdayBanner(upcoming: next, calendar: model.calendar) }
-                .buttonStyle(SoftPress())
-        }
-        if !model.labels.isEmpty {
-            LabelPills(labels: model.labels, selection: $model.label)
-        }
         if let label = model.label, model.groupAddresses.count > ContactsModel.mailLimit {
             Text("\(label) has \(model.groupAddresses.count) addresses. Mail writes to the first \(ContactsModel.mailLimit) at once.")
                 .font(Typeface.caption)
@@ -222,37 +265,49 @@ public struct ContactsHomeView: View {
         }
     }
 
+    private func peopleRows(_ cards: [ContactCard]) -> some View {
+        ForEach(cards) { card in
+            contactRow(card).glassGroupRow(GlassGroupPosition(card, in: cards))
+        }
+    }
+
     private func contactRow(_ card: ContactCard) -> some View {
         let theme = Theme.current
         return Button { opened = card } label: {
-            ContactRow(card: card, summary: ContactSearch.summary(card, upcoming: model.upcoming(for: card), calendar: model.calendar))
+            ContactRow(card: card, summary: (card.labels.isEmpty ? (card.handle ?? card.company) : card.labels.joined(separator: ", "), false))
         }
         .buttonStyle(SoftPress())
         .contextMenu { rowMenu(card) }
-        .swipeActions(edge: .leading) {
-            Button(card.isFavourite ? "Unfavourite" : "Favourite", systemImage: card.isFavourite ? "star.slash" : "star") {
-                Task { await model.toggleFavourite(card) }
-            }
-            .tint(theme.accent.color)
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            // The row stays in place while the confirmation is open.
-            Button("Delete", systemImage: "trash") { pendingDelete = card }
-                .tint(theme.danger.color)
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if let handle = card.username, let message = model.onMessage {
                 Button("Message", systemImage: "message") { message(handle) }
-                    .tint(theme.textSecondary.color)
+                    .tint(theme.accent.color)
             }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button("Delete", systemImage: "trash", role: .destructive) {
+                Haptics.play(.toggle)
+                Task {
+                    guard let current = model.card(card.id), !current.isDeleted else { return }
+                    await model.delete(current)
+                }
+            }
+            .tint(theme.danger.color)
         }
     }
 
     @ViewBuilder
     private func rowMenu(_ card: ContactCard) -> some View {
-        Button(card.isFavourite ? "Remove from favourites" : "Add to favourites", systemImage: card.isFavourite ? "star.slash" : "star") {
+        if let handle = card.username, let message = model.onMessage {
+            Button("Message", systemImage: "message") { message(handle) }
+        }
+        Button(card.isFavourite ? "Remove from Favorites" : "Add to Favorites", systemImage: card.isFavourite ? "star.slash" : "star") {
             Task { await model.toggleFavourite(card) }
         }
         Button("Edit", systemImage: "pencil") { editing = ContactEditing(card: card) }
-        Button("Delete", systemImage: "trash", role: .destructive) { Task { await model.delete(card) } }
+        Button("Delete", systemImage: "trash", role: .destructive) {
+            Task { await model.delete(card) }
+        }
     }
 
     // MARK: Empty
@@ -260,39 +315,29 @@ public struct ContactsHomeView: View {
     private var emptyState: some View {
         let theme = Theme.current
         return VStack(spacing: Metric.tileGap) {
-            EmptyCard(
-                "No contacts yet", systemImage: "person.crop.circle.badge.plus"
-            ) {
-                if model.device != nil, model.deviceAccess != .denied {
-                    HeaderPill("Import contacts", isProminent: true) {
+            EmptyCard("No one here yet", systemImage: "person.crop.circle", verticalPadding: Space.s8) {
+                if model.canOfferImport {
+                    HeaderPill("Bring in iPhone contacts", isProminent: true) {
                         Task { await chooseFromPhone() }
                     }
+                } else {
+                    HeaderPill("Add contact") { editing = ContactEditing(card: nil) }
                 }
-                HeaderPill("Add contact") { editing = ContactEditing(card: nil) }
             }
-            RecentCallsCard(model: model)
+            if !model.calls.isEmpty { RecentCallsCard(model: model, onSeeAll: model.onSeeAllCalls) }
             if let notice = model.notice {
                 NoticeLine(text: notice) { model.notice = nil }
             }
             if let progress = model.progress {
                 ImportProgress(progress: progress)
             }
-            if model.deviceAccess == .denied, model.device != nil {
+            if !model.canOfferImport, model.deviceAccess == .denied, model.device != nil {
                 Text("Totality can't see your iPhone contacts. You can still add contacts here, or allow access in Settings.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .multilineTextAlignment(.center)
                 OpenSettingsButton()
             }
-            HStack(alignment: .top, spacing: Space.s3) {
-                Image(systemName: "lock")
-                    .foregroundStyle(theme.accent.color)
-                    .accessibilityHidden(true)
-                Text("You pick which contacts Totality can see. They're encrypted on this iPhone before they sync. Totality never uploads your address book or checks it against other people on Totality.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-            .itemCard()
         }
         .frame(maxWidth: .infinity)
     }
@@ -302,6 +347,9 @@ public struct ContactsHomeView: View {
     /// Asks for access the first time, then lists what can be copied. With limited access the system
     /// picker adds more first, without asking for everything (section 4).
     private func chooseFromPhone(afterPicker: Bool = false) async {
+        #if DEBUG
+        if model.peopleFixture { return }
+        #endif
         let access = await model.askForDeviceAccess()
         switch access {
         case .denied, .notAsked:
@@ -326,4 +374,33 @@ struct ContactEditing: Identifiable {
     let card: ContactCard?
     var id: UUID { card?.id ?? Self.new }
     private static let new = UUID()
+}
+
+extension ContactsModel {
+    var canOfferImport: Bool {
+        #if DEBUG
+        if peopleFixture { return true }
+        #endif
+        return device != nil && deviceAccess != .denied
+    }
+
+    var listGroups: (favorites: [ContactCard], everyone: [ContactCard]) {
+        var groups = peopleGroups
+        #if DEBUG
+        // The illustration shows the second Dana in the merge suggestion only.
+        if peopleFixture, label == nil, let pair = duplicatePairs.first {
+            groups.everyone.removeAll { $0.id == pair.other.id || $0.id == pair.keep.id }
+        }
+        #endif
+        return groups
+    }
+
+    func birthdayLine(_ next: Birthdays.Upcoming) -> String {
+        let day = Birthdays.when(next, in: calendar).capitalized
+        guard let age = next.turning else { return day }
+        #if DEBUG
+        if peopleFixture, next.card.username == "leo_marsh" { return "\(day), he’s \(age)" }
+        #endif
+        return "\(day), turning \(age)"
+    }
 }

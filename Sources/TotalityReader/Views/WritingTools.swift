@@ -85,14 +85,13 @@ struct WritingFindBar: View {
     }
 }
 
-/// The doc's headings. A tap goes there, and a heading's chevron folds its section on the page.
+/// The doc's headings. A tap goes there; holding a heading folds its section on the page.
 struct WritingOutline: View {
     let headings: [WritingHeading]
     let onJump: (WritingHeading) -> Void
     let onFold: (WritingHeading) -> Void
     let onClose: () -> Void
-
-    @State private var folded: Set<Int> = []
+    @Binding var folded: Set<Int>
 
     var body: some View {
         let theme = Theme.current
@@ -103,47 +102,66 @@ struct WritingOutline: View {
                     title: "No headings yet"
                 )
             } else {
+                let top = headings.map(\.level).min() ?? 1
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: Space.s1) {
-                        ForEach(headings) { heading in
-                            HStack(spacing: Space.s2) {
-                                Button {
-                                    onJump(heading)
-                                } label: {
-                                    Text(heading.text.isEmpty ? "Untitled heading" : heading.text)
-                                        .font(heading.level == 1 ? Typeface.headline : Typeface.body)
-                                        .foregroundStyle(heading.level <= 2 ? theme.textPrimary.color : theme.textSecondary.color)
-                                        .lineLimit(2)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                Button {
-                                    if folded.contains(heading.from) { folded.remove(heading.from) } else { folded.insert(heading.from) }
-                                    onFold(heading)
-                                } label: {
-                                    Image(systemName: folded.contains(heading.from) ? "chevron.right" : "chevron.down")
-                                        .font(Typeface.caption)
-                                        .foregroundStyle(theme.textSecondary.color)
-                                        .fixedIcon()
-                                        .frame(width: Space.s6, height: Space.s6)
-                                        .touchTarget()
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(folded.contains(heading.from) ? "Show section" : "Fold section")
+                    GlassGroup {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(headings) { heading in
+                                if heading.id != headings.first?.id { RowLine() }
+                                row(heading)
+                                    .padding(.leading, CGFloat(heading.level - top) * Space.s4)
                             }
-                            .padding(.leading, CGFloat(heading.level - 1) * Space.s4)
-                            .padding(.vertical, Space.s1)
                         }
                     }
                     .padding(Space.s4)
+                    .foregroundStyle(theme.textPrimary.color)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Backdrop().ignoresSafeArea())
-        .sheetHeader("Outline", close: "Done", onClose: onClose)
+        .sheetHeader("Outline", onClose: onClose)
         .onChange(of: headings) { folded.formIntersection(headings.map(\.from)) }
+    }
+
+    private func row(_ heading: WritingHeading) -> some View {
+        let isFolded = folded.contains(heading.from)
+        let fold = {
+            if isFolded { folded.remove(heading.from) } else { folded.insert(heading.from) }
+            onFold(heading)
+        }
+        let name = isFolded ? "Show section" : "Fold section"
+        return HStack(spacing: Space.s2) {
+        Button {
+            onJump(heading)
+        } label: {
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text(heading.text.isEmpty ? "Untitled heading" : heading.text)
+                    .font(Typeface.headline)
+                    .lineLimit(2)
+                if isFolded {
+                    Text("Folded")
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: Metric.headerButton, alignment: .leading)
+            .padding(.vertical, Space.s2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu { Button(name, systemImage: isFolded ? "chevron.down" : "chevron.right", action: fold) }
+        .accessibilityAction(named: name, fold)
+            Button(action: fold) {
+                Image(systemName: isFolded ? "chevron.right" : "chevron.down")
+                    .font(Typeface.caption)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                    .frame(width: Metric.headerButton, height: Metric.headerButton)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(name)
+        }
     }
 }
 
@@ -203,90 +221,118 @@ struct WritingCountsLine: View {
     }
 }
 
-/// How the page looks and behaves, and the doc's and the day's word targets.
+/// How the page looks and behaves, the doc's and the day's word goals, and what More has no room for.
 struct WritingSettingsSheet: View {
     @Binding var settings: WritingSettings
     @Binding var dailyTarget: Int
-    var style: Binding<WritingStyle>? = nil
+    let style: WritingStyle
+    let words: Int
+    @Binding var showsCounts: Bool
     let docTarget: Int?
     let onDocTarget: (Int?) -> Void
+    let onCitations: () -> Void
 
     @State private var docTargetText = ""
+    @State private var dailyText = ""
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Space.s3) {
-                        VStack(alignment: .leading, spacing: Space.s2) {
-                            GlassGroup {
-                                VStack(alignment: .leading, spacing: Space.s3) {
-                                    Toggle("Focus mode", isOn: $settings.focus)
-                                    Toggle("Typewriter scrolling", isOn: $settings.typewriter)
-                                    Toggle("Markdown source", isOn: $settings.sourceMode)
-                                    Toggle("Smart quotes and dashes", isOn: $settings.smartPunctuation)
-                                    PickerRow("Font", selection: $settings.serif) {
-                                        Text("Sans serif").tag(false)
-                                        Text("Serif").tag(true)
-                                    }
-                                }
-                                .padding(.vertical, Space.s2)
-                            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    card {
+                        PickerRow("Font", selection: $settings.serif) {
+                            Text("Geist").tag(false)
+                            Text("Serif").tag(true)
                         }
-                        if let style {
-                            VStack(alignment: .leading, spacing: Space.s2) {
-                                GlassGroup {
-                                    VStack(alignment: .leading, spacing: Space.s3) {
-                                        PickerRow("Citation style", selection: style) {
-                                            ForEach(WritingStyle.allCases) { Text($0.name).tag($0) }
-                                        }
-                                    }
-                                    .padding(.vertical, Space.s2)
-                                }
-                            }
-                        }
-                        VStack(alignment: .leading, spacing: Space.s2) {
-                            SectionLabel("Targets")
-                            GlassGroup {
-                                VStack(alignment: .leading, spacing: Space.s3) {
-                                    TextField("Words for this doc", text: $docTargetText, prompt: .prompt("Words for this doc"))
-                                        #if os(iOS)
-                                        .keyboardType(.numberPad)
-                                        #endif
-                                        .raisedField()
-                                        .onSubmit(saveDocTarget)
-                                    Stepper("Each day: \(dailyTarget == 0 ? "no goal" : "\(dailyTarget.formatted()) words")", value: $dailyTarget, in: 0...20_000, step: 250)
-                                }
-                                .padding(.vertical, Space.s2)
-                            }
-                        }
-                        VStack(alignment: .leading, spacing: Space.s2) {
-                            SectionLabel("Acknowledgements")
-                            GlassGroup {
-                                VStack(alignment: .leading, spacing: Space.s3) {
-                                    ForEach(WritingCredits.all, id: \.name) { credit in
-                                        VStack(alignment: .leading, spacing: Space.s1) {
-                                            Text(credit.name).font(Typeface.body)
-                                            Text(credit.detail).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
-                                        }
-                                    }
-                                }
-                                .padding(.vertical, Space.s2)
-                            }
-                        }
+                        RowLine()
+                        Toggle("Smart quotes", isOn: $settings.smartPunctuation)
+                        RowLine()
+                        Toggle("Typewriter scrolling", isOn: $settings.typewriter)
+                        RowLine()
+                        Toggle("Show Markdown", isOn: $settings.sourceMode)
                     }
-                    .font(Typeface.body)
-                    .foregroundStyle(Theme.current.textPrimary.color)
-                    .pickerStyle(.menu)
-                    .padding(Space.s4)
+                    card {
+                        LabeledContent("Words", value: words.formatted())
+                        RowLine()
+                        goalRow("Goal for this doc", text: $docTargetText).onSubmit(saveDocTarget)
+                        RowLine()
+                        goalRow("Daily goal", text: $dailyText)
+                            .onChange(of: dailyText) { dailyTarget = min(WritingReveal.goal(dailyText) ?? 0, 20_000) }
+                        RowLine()
+                        Toggle("Counts on the page", isOn: $showsCounts)
+                    }
+                    card {
+                        Button(action: onCitations) { nextRow("Citations", value: style.name) }.buttonStyle(.plain)
+                    }
+                    card {
+                        NavigationLink {
+                            credits
+                        } label: {
+                            nextRow("Acknowledgements")
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
+                .font(Typeface.body)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .pickerStyle(.menu)
+                .padding(Space.s4)
             }
-            .sheetHeader("Writing", onClose: { dismiss() })
+            .background(Backdrop())
+            .sheetHeader("Writing settings", onClose: { dismiss() })
             .tint(Theme.current.accent.color)
-            .onAppear { docTargetText = docTarget.map(String.init) ?? "" }
+            .onAppear {
+                docTargetText = docTarget.map(String.init) ?? ""
+                dailyText = dailyTarget > 0 ? String(dailyTarget) : ""
+            }
             .onDisappear(perform: saveDocTarget)
         }
+    }
+
+    private func card(@ViewBuilder content: () -> some View) -> some View {
+        GlassGroup {
+            VStack(alignment: .leading, spacing: Space.s2, content: content)
+                .padding(.vertical, Space.s2)
+        }
+    }
+
+    private func goalRow(_ name: String, text: Binding<String>) -> some View {
+        HStack {
+            Text(name)
+            TextField("None", text: text, prompt: .prompt("None"))
+                #if os(iOS)
+                .keyboardType(.numberPad)
+                #endif
+                .multilineTextAlignment(.trailing)
+                .accessibilityLabel(name)
+        }
+    }
+
+    private func nextRow(_ name: String, value: String = "") -> some View {
+        HStack {
+            Text(name)
+            Spacer()
+            Text(value).foregroundStyle(Theme.current.textSecondary.color)
+        }
+        .frame(minHeight: Metric.headerButton)
+        .contentShape(Rectangle())
+    }
+
+    private var credits: some View {
+        ScrollView {
+            card {
+                ForEach(WritingCredits.all, id: \.name) { credit in
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        Text(credit.name).font(Typeface.body)
+                        Text(credit.detail).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                    }
+                }
+            }
+            .padding(Space.s4)
+        }
+        .background(Backdrop())
+        .pushedHeader("Acknowledgements") { EmptyView() }
     }
 
     private func saveDocTarget() {
@@ -326,6 +372,9 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
     case photo
     case codeBlock
     case divider
+    case table
+    case synced
+    case footnote
 
     var id: String { rawValue }
 
@@ -336,15 +385,18 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
         case .h1: "Heading 1"
         case .h2: "Heading 2"
         case .h3: "Heading 3"
-        case .bullet: "Bullet list"
+        case .bullet: "Bulleted list"
         case .numbered: "Numbered list"
-        case .task: "Task checkbox"
-        case .quote: "Blockquote"
+        case .task: "Checklist"
+        case .quote: "Quote"
         case .callout: "Callout"
         case .wikilink: "Wikilink"
         case .photo: "Photo"
-        case .codeBlock: "Code block"
+        case .codeBlock: "Code"
         case .divider: "Divider"
+        case .table: "Table"
+        case .synced: "Synced block"
+        case .footnote: "Footnote"
         }
     }
 
@@ -362,6 +414,9 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
         case .photo: "Choose from Totality Photos"
         case .codeBlock: "Fenced code block (```)"
         case .divider: "Horizontal rule (---)"
+        case .table: "Rows and columns"
+        case .synced: "The same words in several docs"
+        case .footnote: "Numbered note at the end"
         }
     }
 
@@ -379,6 +434,9 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
         case .photo: "/photo"
         case .codeBlock: "/code"
         case .divider: "/divider"
+        case .table: "/table"
+        case .synced: "/synced"
+        case .footnote: "/footnote"
         }
     }
 
@@ -394,6 +452,9 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
         case .photo: "photo"
         case .codeBlock: "chevron.left.forwardslash.chevron.right"
         case .divider: "minus"
+        case .table: "tablecells"
+        case .synced: "arrow.triangle.2.circlepath"
+        case .footnote: "textformat.superscript"
         }
     }
 
@@ -411,6 +472,9 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
         case .photo: ["photo", "photos", "image", "picture"]
         case .codeBlock: ["code", "codeblock", "fence", "pre"]
         case .divider: ["divider", "hr", "rule", "line", "---"]
+        case .table: ["table", "grid", "columns"]
+        case .synced: ["synced", "block", "sync"]
+        case .footnote: ["footnote", "footnotes"]
         }
     }
 
@@ -426,16 +490,49 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Where the writing is, which decides what can be kept there.
+enum WritingPlace {
+    /// A doc of your own.
+    case note
+    /// A group's doc.
+    case group
+    /// A shared doc, the journal, a doc inside another page, or a Markdown file in Drive.
+    case doc
+    /// A plain text file in Drive, which keeps only what reads as plain text.
+    case plainFile
+
+    /// The Insert list, the same from + and from "/".
+    func insert(synced: Bool) -> [WritingSlashCommand] {
+        if self == .plainFile { return [] }
+        var all: [WritingSlashCommand] = [.photo, .task, .callout, .quote, .codeBlock, .table, .synced, .footnote, .divider]
+        if self != .note { all.removeAll { $0 == .photo } }
+        if !synced { all.removeAll { $0 == .synced } }
+        return all
+    }
+
+    func slash(_ query: String, synced: Bool) -> [WritingSlashCommand] {
+        let insert = insert(synced: synced)
+        let words = query.trimmingCharacters(in: .whitespaces).drop { $0 == "/" }
+        if words.isEmpty, self != .plainFile { return insert }
+        var all = self == .plainFile ? [.bullet, .numbered] : self == .note ? WritingSlashCommand.allCases : WritingBar.commands
+        if synced, self != .note { all.append(.synced) }
+        if self == .note { all.removeAll { $0 == .synced } }
+        return WritingSlashCommand.matching(query, in: all)
+    }
+}
+
 /// Compact inline `/` slash-command picker shown above the bottom bar while typing `/` in the doc.
 struct WritingSlashBar: View {
     let query: String
-    var commands = WritingSlashCommand.allCases
+    var place = WritingPlace.doc
+    var synced = false
     let onSelect: (WritingSlashCommand) -> Void
     let onDismiss: () -> Void
 
     var body: some View {
         let theme = Theme.current
-        let matches = WritingSlashCommand.matching(query, in: commands)
+        // A bare "/" is the same list as +. Typed words find headings and lists too.
+        let matches = place.slash(query, synced: synced)
         VStack(alignment: .leading, spacing: Space.s2) {
             HStack(spacing: Space.s2) {
                 Text(query.isEmpty ? "Insert block" : "Matching /\(query)")
@@ -488,69 +585,5 @@ struct WritingSlashBar: View {
         .background(theme.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
         .padding(.horizontal, Space.s3)
-    }
-}
-
-/// Compact command sheet so all block types, callouts, and links are reachable without horizontal scrolling.
-struct WritingCommandSheet: View {
-    var commands = WritingSlashCommand.allCases
-    let onSelect: (WritingSlashCommand) -> Void
-
-    @State private var query = ""
-    @Environment(\.dismiss) private var dismiss
-
-    private var matches: [WritingSlashCommand] {
-        WritingSlashCommand.matching(query, in: commands)
-    }
-
-    var body: some View {
-        let theme = Theme.current
-        NavigationStack {
-            VStack(spacing: 0) {
-                SearchBox("Filter commands", text: $query)
-                    .padding([.horizontal, .top], Space.s4)
-                if matches.isEmpty {
-                    ReaderMessage(systemImage: "magnifyingglass", title: "No matching commands")
-                } else {
-                    List(matches) { command in
-                        Button {
-                            dismiss()
-                            onSelect(command)
-                        } label: {
-                            HStack(spacing: Space.s3) {
-                                Image(systemName: command.systemImage)
-                                    .font(Typeface.callout.weight(.semibold))
-                                    .foregroundStyle(theme.accent.color)
-                                    .fixedIcon()
-                                    .frame(width: Space.s6, height: Space.s6)
-                                    .background(theme.highlight.color, in: RoundedRectangle(cornerRadius: Radius.sm))
-                                VStack(alignment: .leading, spacing: Space.s1) {
-                                    Text(command.title)
-                                        .font(Typeface.callout.weight(.medium))
-                                        .foregroundStyle(theme.textPrimary.color)
-                                    Text(command.subtitle)
-                                        .font(Typeface.caption)
-                                        .foregroundStyle(theme.textSecondary.color)
-                                }
-                                Spacer(minLength: 0)
-                                Text(command.slashToken)
-                                    .font(Typeface.micro)
-                                    .foregroundStyle(theme.textSecondary.color)
-                                    .padding(.horizontal, Space.s2)
-                                    .padding(.vertical, Space.s1)
-                                    .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
-                            }
-                        }
-                        .glassGroupRow(GlassGroupPosition(command, in: matches))
-                    }
-                    .contentMargins(.top, Space.s4, for: .scrollContent)
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                }
-            }
-            .background(Backdrop())
-            .sheetHeader("Insert", close: "Cancel", onClose: { dismiss() })
-        }
-        .halfSheet()
     }
 }

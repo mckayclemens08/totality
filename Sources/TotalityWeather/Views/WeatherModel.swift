@@ -30,20 +30,37 @@ public final class WeatherModel {
     static let useLocationKey = "weather.useLocation"
     static let askedKey = "weather.askedForLocation"
     static let alertsKey = "weather.alerts"
+    static let rainKey = "weather.rainAlerts"
+    static let rainToldKey = "weather.rainTold"
 
-    public private(set) var phase = Phase.loading
-    public private(set) var places: [WeatherPlace] = []
-    public private(set) var forecasts: [String: CachedForecast] = [:]
+    public private(set) var alertRevision = 0
+    public internal(set) var phase = Phase.loading {
+        didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
+    }
+    public internal(set) var places: [WeatherPlace] = [] {
+        didSet { if places != oldValue { alertRevision += 1 } }
+    }
+    public internal(set) var forecasts: [String: CachedForecast] = [:] {
+        didSet { if forecasts != oldValue { alertRevision += 1 } }
+    }
     public private(set) var calendarForecastRevision = UUID()
     /// Where the person is, rounded, in memory only.
     public private(set) var here: Coordinate?
-    public private(set) var locationAccess: LocationAccess
+    public internal(set) var locationAccess: LocationAccess {
+        didSet { if locationAccess != oldValue { alertRevision += 1 } }
+    }
     /// The place being looked at, by key.
     public var selected: String?
     /// A saved place asked for from search, opened next time the screen shows.
     public var requestedPlace: UUID?
     public var requestedAlert: String?
     var notice: String?
+    /// Which state a debug route asked to see. Never set in a release build.
+    @ObservationIgnored var debugState: String?
+    #if DEBUG
+    /// A mockup id to open once, from `-show weather -at`.
+    var debugPage: String?
+    #endif
     private var openedExplicitly = false
     public var units: WeatherUnits {
         didSet { units.store(in: defaults) }
@@ -58,6 +75,12 @@ public final class WeatherModel {
         )
     }
 
+    /// Whether rain starting within the hour makes a notification too.
+    /// iOS said no to notifications, so the alert switches can't stay on.
+    public private(set) var notificationsRefused = false
+    public var rainAlertsOn: Bool {
+        didSet { defaults.set(rainAlertsOn, forKey: Self.rainKey) }
+    }
     public var alertsOn: Bool {
         didSet { defaults.set(alertsOn, forKey: Self.alertsKey) }
     }
@@ -69,8 +92,8 @@ public final class WeatherModel {
     @ObservationIgnored private let searcher: any PlaceSearcher
     @ObservationIgnored private let location: (any WeatherLocating)?
     @ObservationIgnored private let notices: (any WeatherAlertNotifying)?
-    @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let now: @Sendable () -> Date
+    @ObservationIgnored let defaults: UserDefaults
+    @ObservationIgnored var now: @Sendable () -> Date
     @ObservationIgnored private var placesRecord = WeatherPlaces()
     @ObservationIgnored private var forceNext = false
     @ObservationIgnored private var namedHere: (coordinate: Coordinate, name: String)?
@@ -90,6 +113,7 @@ public final class WeatherModel {
         self.now = now
         units = WeatherUnits.stored(in: defaults)
         alertsOn = defaults.object(forKey: Self.alertsKey) as? Bool ?? false
+        rainAlertsOn = defaults.bool(forKey: Self.rainKey)
         locationAccess = location?.access ?? .denied
         refresher.add("weather", limit: .seconds(40)) { [weak self] in
             await self?.fetch() ?? .done
@@ -141,6 +165,19 @@ public final class WeatherModel {
         return forecasts[shown.key]?.forecast
     }
 
+    /// What else is on the page and who it came from. The National Weather Service is named wherever its US
+    /// warnings show or could, and nowhere outside the United States.
+    func extraCredits(_ forecast: Forecast, for shown: Shown) -> String? {
+        let coordinate = places.first { $0.id.uuidString == shown.key }?.coordinate
+            ?? (shown.isHere ? here ?? forecasts[ForecastCache.here]?.coordinate : nil)
+        var credits: [String] = []
+        if forecast.air != nil { credits.append("Air quality: Open-Meteo") }
+        if service.alerts != nil, coordinate?.rough.isInUnitedStates == true {
+            credits.append("Alerts: National Weather Service")
+        }
+        return credits.isEmpty ? nil : credits.joined(separator: " · ")
+    }
+
     /// The reverse geocoder names the city, while the saved coordinate is usually its centre.
     private func savedPlace(matching name: String, near coordinate: Coordinate) -> WeatherPlace? {
         let origin = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
@@ -181,7 +218,11 @@ public final class WeatherModel {
 
     /// The line to show when the last refresh didn't work, in Weather's own words.
     public var problemLine: String? {
-        guard let problem = refresher.problem else { return nil }
+        if debugState == "offline" { return Refresher.offlineLine }
+        if debugState == "failed" { return "The forecast didn’t answer." }
+        // With no forecast to show, the first failure is said straight away.
+        let empty = shown.contains { forecast(for: $0) == nil }
+        guard let problem = refresher.problem ?? (empty ? refresher.lastProblem : nil) else { return nil }
         if problem == Refresher.offlineLine {
             guard let updatedAt else { return "You're offline. Weather will show once you're back online." }
             return "You're offline. This forecast is from \(WeatherClock.time(updatedAt, in: .current))."
@@ -342,10 +383,47 @@ public final class WeatherModel {
         // The last forecast for here is kept while iOS can't say where that is.
         await cache?.keepOnly(Set(targets.map(\.key)).union(usesLocation ? [ForecastCache.here] : []))
         await announce(fresh, at: date)
+        await announceRain(at: date)
 
         guard !failures.isEmpty else { return missing ? .failed(Self.noLocationLine) : .done }
         if failures.contains(where: { ($0 as? WeatherError) == .offline }) { return .offline }
         return .failed("\(service.source.name) didn't answer. Try again in a minute.")
+    }
+
+    /// Takes up a units choice made elsewhere (Account → Units).
+    public func reloadUnits() {
+        let stored = WeatherUnits.stored(in: defaults)
+        if stored != units { units = stored }
+    }
+
+    /// The four shared choices, for Weather's Units sheet.
+    var appUnits: AppUnits {
+        get { AppUnits.stored(in: defaults) }
+        set {
+            newValue.store(in: defaults)
+            reloadUnits()
+        }
+    }
+
+    func setRainAlerts(_ on: Bool) async {
+        guard on else { rainAlertsOn = false; return }
+        rainAlertsOn = await notices?.requestPermission() ?? false
+        notificationsRefused = !rainAlertsOn
+    }
+
+    /// At most one rain notice for a place every three hours, and none in quiet hours.
+    private func announceRain(at date: Date) async {
+        guard rainAlertsOn, let notices, !alertChoices(date).quietNow else { return }
+        var told = defaults.dictionary(forKey: Self.rainToldKey) as? [String: Double] ?? [:]
+        for place in shown {
+            guard let forecast = forecast(for: place), date.timeIntervalSince(forecast.fetchedAt) < Self.freshFor,
+                  forecast.rainStartsSoon(at: date),
+                  date.timeIntervalSince1970 - (told[place.key] ?? 0) > 3 * 3600 else { continue }
+            let line = NextHour.summary(of: forecast, at: date, units: units).headline
+            await notices.notify(title: "Rain soon in \(place.name)", body: line, target: AnnouncedAlerts.target(place: place.key, alertID: AnnouncedAlerts.rainID), quiet: false)
+            told[place.key] = date.timeIntervalSince1970
+        }
+        defaults.set(told, forKey: Self.rainToldKey)
     }
 
     private func announce(_ alerts: [(place: String, key: String, alert: WeatherAlert)], at date: Date) async {
@@ -477,6 +555,7 @@ public final class WeatherModel {
             return
         }
         alertsOn = await notices?.requestPermission() ?? false
+        notificationsRefused = !alertsOn
     }
 
     /// Opens a place asked for from search.
@@ -493,16 +572,20 @@ public final class WeatherModel {
 
     func takeRequestedAlert() -> WeatherAlert? {
         guard phase == .ready, let request = requestedAlert else { return nil }
-        requestedAlert = nil
         openedExplicitly = true
         let parts = request.split(separator: ":", maxSplits: 1).map(String.init)
         guard parts.count == 2, shown.contains(where: { $0.key == parts[0] }),
               let alert = forecasts[parts[0]]?.forecast.activeAlerts(at: now())
                 .first(where: { AnnouncedAlerts.mark($0.id) == parts[1] }) else {
-            notice = "This weather alert has ended or is no longer available."
+            // Retain across cache misses until a fresh forecast confirms whether the alert ended (cause 3).
             return nil
         }
+        requestedAlert = nil
         selected = parts[0]
         return alert
+    }
+
+    public func dismissRequestedAlert() {
+        requestedAlert = nil
     }
 }

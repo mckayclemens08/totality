@@ -8,19 +8,23 @@ import SwiftUI
 /// A sheet closes instead of going back: name its button Close, Cancel or Done, and it's an ✕.
 public struct ModuleHeader<Trailing: View>: View {
     let title: String
+    let subtitle: String?
     let onBack: (() -> Void)?
     let backTitle: String
     let isBackDisabled: Bool
+    let isSmall: Bool
     let trailing: Trailing
     @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(
-        _ title: String, backTitle: String = "Home", isBackDisabled: Bool = false, onBack: (() -> Void)?,
-        @ViewBuilder trailing: () -> Trailing
+        _ title: String, subtitle: String? = nil, backTitle: String = "Home", isBackDisabled: Bool = false, isSmall: Bool = false,
+        onBack: (() -> Void)?, @ViewBuilder trailing: () -> Trailing
     ) {
         self.title = title
+        self.subtitle = subtitle
         self.backTitle = backTitle
         self.isBackDisabled = isBackDisabled
+        self.isSmall = isSmall
         self.onBack = onBack
         self.trailing = trailing()
     }
@@ -66,10 +70,15 @@ public struct ModuleHeader<Trailing: View>: View {
     }
 
     private var name: some View {
-        Text(title)
-            .font(Typeface.screenTitle)
-            .foregroundStyle(Theme.current.textPrimary.color)
-            .accessibilityAddTraits(.isHeader)
+        VStack(spacing: 0) {
+            Text(title)
+                .font(subtitle == nil && !isSmall ? Typeface.screenTitle : Typeface.headline)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .accessibilityAddTraits(.isHeader)
+            if let subtitle {
+                Text(subtitle).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+            }
+        }
     }
 }
 
@@ -93,6 +102,17 @@ private struct HeaderTop: ViewModifier {
     }
 }
 
+private struct FitsSheet: ViewModifier {
+    @State private var height: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .presentationDetents(height > 0 ? [.height(height + Metric.headerButton + Space.s5 + Space.s2), .large] : [.medium, .large])
+            .presentationDragIndicator(.visible)
+    }
+}
+
 extension View {
     /// The margins of a page or sheet that starts with a `ModuleHeader`, so every header sits at the same
     /// height.
@@ -100,6 +120,13 @@ extension View {
         padding(.horizontal, Space.s4)
             .modifier(HeaderTop())
             .padding(.bottom, Space.s4)
+    }
+
+    /// The same, opening a little taller than half when that's what shows all of it.
+    public func halfSheet(_ height: PresentationDetent) -> some View {
+        environment(\.isUnderGrabber, true)
+            .presentationDetents([height, .large])
+            .presentationDragIndicator(.visible)
     }
 
     /// A sheet that opens at half height and can be pulled up. Its header sits clear of the grabber.
@@ -117,6 +144,13 @@ extension View {
             .presentationDragIndicator(isHalf ? .visible : .automatic)
     }
 
+    /// For a sheet that `fitsSheet` sizes: the header starts clear of the grabber.
+    public func underGrabber() -> some View { environment(\.isUnderGrabber, true) }
+
+    /// Goes on what a sheet's `ScrollView` holds, padding and all. The sheet then rises only as far as that
+    /// and its header need, and can still be pulled to full height.
+    public func fitsSheet() -> some View { modifier(FitsSheet()) }
+
     /// The space above a header that isn't placed by `sheetHeader`.
     public func headerTop() -> some View { modifier(HeaderTop()) }
 }
@@ -128,24 +162,7 @@ extension View {
         _ title: String, close: String = "Close", isCloseDisabled: Bool = false, onClose: @escaping () -> Void,
         @ViewBuilder action: () -> Action
     ) -> some View {
-        VStack(spacing: 0) {
-            ModuleHeader(title, backTitle: close, isBackDisabled: isCloseDisabled, onBack: onClose, trailing: action)
-                .padding(.horizontal, Space.s4)
-                .modifier(HeaderTop())
-                // Its buttons' shadows fall over what's under them, not behind it.
-                .zIndex(1)
-            frame(maxWidth: .infinity, maxHeight: .infinity)
-                // What scrolls under the header softens out instead of being cut off.
-                .overlay(alignment: .top) {
-                    Backdrop()
-                        .mask { LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom) }
-                        .frame(height: Space.s3)
-                }
-        }
-        .background(Backdrop())
-        #if os(iOS)
-        .toolbar(.hidden, for: .navigationBar)
-        #endif
+        modifier(SheetHeaderLayout(title: title, close: close, isCloseDisabled: isCloseDisabled, onClose: onClose, action: action()))
     }
 
     public func sheetHeader(_ title: String, close: String = "Close", isCloseDisabled: Bool = false, onClose: @escaping () -> Void) -> some View {
@@ -161,6 +178,40 @@ extension View {
 
     public func pushedHeader(_ title: String, isBackDisabled: Bool = false) -> some View {
         pushedHeader(title, isBackDisabled: isBackDisabled) { EmptyView() }
+    }
+}
+
+private struct SheetHeaderLayout<Action: View>: ViewModifier {
+    let title: String
+    let close: String
+    let isCloseDisabled: Bool
+    let onClose: () -> Void
+    let action: Action
+    /// The height the sheet opens at, when that's less than all of the screen.
+    @State private var fitted: CGFloat?
+
+    func body(content: Content) -> some View {
+        VStack(spacing: 0) {
+            ModuleHeader(title, backTitle: close, isBackDisabled: isCloseDisabled, onBack: onClose, trailing: { action })
+                .padding(.horizontal, Space.s4)
+                .modifier(HeaderTop())
+                // A sheet that isn't full has a grabber over its top.
+                .transformEnvironment(\.isUnderGrabber) { if fitted != nil { $0 = true } }
+                // Its buttons' shadows fall over what's under them, not behind it.
+                .zIndex(1)
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                // What scrolls under the header softens out instead of being cut off.
+                .overlay(alignment: .top) {
+                    Backdrop()
+                        .mask { LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom) }
+                        .frame(height: Space.s3)
+                }
+        }
+        .background(Backdrop())
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
+        .modifier(FittedSheet(fitted: $fitted))
     }
 }
 

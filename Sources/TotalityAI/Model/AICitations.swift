@@ -106,7 +106,7 @@ enum AICitations {
         return (system, "Passages:\n\(numbered)\n\nQuestion: \(AISecretRedactor.redact(question))")
     }
 
-    private static func claims(_ text: String) -> Set<String> {
+    static func claims(_ text: String) -> Set<String> {
         let lower = text.lowercased()
         let values = lower.matches(of: /[+-]?\d+(?:[.,:\/-]\d+)*(?:st|nd|rd|th|%|am|pm)?|\b(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|today|tomorrow|yesterday|noon|midnight|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|hundred|thousand|million)\b/)
         let dates = lower.matches(of: /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}\b|\b\d{1,2}(?::\d{2})? [ap]m\b/)

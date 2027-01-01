@@ -14,7 +14,20 @@ extension DBSchedule {
     var timeOfDay: Date? { Calendar.current.date(bySettingHour: hour, minute: minute, second: 0, of: Date()) }
 }
 
-/// Rules on this database, kept on this iPhone (mockup screens 14–16, and approved mockup X34).
+extension DBAutomationRun {
+    /// One line of "What ran": what happened, and what let it happen.
+    func ranLine(channel: String) -> (title: String, detail: String) {
+        let time = date.formatted(date: .abbreviated, time: .shortened)
+        return switch status {
+        case .posted: ("Posted to #\(channel): \(post)", "You approved · \(time)")
+        case .declined: ("Not posted: \(post)", "You skipped it · \(time)")
+        case .failed: ("Couldn’t post: \(post)", note ?? time)
+        case .waiting: (post, "Waiting for you")
+        }
+    }
+}
+
+/// Rules on this database (mockup rules).
 struct DatabaseAutomationsSheet: View {
     let docID: UUID
     let room: String
@@ -22,6 +35,8 @@ struct DatabaseAutomationsSheet: View {
     let rows: [DBRow]
     /// Runs a button's change on the shared database. False when it didn't go.
     let run: (DBAutomation) async -> Bool
+    /// Made-up rules for a picture.
+    var sample: (rules: [DBAutomation], runs: [DBAutomationRun])?
     @Environment(\.dismiss) private var dismiss
     @State private var editing: RuleDraft?
     @State private var automations = DatabaseAutomations.shared
@@ -31,31 +46,39 @@ struct DatabaseAutomationsSheet: View {
         let rule: DBAutomation?
     }
 
+    private var rules: [DBAutomation] { sample?.rules ?? automations.rules(for: docID) }
+    private func runs(_ rule: DBAutomation) -> [DBAutomationRun] {
+        sample.map { $0.runs.filter { $0.rule == rule.id } } ?? automations.runs(for: rule.id)
+    }
+
     var body: some View {
         let theme = Theme.current
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) {
-                    let rules = automations.rules(for: docID)
                     if rules.isEmpty {
                         EmptyCard("No rules yet", systemImage: "bolt")
-                    }
-                    ForEach(DBAutomation.Trigger.allCases, id: \.self) { trigger in
-                        let group = rules.filter { $0.trigger == trigger }
-                        if !group.isEmpty {
-                            SectionLabel(trigger.name)
-                                .padding(.top, Space.s2)
-                            ForEach(group) { rule in card(rule) }
+                    } else {
+                        LazyVStack(spacing: 0) {
+                            ForEach(rules) { rule in
+                                if rule.id != rules.first?.id { RowLine() }
+                                row(rule)
+                            }
                         }
+                        .itemCard()
                     }
-                    HeaderPill("New rule", systemImage: "plus", expands: true) { editing = RuleDraft(rule: nil) }
-                        .padding(.top, Space.s2)
-                        .disabled(schema.properties.allSatisfy { $0.kind != .select })
+                    ran
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .sheetHeader("Automations", close: "Done", onClose: { dismiss() })
+            .overlay(alignment: .bottom) { HeldUndoBar(automations.held).padding(Space.s4) }
+            .edgeSwipeBack { dismiss() }
+            .sheetHeader("Rules and buttons", close: "Back", onClose: { dismiss() }) {
+                if schema.properties.contains(where: { $0.kind == .select }) {
+                    HeaderButton("New rule", systemImage: "plus") { editing = RuleDraft(rule: nil) }
+                }
+            }
             .sheet(item: $editing) { draft in
                 DatabaseRuleEditor(docID: docID, room: room, schema: schema, rows: rows, editing: draft.rule)
             }
@@ -63,56 +86,85 @@ struct DatabaseAutomationsSheet: View {
         .foregroundStyle(theme.textPrimary.color)
     }
 
-    private func card(_ rule: DBAutomation) -> some View {
+    private func row(_ rule: DBAutomation) -> some View {
         let theme = Theme.current
-        let waiting = automations.runs(for: rule.id).filter { $0.status == .waiting }.count
-        return VStack(alignment: .leading, spacing: Space.s3) {
+        let owns = sample != nil || automations.runsOnThisDevice(rule)
+        return VStack(alignment: .leading, spacing: Space.s2) {
             HStack(spacing: Space.s3) {
+                switch rule.trigger {
+                case .rowChange: TileIconSquare("bolt", color: theme.gold.color)
+                case .schedule: TileIconSquare("clock", color: theme.blue.color)
+                case .button: DatabaseRunButton(rule: rule, rows: rows, run: run, isSquare: true)
+                }
                 NavigationLink {
-                    DatabaseRuleDetail(rule: rule, onEdit: { editing = RuleDraft(rule: rule) })
+                    DatabaseRuleDetail(rule: rule, rows: rows, run: run, onEdit: { editing = RuleDraft(rule: rule) })
                 } label: {
                     VStack(alignment: .leading, spacing: Space.s1) {
-                        Text(rule.name).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
-                        Text(waiting > 0 ? "\(waiting) waiting for approval" : detail(rule))
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .multilineTextAlignment(.leading)
+                        Text(rule.trigger == .button ? "Button: \(rule.name)" : rule.name)
+                            .font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                        if rule.trigger != .button {
+                            Text(detail(rule, owns: owns))
+                                .font(Typeface.caption)
+                                .foregroundStyle(theme.textSecondary.color)
+                        }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, minHeight: Space.s7, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(SoftPress())
                 if rule.trigger != .button {
-                    Toggle(rule.name, isOn: Binding(get: { rule.enabled }, set: { automations.setEnabled(rule, $0) }))
+                    Toggle(rule.name, isOn: Binding(get: { rule.enabled }, set: { if sample == nil { automations.setEnabled(rule, $0) } }))
                         .toggleStyle(GlassToggleStyle(showsLabel: false))
                 }
             }
-            if rule.trigger == .schedule, rule.enabled, let schedule = rule.schedule {
-                if let next = schedule.next(after: Date()) {
-                    fact("Next run", next.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()))
-                }
-                fact("Posts to", "#\(rule.channelName)")
+            if rule.trigger != .button, !owns {
+                HeaderPill("Run on this device", expands: true) { automations.transferToThisDevice(rule, rows: rows) }
             }
-            if rule.trigger == .button { DatabaseRunButton(rule: rule, rows: rows, run: run) }
         }
-        .itemCard()
+        .padding(.vertical, Space.s2)
     }
 
-    private func fact(_ name: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
-            Text(name).font(Typeface.callout).foregroundStyle(Theme.current.textSecondary.color)
-            Spacer(minLength: 0)
-            Text(value).font(Typeface.callout.weight(.medium)).multilineTextAlignment(.trailing)
+    /// Never claims more than it knows: which device runs it, and what waits for the person.
+    private func detail(_ rule: DBAutomation, owns: Bool) -> String {
+        let waiting = runs(rule).filter { $0.status == .waiting }.count
+        var parts = [waiting > 0 ? "\(waiting) waiting for approval" : "Asks you before posting to #\(rule.channelName)"]
+        parts.append(owns ? "runs on this device" : "runs on \(automations.otherDeviceName(rule))")
+        if rule.trigger == .schedule, let schedule = rule.schedule {
+            parts.append(schedule.summary)
+            if rule.enabled, let next = schedule.next(after: Date()) {
+                parts.append("next \(next.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()))")
+            }
         }
-        .accessibilityElement(children: .combine)
+        return parts.joined(separator: " · ")
     }
 
-    private func detail(_ rule: DBAutomation) -> String {
-        let property = schema.properties.first { $0.id == rule.property }?.name ?? "Status"
-        switch rule.trigger {
-        case .rowChange: return "\(property) → \(rule.value) · post to #\(rule.channelName)"
-        case .schedule: return rule.schedule?.summary ?? ""
-        case .button: return "\(property) \(rule.value) → \(rule.changeTo ?? "")"
+    @ViewBuilder private var ran: some View {
+        let theme = Theme.current
+        let past = rules.flatMap { rule in runs(rule).filter { $0.status != .waiting }.map { (run: $0, channel: rule.channelName) } }
+            .sorted { $0.run.date > $1.run.date }
+            .prefix(10)
+        if !past.isEmpty {
+            SectionLabel("What ran")
+            LazyVStack(spacing: 0) {
+                ForEach(past, id: \.run.id) { item in
+                    if item.run.id != past.first?.run.id { RowLine() }
+                    let line = item.run.ranLine(channel: item.channel)
+                    HStack(spacing: Space.s3) {
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            Text(line.title).font(Typeface.headline)
+                            Text(line.detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: item.run.status == .posted ? "checkmark" : item.run.status == .failed ? "exclamationmark.triangle" : "minus")
+                            .foregroundStyle((item.run.status == .posted ? theme.teal : item.run.status == .failed ? theme.danger : theme.textTertiary).color)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.vertical, Space.s2)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .itemCard()
         }
     }
 }
@@ -122,6 +174,8 @@ struct DatabaseRunButton: View {
     let rule: DBAutomation
     let rows: [DBRow]
     let run: (DBAutomation) async -> Bool
+    /// In the list, the button's play square runs it.
+    var isSquare = false
     @State private var confirming = false
     @State private var isRunning = false
     @State private var failed = false
@@ -129,9 +183,19 @@ struct DatabaseRunButton: View {
     var body: some View {
         let count = rule.buttonChanges(rows).count
         VStack(alignment: .leading, spacing: Space.s2) {
-            HeaderPill(isRunning ? "Running…" : "Run “\(rule.name)”", expands: true) { confirming = true }
+            if isSquare {
+                Button { confirming = true } label: {
+                    TileIconSquare(failed ? "exclamationmark.triangle" : "play.fill", color: Theme.current.teal.color)
+                        .opacity(isRunning || count == 0 ? 0.4 : 1)
+                }
+                .buttonStyle(SoftPress())
                 .disabled(isRunning || count == 0)
-            if failed {
+                .accessibilityLabel(failed ? "Couldn’t change the rows. Run \(rule.name) again" : "Run \(rule.name)")
+            } else {
+                HeaderPill(isRunning ? "Running…" : "Run “\(rule.name)”", expands: true) { confirming = true }
+                    .disabled(isRunning || count == 0)
+            }
+            if failed, !isSquare {
                 Text("Couldn’t change the rows. Try again.").font(Typeface.caption).foregroundStyle(Theme.current.danger.color)
             }
         }
@@ -310,9 +374,9 @@ struct DatabaseRuleEditor: View {
                             choice(Binding(get: { rule.changeTo ?? "" }, set: { rule.changeTo = $0 }), named: "To")
                         }
                     }
-                    Text(rule.trigger == .button ? "The button is on this iPhone only. Its changes go to everyone in this database."
-                         : rule.trigger == .schedule ? "Runs on this iPhone when you open the database. You approve each post before it goes out."
-                         : "Runs on this iPhone when it sees the change. You approve each post before it goes out.")
+                    Text(rule.trigger == .button ? "Rule definitions sync sealed across your devices. This button's changes go to everyone in this database."
+                         : rule.trigger == .schedule ? "Rule definitions sync sealed across your devices. Runs on \(DatabaseAutomations.shared.runsOnThisDevice(rule) ? "this device" : DatabaseAutomations.shared.otherDeviceName(rule)) when you open the database. You approve each post before it goes out."
+                         : "Rule definitions sync sealed across your devices. Runs on \(DatabaseAutomations.shared.runsOnThisDevice(rule) ? "this device" : DatabaseAutomations.shared.otherDeviceName(rule)) when it sees the change. You approve each post before it goes out.")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                 }
@@ -335,6 +399,7 @@ struct DatabaseRuleEditor: View {
             .onChange(of: rule.trigger) { start(rule.trigger) }
         }
         .foregroundStyle(theme.textPrimary.color)
+        .fullSheet()
     }
 
     private var propertyRow: some View {
@@ -387,9 +452,10 @@ struct DatabaseRuleEditor: View {
 /// One rule: approve waiting posts, and the run history (mockup screens 15–16).
 struct DatabaseRuleDetail: View {
     let rule: DBAutomation
+    let rows: [DBRow]
+    let run: (DBAutomation) async -> Bool
     let onEdit: () -> Void
     @State private var automations = DatabaseAutomations.shared
-    @State private var confirmingDelete = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -449,22 +515,18 @@ struct DatabaseRuleDetail: View {
                         }
                     }
                 }
+                if current.trigger == .button { DatabaseRunButton(rule: current, rows: rows, run: run) }
                 HeaderPill("Edit rule", expands: true, action: onEdit)
-                HeaderPill("Delete rule", systemImage: "trash", expands: true) { confirmingDelete = true }
+                HeaderPill("Delete rule", systemImage: "trash", expands: true) {
+                    automations.removeWithUndo(current)
+                    dismiss()
+                }
             }
             .padding(Space.s4)
         }
         .background(Backdrop())
         .foregroundStyle(theme.textPrimary.color)
         .pushedHeader(current.name)
-        .confirmationDialog("Delete this rule?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            Button("Delete rule", role: .destructive) {
-                automations.remove(current)
-                dismiss()
-            }
-        } message: {
-            Text("Its history on this iPhone goes too. Posts already made stay.")
-        }
     }
 
     private func label(_ status: DBAutomationRun.Status) -> String {

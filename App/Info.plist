@@ -4,6 +4,7 @@
 <dict>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
+		<string>app.totality.ios.folder.*</string>
 		<string>app.totality.client.refresh</string>
 		<string>app.totality.photos.sync</string>
 	</array>
@@ -19,6 +20,55 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>com.topografix.gpx</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>PDF Document</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.adobe.pdf</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>EPUB Book</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>org.idpf.epub-container</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Text or Markdown Document</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.plain-text</string>
+				<string>net.daringfireball.markdown</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Contact Card</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.vcard</string>
 			</array>
 		</dict>
 	</array>
@@ -50,6 +100,8 @@
 	<string>Shows the calendars on this device next to your Totality events. Totality doesn't copy or upload them.</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>Shows the calendars on this device next to your Totality events. Totality doesn't copy or upload them.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Totality asks for Face ID before it shows your recovery key or replaces your password with it.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Takes a photo or short video to send in Messages, scans food barcodes in Health, and lets a site you're on use your camera when you agree. Totality keeps nothing you don't send.</string>
 	<key>NSContactsUsageDescription</key>
@@ -61,7 +113,7 @@
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>Place reminders in Tasks: this iPhone watches for the places you pick, even while Totality is closed, and rings the reminder when you arrive or leave. Where you are never leaves the iPhone.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Shows the weather and trails where you are, records your hikes, lets a site you're on see your location when you agree, and lets this iPhone watch for the places in your task reminders. Totality's server never learns where you are, and recorded hikes stay on this iPhone. A location rounded to about 1 km goes to the weather service, and to OpenStreetMap to find trails.</string>
+	<string>Shows the weather and trails where you are, records your hikes, lets a site you're on see your location when you agree, and lets this iPhone watch for the places in your task reminders. Totality's server never learns where you are, and recorded hikes are encrypted on this iPhone before they sync. A location rounded to about 1 km goes to the weather service, and to OpenStreetMap to find trails. For an event today, Apple Maps gets your location and the event's place to work out when to leave.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Carries your voice in calls, records sound for a short video you send in Messages or a voice clip you post in Social, hears what you dictate to Ask Totality, and lets a site you're on use your microphone when you agree. Totality keeps nothing you don't send.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
@@ -125,5 +177,10 @@
 			</dict>
 		</dict>
 	</array>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
 </dict>
 </plist>

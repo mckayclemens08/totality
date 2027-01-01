@@ -156,6 +156,10 @@ public struct AlarmKitAlarms: AlarmScheduling {
         }
     }
 
+    public func alertingAlarmIDs() async -> [UUID] {
+        ((try? AlarmManager.shared.alarms) ?? []).filter { $0.state == .alerting }.map(\.id)
+    }
+
     // MARK: Parts
 
     /// Asks once, the first time an alarm is set (section 7: "Totality asks once").

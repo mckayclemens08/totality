@@ -52,8 +52,13 @@ public final class NotificationHub: NSObject {
             for watcher in preferencesChanged.values { watcher() }
         }
     }
-    /// The most recent tap waits here until its account and its module's adapter are ready.
-    public private(set) var requestedTarget: NotificationTarget?
+    /// The single alert router: newest tap wins, no queue.
+    @ObservationIgnored public let alertRouter: AlertRouter
+    /// Set when the person taps a monitoring alert, so the app opens Activity directly (cause 13).
+    public var requestedActivity = false
+    /// Deferred reminder counts per scheduler prefix when iOS's 64-alert limit is full (NOTE-08).
+    public private(set) var deferredByPrefix: [String: Int] = [:]
+    public var deferredAlertsCount: Int { deferredByPrefix.values.reduce(0, +) }
     public private(set) var routingRevision = UUID()
     public private(set) var owner: String?
     /// Whether Totality is on screen. Then the modules are already showing what's new, so nothing is posted.
@@ -87,12 +92,14 @@ public final class NotificationHub: NSObject {
 
     public init(
         store: NotificationSettingsStore = .shared, seen: SeenAlerts = SeenAlerts(), poster: (any AlertPoster)? = nil,
+        alertRouter: AlertRouter = .shared,
         clock: @escaping @Sendable () -> Date = Date.init,
         clearDelivered: @escaping @MainActor () -> Void = { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
     ) {
         self.store = store
         self.seen = seen
         self.poster = poster
+        self.alertRouter = alertRouter
         self.clock = clock
         self.clearDelivered = clearDelivered
         preferences = store.current
@@ -112,7 +119,7 @@ public final class NotificationHub: NSObject {
         if self.owner != nil { resetAccount() }
         self.owner = owner
         activity.activate(owner: owner)
-        if let target = requestedTarget, !accepts(target) { requestedTarget = nil }
+        alertRouter.activate(owner: owner)
         pendingActions = pendingActions.filter { accepts($0.0) }
         routingRevision = UUID()
         for module in Array(sources.keys) { deliverActions(for: module) }
@@ -128,7 +135,7 @@ public final class NotificationHub: NSObject {
         }
     }
 
-    public func resetAccount(clearDeliveredAlerts: Bool = true) {
+    public func resetAccount(clearDeliveredAlerts: Bool = true, keepPendingForOwner: String? = nil) {
         if clearDeliveredAlerts { clearDelivered() }
         collecting?.cancel()
         collecting = nil
@@ -139,7 +146,7 @@ public final class NotificationHub: NSObject {
         SharedContainer.account = nil
         PushShownAlerts.shared.clear()
         ShareHandoff.shared?.clearDirectory()
-        requestedTarget = nil
+        alertRouter.reset(keepForOwner: keepPendingForOwner)
         pendingActions.removeAll()
         pendingCalendarSnoozes.removeAll()
         sources.removeAll()
@@ -170,15 +177,10 @@ public final class NotificationHub: NSObject {
         return acceptsLegacyResponses ? target.owner : nil
     }
 
-    /// Prepares the exact item and consumes the request in the same main-actor turn.
-    public func takeOpenRequest() -> ModuleID? {
-        guard let target = requestedTarget, accepts(target), let source = sources[target.module] else { return nil }
-        requestedTarget = nil
-        source.prepareToOpen(target)
-        return target.module
+    public func recordDeferredCount(prefix: String, count: Int) {
+        if count > 0 { deferredByPrefix[prefix] = count }
+        else { deferredByPrefix.removeValue(forKey: prefix) }
     }
-
-    public func discardOpenRequest() { requestedTarget = nil }
 
     private func deliverActions(for module: ModuleID) {
         guard let source = sources[module], owner != nil else { return }
@@ -341,8 +343,7 @@ public final class NotificationHub: NSObject {
                 pendingActions.append((target, action, text))
             }
         } else {
-            requestedTarget = target
-            routingRevision = UUID()
+            alertRouter.request(target)
         }
     }
 
@@ -386,8 +387,10 @@ public final class NotificationHub: NSObject {
         _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
     }
 
-    nonisolated static func category(_ actions: [NotificationAction]) -> UNNotificationCategory {
-        let buttons: [UNNotificationAction] = actions.map { action in
+    public nonisolated static func category(_ actions: [NotificationAction]) -> UNNotificationCategory {
+        // Keep the installed category identifier, including for notifications already delivered.
+        let choices = actions == [.approve] ? [NotificationAction.approve, .decline] : actions
+        let buttons: [UNNotificationAction] = choices.map { action in
             var options: UNNotificationActionOptions = action.needsUnlock ? [.authenticationRequired] : []
             if action == .open { options.insert(.foreground) }
             if action == .reply {
@@ -432,8 +435,27 @@ extension NotificationHub: UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping @Sendable () -> Void
     ) {
         let content = response.notification.request.content
+        // Monitoring alerts carry no incident ID and open Activity directly (cause 13).
+        if (content.userInfo["totality.open"] as? String) == "activity" {
+            Task { @MainActor in
+                AlertRouter.shared.navigateManually()
+                self.requestedActivity = true
+                self.routingRevision = UUID()
+                completionHandler()
+            }
+            return
+        }
         // Ask's reminders carry a target and no category, so they're the hub's too. Tasks' have their own.
-        guard Self.handles(content.categoryIdentifier), let target = NotificationTarget(userInfo: content.userInfo) else {
+        let reg = PushRegistration.current()
+        let decodedTarget = Self.handles(content.categoryIdentifier)
+            ? (NotificationTarget(userInfo: content.userInfo)
+               ?? NotificationTarget.fromRawPush(
+                userInfo: content.userInfo,
+                owner: SharedContainer.account,
+                registration: reg?.account == SharedContainer.account ? reg?.id : nil
+               ))
+            : nil
+        guard let target = decodedTarget else {
             let forwarded = NotificationResponseBox(center: center, response: response)
             Task { @MainActor in
                 let selector = #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:))
@@ -467,6 +489,11 @@ extension NotificationHub: UNUserNotificationCenterDelegate {
         let text = (response as? UNTextInputNotificationResponse)?.userText
         Task { @MainActor in
             if resolvedAction != nil { await AppRefresh.shared.beginBackgroundWork() }
+            if target.module == .social, resolvedAction == nil, target.owner == self.owner,
+               identifier.hasPrefix("totality.social.") {
+                self.activity.markRead(String(identifier.dropFirst("totality.".count)))
+                await self.updateBadge()
+            }
             await self.respond(to: target, action: resolvedAction, text: text)
             // A button finished the job, so the alert leaves the lock screen.
             if resolvedAction != nil {

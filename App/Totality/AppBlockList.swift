@@ -30,8 +30,6 @@ final class AppBlockList: BlockList {
         return service
     }
 
-    private static func matrixID(_ name: String) -> String { "@\(name.lowercased()):usetotality.com" }
-
     func names() async throws -> [String] {
         let account = SignedInAccount.shared.id
         let service = try chats()
@@ -39,7 +37,7 @@ final class AppBlockList: BlockList {
         try check(account, service)
         let inMessages = try await service?.blocked().map { MessagesUsername.display($0).lowercased() } ?? []
         try check(account, service)
-        return Set(inSocial).union(inMessages).sorted()
+        return BlockMerge.names(social: inSocial, messages: inMessages)
     }
 
     func block(_ name: String, by account: String) async throws {
@@ -49,7 +47,7 @@ final class AppBlockList: BlockList {
         try check(id, nil)
         guard let service = try chats() else { return }
         guard MessagesUsername.display(service.userID).lowercased() == account.lowercased() else { throw SocialError.signedOut }
-        try await service.block(person: Self.matrixID(name), leaving: nil)
+        try await service.block(person: MessagesUsername.matrixID(name), leaving: nil)
         await messages?.loadBlocked()
     }
 
@@ -94,8 +92,7 @@ final class AppBlockList: BlockList {
     }
 
     private func setWaiting(_ name: String, _ waits: Bool, _ account: String) {
-        let others = waiting(account).filter { $0 != name.lowercased() }
-        UserDefaults.standard.set(waits ? others + [name.lowercased()] : others, forKey: Self.waitingKey(account))
+        UserDefaults.standard.set(BlockMerge.waiting(waiting(account), name, waits: waits), forKey: Self.waitingKey(account))
     }
 
     /// Social first: if the second half fails they're still listed, so Unblock can be pressed again.
@@ -115,8 +112,8 @@ final class AppBlockList: BlockList {
         try check(account, service)
         try await server.setBlocked(false, username: name)
         try check(account, service)
-        if let service, try await service.blocked().contains(Self.matrixID(name)) {
-            try await service.unblock(Self.matrixID(name))
+        if let service, try await service.blocked().contains(MessagesUsername.matrixID(name)) {
+            try await service.unblock(MessagesUsername.matrixID(name))
         }
         try check(account, service)
         await liftMail(name, account)
@@ -133,16 +130,17 @@ final class AppBlockList: BlockList {
             guard let account = SignedInAccount.shared.id, let server = try? server(), let service = try? chats(),
                   let blocked = try? await server.blockedPeople().keys, (try? check(account, service)) != nil,
                   let known = try? await service.blocked(), (try? check(account, service)) != nil else { return }
-            for name in blocked where !known.contains(Self.matrixID(name)) {
-                guard !Task.isCancelled, (try? check(account, service)) != nil else { return }
-                try? await service.block(person: Self.matrixID(name), leaving: nil)
-            }
             let inMessages = known.map { MessagesUsername.display($0).lowercased() }
-            for name in inMessages where !blocked.contains(name) {
+            let missing = BlockMerge.missing(social: blocked, messages: inMessages)
+            for name in missing.inMessages {
+                guard !Task.isCancelled, (try? check(account, service)) != nil else { return }
+                try? await service.block(person: MessagesUsername.matrixID(name), leaving: nil)
+            }
+            for name in missing.inSocial {
                 guard !Task.isCancelled, (try? check(account, service)) != nil else { return }
                 try? await coverSocial(name, server, account)
             }
-            for name in Set(blocked).union(inMessages) {
+            for name in BlockMerge.names(social: blocked, messages: inMessages) {
                 guard !Task.isCancelled, (try? check(account, service)) != nil else { return }
                 await coverMail(name, account)
             }

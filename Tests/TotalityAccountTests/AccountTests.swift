@@ -62,6 +62,16 @@ actor FakeAccountService: AccountService {
     }
 
     func currentUsername() async -> String? { username }
+    var resetError: AccountError?
+    var answerIsLost = false
+    func loseResetAnswer() { answerIsLost = true }
+    private(set) var resets: [(username: String, key: RecoveryKey)] = []
+    func failReset(_ error: AccountError?) { resetError = error }
+    func resetPassword(username: Username, recoveryKey: RecoveryKey, newPassword: String) async throws {
+        if let resetError { throw resetError }
+        resets.append((username.value, recoveryKey))
+        if answerIsLost { throw AccountError.resetUnsure }
+    }
     func signUp(username: Username, password: String) async throws {
         if let signUpError { throw signUpError }
         signUps.append(username.value)
@@ -301,7 +311,7 @@ actor FakeAccountService: AccountService {
     @Test func createsAnAccount() async {
         let service = FakeAccountService()
         let model = AccountModel(service: service)
-        await model.signUp(username: "Owner", password: password, confirmation: password)
+        await model.signUp(username: "Owner", password: password)
         #expect(model.phase == .signedIn(username: "owner"))
         #expect(await service.signUps == ["owner"])
         #expect(await service.devices == 1)
@@ -313,7 +323,7 @@ actor FakeAccountService: AccountService {
     func signUpSetsUpMessages() async {
         let service = FakeAccountService()
         let model = AccountModel(service: service, marks: freshMarks())
-        await model.signUp(username: "Applereview", password: password, confirmation: password)
+        await model.signUp(username: "Applereview", password: password)
         #expect(await service.messagesAccounts == ["applereview"])
     }
 
@@ -322,7 +332,7 @@ actor FakeAccountService: AccountService {
         let service = FakeAccountService()
         await service.failMessages(.offline)
         let model = AccountModel(service: service, marks: freshMarks())
-        await model.signUp(username: "owner", password: password, confirmation: password)
+        await model.signUp(username: "owner", password: password)
         #expect(model.phase == .signedIn(username: "owner"))
         #expect(model.notice == nil, "nothing shows for it")
         #expect(await service.messagesAccounts.isEmpty)
@@ -384,9 +394,95 @@ actor FakeAccountService: AccountService {
     func aReservedNameIsTaken(name: String) async {
         let service = FakeAccountService()
         let model = AccountModel(service: service)
-        await model.signUp(username: name, password: password, confirmation: password)
+        await model.signUp(username: name, password: password)
         #expect(model.notice == AccountError.usernameTaken.message)
         #expect(await service.signUps.isEmpty)
+    }
+
+    @Test("A forgotten password is replaced with the recovery key, and the person is in")
+    func aForgottenPasswordIsReplaced() async throws {
+        let service = FakeAccountService(), key = try RecoveryKey.generate()
+        let model = AccountModel(service: service, marks: freshMarks())
+        await model.load()
+        #expect(await model.resetPassword(username: "Owner", recoveryKey: key.encoded, newPassword: password))
+        #expect(model.phase == .signedIn(username: "owner"))
+        #expect(await service.resets.map(\.username) == ["owner"])
+        #expect(await service.resets.first?.key == key)
+        #expect(!model.isNewAccount)
+    }
+
+    @Test("Each mistake points at its own field and reaches no server")
+    func resetMistakesStayHere() async throws {
+        let service = FakeAccountService(), key = try RecoveryKey.generate().encoded
+        let model = AccountModel(service: service, marks: freshMarks())
+        await model.load()
+        #expect(await !model.resetPassword(username: "a b", recoveryKey: key, newPassword: password))
+        #expect(model.problemField == .username)
+        #expect(await !model.resetPassword(username: "owner", recoveryKey: "hello", newPassword: password))
+        #expect(model.problemField == .recoveryKey)
+        #expect(await !model.resetPassword(username: "owner", recoveryKey: key, newPassword: "short"))
+        #expect(model.problemField == .password)
+        #expect(await service.resets.isEmpty)
+        #expect(model.phase == .signedOut)
+    }
+
+    @Test("A key the server refuses signs nobody in")
+    func aRefusedResetSignsNobodyIn() async throws {
+        let service = FakeAccountService()
+        await service.failReset(.resetRefused)
+        let model = AccountModel(service: service, marks: freshMarks())
+        await model.load()
+        #expect(await !model.resetPassword(username: "owner", recoveryKey: try RecoveryKey.generate().encoded, newPassword: password))
+        #expect(model.phase == .signedOut)
+        #expect(model.notice == AccountError.resetRefused.message)
+        #expect(await service.signIns.isEmpty)
+    }
+
+    @Test("A replaced password that couldn't sign in says it was replaced")
+    func aHalfFinishedResetIsHonest() async throws {
+        let service = FakeAccountService()
+        await service.fail(signIn: .offline)
+        let model = AccountModel(service: service, marks: freshMarks())
+        await model.load()
+        #expect(await model.resetPassword(username: "owner", recoveryKey: try RecoveryKey.generate().encoded, newPassword: password))
+        #expect(model.phase == .signedOut)
+        #expect(model.notice == AccountError.passwordReset.message)
+    }
+
+    @Test("A reset that worked but never answered still gets the person in, and still ends the other sign-ins")
+    func aLostAnswerIsSettledByTheNewPassword() async throws {
+        let service = FakeAccountService(), marks = freshMarks()
+        await service.loseResetAnswer()
+        let model = AccountModel(service: service, marks: marks)
+        await model.load()
+        #expect(await model.resetPassword(username: "owner", recoveryKey: try RecoveryKey.generate().encoded, newPassword: password))
+        #expect(model.phase == .signedIn(username: "owner"))
+        #expect(marks.bool(forKey: AccountModel.endOthers("owner")))
+
+        let failed = FakeAccountService(), untouched = freshMarks()
+        await failed.failReset(.resetUnsure)
+        await failed.fail(signIn: .wrongPassword)
+        let other = AccountModel(service: failed, marks: untouched)
+        await other.load()
+        #expect(await !other.resetPassword(username: "owner", recoveryKey: try RecoveryKey.generate().encoded, newPassword: password))
+        #expect(other.notice == AccountError.resetUnsure.message)
+        #expect(untouched.bool(forKey: AccountModel.endOthers("owner")), "it may have changed")
+        untouched.removeObject(forKey: AccountModel.endOthers("owner"))
+        await failed.failReset(.offline)
+        #expect(await !other.resetPassword(username: "owner", recoveryKey: try RecoveryKey.generate().encoded, newPassword: password))
+        #expect(!untouched.bool(forKey: AccountModel.endOthers("owner")), "nothing was sent, so nothing changed")
+    }
+
+    @Test("Only an account made just now starts with the small Home")
+    func onlyANewAccountIsNew() async {
+        let model = AccountModel(service: FakeAccountService(), marks: freshMarks())
+        await model.signUp(username: "owner", password: password)
+        #expect(model.isNewAccount)
+        model.startedNewAccount()
+        #expect(!model.isNewAccount)
+        await model.signOut()
+        await model.signIn(username: "owner", password: password)
+        #expect(!model.isNewAccount)
     }
 
     @Test func aWrongPasswordSignsNobodyIn() async {
@@ -405,7 +501,7 @@ actor FakeAccountService: AccountService {
         await service.fail(signUp: .usernameTaken)
         let model = AccountModel(service: service)
         await model.load()
-        await model.signUp(username: "owner", password: password, confirmation: password)
+        await model.signUp(username: "owner", password: password)
         #expect(model.phase == .signedOut)
         #expect(model.notice == AccountError.usernameTaken.message)
     }
@@ -428,15 +524,14 @@ actor FakeAccountService: AccountService {
     }
 
     @Test(arguments: [
-        ("bad name", "correct horse battery", "correct horse battery"),
-        ("owner", "elevenchars", "elevenchars"),
-        ("owner", String(repeating: "a", count: 73), String(repeating: "a", count: 73)),
-        ("owner", "correct horse battery", "correct horse batterz"),
+        ("bad name", "correct horse battery"),
+        ("owner", "elevenchars"),
+        ("owner", String(repeating: "a", count: 73)),
     ])
-    func badSignUpsAreCaughtBeforeSending(username: String, password: String, confirmation: String) async {
+    func badSignUpsAreCaughtBeforeSending(username: String, password: String) async {
         let service = FakeAccountService()
         let model = AccountModel(service: service)
-        await model.signUp(username: username, password: password, confirmation: confirmation)
+        await model.signUp(username: username, password: password)
         #expect(model.notice != nil)
         #expect(await service.signUps.isEmpty)
     }
@@ -444,10 +539,12 @@ actor FakeAccountService: AccountService {
     @Test func theShortestAndLongestPasswordsPass() async {
         let service = FakeAccountService()
         let model = AccountModel(service: service)
-        let shortest = String(repeating: "a", count: AccountModel.minimumPasswordLength)
-        let longest = String(repeating: "a", count: 72)
-        await model.signUp(username: "first", password: shortest, confirmation: shortest)
-        await model.signUp(username: "second", password: longest, confirmation: longest)
+        // Approved ACC-01 rejects single repeated characters as common passwords.
+        let shortest = String("k7!mP2#qR9@z".prefix(AccountModel.minimumPasswordLength))
+        let longest = String(repeating: "k7!mP2#qR9@z", count: 6)
+        #expect(longest.utf8.count == 72)
+        await model.signUp(username: "first", password: shortest)
+        await model.signUp(username: "second", password: longest)
         #expect(await service.signUps == ["first", "second"])
     }
 
@@ -485,11 +582,11 @@ actor FakeAccountService: AccountService {
         await model.load()
         #expect(left.isEmpty, "opening the app signed in isn't anyone leaving")
         await model.signOut()
-        await model.signUp(username: "applereview", password: password, confirmation: password)
+        await model.signUp(username: "applereview", password: password)
         await model.load()
         #expect(left == ["mckay_clemens"], "loading again as the same account isn't a change")
         await model.signOut()
-        await model.signUp(username: "applereview2", password: password, confirmation: password)
+        await model.signUp(username: "applereview2", password: password)
         #expect(left == ["mckay_clemens", "applereview"])
         #expect(model.phase == .signedIn(username: "applereview2"))
     }

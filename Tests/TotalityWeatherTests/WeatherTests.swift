@@ -50,7 +50,7 @@ import TotalityCore
     @Test func nextHourSaysWhenSnowStarts() {
         let us = WeatherUnits(temperature: .fahrenheit, speed: .mph)
         let line = NextHour.summary(of: sampleForecast(), at: friday, units: us)
-        #expect(line.headline == "Snow likely after 7 pm")
+        #expect(line.headline == "Snow likely after 7 PM")
         #expect(line.detail == "About 1 inch overnight. Dry until then.")
         #expect(line.isSnow)
     }
@@ -64,7 +64,7 @@ import TotalityCore
         var forecast = sampleForecast(snowFrom: 40)
         forecast.minutes = (0..<8).map { Forecast.Minutes(start: friday.addingTimeInterval(Double($0) * 900), precipitation: $0 >= 2 ? 0.3 : 0) }
         let line = NextHour.summary(of: forecast, at: friday, units: WeatherUnits(locale: Locale(identifier: "en_US")))
-        #expect(line.headline == "Rain starting around 3:00 pm")
+        #expect(line.headline == "Rain starting around 3:00 PM")
     }
 
     @Test func nextHourSaysWhenRainStops() {
@@ -73,7 +73,7 @@ import TotalityCore
         forecast.now.precipitation = 1
         forecast.minutes = (0..<8).map { Forecast.Minutes(start: friday.addingTimeInterval(Double($0) * 900), precipitation: $0 < 3 ? 0.4 : 0) }
         let line = NextHour.summary(of: forecast, at: friday, units: WeatherUnits(locale: Locale(identifier: "en_US")))
-        #expect(line.headline == "Rain stopping around 3:15 pm")
+        #expect(line.headline == "Rain stopping around 3:15 PM")
     }
 
     @Test func daysAndHoursAreInThePlacesOwnTime() throws {
@@ -83,7 +83,7 @@ import TotalityCore
         #expect(forecast.hours(on: today).allSatisfy { forecast.calendar.isDate($0.time, inSameDayAs: friday) })
         #expect(forecast.hours(from: friday).count == 24)
         #expect(WeatherClock.day(today.date, in: denver, today: friday) == "Today")
-        #expect(WeatherClock.time(try #require(today.sunset), in: denver) == "5:04 pm")
+        #expect(WeatherClock.time(try #require(today.sunset), in: denver) == "5:04 PM")
     }
 }
 
@@ -388,6 +388,20 @@ import TotalityCore
         )
     }
 
+    #if DEBUG
+    @Test func sampleUsesForecastTimeAndProductionFormatters() throws {
+        // The sample starts at the model's own hour: 9 AM in Salt Lake City here.
+        let weather = try model(now: Date(timeIntervalSince1970: 1_766_678_400))
+        weather.applyDebugSample()
+        let place = try #require(weather.current)
+        let forecast = try #require(weather.forecast(for: place))
+        let hours = forecast.homeHours(at: weather.now())
+        #expect(hours.map { WeatherClock.shortHour($0.time, in: forecast.zone) } == ["9", "11", "1", "3", "5", "7"])
+        let summary = NextHour.summary(of: forecast, at: weather.now(), units: weather.units, compact: true)
+        #expect(summary.headline == "Snow at 4 PM")
+    }
+    #endif
+
     @Test func emptyUntilAPlaceIsAdded() async throws {
         let model = try model()
         await model.load()
@@ -405,7 +419,15 @@ import TotalityCore
         #expect(model.forecast(for: model.shown[0]) != nil)
         #expect(source.asked == [provo.coordinate.rough])
         model.units = WeatherUnits(temperature: .fahrenheit, speed: .mph)
-        #expect(model.glance?.lines == ["Provo · 41° Partly cloudy", "H 46°  L 28°", "Snow likely after 7 pm"])
+        #expect(model.glance?.lines == ["Provo · 41° Partly cloudy", "H 46°  L 28°", "Snow likely after 7 PM"])
+    }
+
+    /// The page showed its loading shapes for ever: the first failure by itself was kept quiet.
+    @Test func aPhoneThatCannotFindItselfSaysSoTheFirstTime() async throws {
+        let model = try model(location: FakeLocation(access: .allowed))
+        await model.load()
+        await model.refresher.refresh(.automatic)
+        #expect(model.current?.isHere == true && model.problemLine == WeatherModel.noLocationLine)
     }
 
     @Test func aPhoneThatCannotFindItselfSaysSo() async throws {
@@ -560,6 +582,33 @@ import TotalityCore
         #expect(notices.targets == [AnnouncedAlerts.target(place: place.id.uuidString, alertID: "urn:1")])
     }
 
+    @Test func rainInTheNextHourRingsOnceAndOnlyWhenAskedFor() async throws {
+        var forecast = sampleForecast()
+        forecast.fetchedAt = friday
+        forecast.now.condition = .cloudy
+        forecast.minutes = (0..<8).map { Forecast.Minutes(start: friday.addingTimeInterval(Double($0) * 900), precipitation: $0 >= 2 ? 1 : 0) }
+        let notices = FakeNotices()
+        let model = try model(source: FakeSource(forecast: forecast), notices: notices)
+        model.alertChoices = { _ in WeatherAlertChoices(warnings: true, advisories: false, quietNow: false) }
+        await model.load()
+        await model.add(provo)
+        #expect(notices.titles.isEmpty)
+        await model.setRainAlerts(true)
+        await model.pull()
+        await model.pull()
+        #expect(notices.titles == ["Rain soon in Provo"])
+    }
+
+    @Test func oneUnitsChoiceIsSharedWithOtherModules() throws {
+        let weather = try model()
+        var units = weather.appUnits
+        units.temperature = .celsius
+        units.weight = .kg
+        weather.appUnits = units
+        #expect(weather.units.temperature == .celsius)
+        #expect(weather.appUnits.weight == .kg)
+    }
+
     @Test("Advisories ring only when switched on, and quietly during quiet hours; warnings always ring")
     func advisoriesFollowTheirSwitchAndQuietHours() async throws {
         var forecast = sampleForecast()
@@ -680,8 +729,13 @@ extension ModelTests {
         await model.useAutomaticLocation()
         #expect(location.askedToRead == 0 && !target.item.contains(alert.id))
         model.endPresentation()
-        model.requestedAlert = AnnouncedAlerts.target(place: denver.id.uuidString, alertID: "expired").item
-        #expect(model.takeRequestedAlert() == nil && model.notice != nil)
+        let expired = AnnouncedAlerts.target(place: denver.id.uuidString, alertID: "expired").item
+        model.requestedAlert = expired
+        // Under the approved no-timeout waiting design (HOME-18, alerts-check cause 3), missing cached
+        // alerts stay pending until a fresh forecast confirms expiry or the person dismisses them.
+        #expect(model.takeRequestedAlert() == nil && model.requestedAlert == expired && model.notice == nil)
+        model.dismissRequestedAlert()
+        #expect(model.requestedAlert == nil)
         await model.useAutomaticLocation()
         #expect(location.askedToRead == 0)
         model.endPresentation()

@@ -57,7 +57,7 @@ final class MailMemorySyncState: SyncStateStore, @unchecked Sendable {
     func save(_ state: [UUID: String]) throws { lock.withLock { self.state = state } }
 }
 
-@Suite struct MailVaultTests {
+@Suite(ScratchFolder()) struct MailVaultTests {
     private let alice = "8d3f6a1e-2b4c-4e5f-9a7b-0c1d2e3f4a5b"
     private let bruno = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
     private let invoice = UUID(uuidString: "6f1c2a7e-93d4-4b8e-a1f0-2c5d8e9b7a31")!
@@ -91,7 +91,7 @@ final class MailMemorySyncState: SyncStateStore, @unchecked Sendable {
 
     @Test("Nothing readable reaches the disk: not the subject, the sender, a folder name, or a blocked address")
     func nothingReadableOnDisk() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("mail-vault-\(UUID().uuidString)", isDirectory: true)
+        let folder = ScratchFolder.root.appendingPathComponent("mail-vault-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let vault = MailVault(store: try FileBlobStore(directory: folder), rootKey: try .generate(), account: alice)
         try await vault.keep(invoiceMessage)
@@ -150,6 +150,41 @@ final class MailMemorySyncState: SyncStateStore, @unchecked Sendable {
         let moved = try #require(try await first.sealedObject(MailVault.settingsID(account: alice)))
         let planted = SealedObject(id: MailVault.settingsID(account: bruno), kind: .mailSettings, meta: moved.meta, body: nil)
         await #expect(throws: CryptoError.self) { try await second.store(planted, ifLocalHash: nil) }
+    }
+
+    /// Item 15: a version from before an address could have its own signature leaves them out of what it saves.
+    @Test func anOlderVersionSavingSettingsLosesNoSignatures() async throws {
+        let key = try ContentRootKey.generate(), store = MailMemoryStore()
+        let vault = MailVault(store: store, rootKey: key, account: alice)
+        let id = MailVault.settingsID(account: alice)
+        func older(_ signature: String) throws -> SealedObject {
+            let raw: [String: Any] = ["account": alice, "updatedAt": 900_000_000.0, "settings": [
+                "folders": [], "blockedSenders": ["offers@cheapflights.example"], "alwaysLoadImages": [], "signature": signature,
+            ] as [String: Any]]
+            let sealed = try ContentCipher.seal(JSONSerialization.data(withJSONObject: raw), key: key.objectKey(for: id, purpose: .metadata), objectID: id)
+            return SealedObject(id: id, kind: .mailSettings, meta: sealed, body: nil)
+        }
+        var settings = MailSettings(signature: "Alice")
+        settings.outsideSignatures = ["alice@icloud.example": "Alice, Harbour Ferries", "alice@gmail.example": ""]
+        try await vault.save(settings)
+
+        // It arrives by sync, or the older version ran on this very device.
+        try await vault.store(older("Alice M."), ifLocalHash: vault.sealedHash(of: id))
+        let reopened = MailVault(store: store, rootKey: key, account: alice)
+        let after = try #require(try await reopened.settings())
+        #expect(after.outsideSignatures == settings.outsideSignatures)
+        #expect(after.signature == "Alice M." && after.blockedSenders == ["offers@cheapflights.example"])
+        // The next save here puts them back for every device.
+        try await reopened.save(after)
+        let other = MailVault(store: MailMemoryStore(), rootKey: key, account: alice)
+        try await other.store(#require(try await reopened.sealedObject(id)), ifLocalHash: nil)
+        #expect(try await other.settings()?.outsideSignatures == settings.outsideSignatures)
+        // Taking them all away here is a real change, not an older version's.
+        var none = after
+        none.outsideSignatures = [:]
+        try await reopened.save(none)
+        #expect(try await reopened.settings()?.outsideSignatures == [:])
+        #expect(try await reopened.sealedObjectIDs() == [id])
     }
 
     @Test("Sync sees marks, settings, drafts, and outside accounts, never messages")

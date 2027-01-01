@@ -17,12 +17,9 @@ public struct MusicHomeView: View {
     @Bindable private var model: MusicModel
     private let onClose: (() -> Void)?
 
-    @Environment(\.webAuthenticationSession) private var webAuthenticationSession
     @Environment(\.scenePhase) private var scenePhase
     @State private var refresher = Refresher()
     @State private var showingImporter = false
-    @State private var showingAddServer = false
-    @State private var showingSpotifySetup = false
     @State private var showingNewPlaylist = false
     @State private var showingNewSpotifyPlaylist = false
     @State private var newSpotifyPlaylistName = ""
@@ -44,11 +41,17 @@ public struct MusicHomeView: View {
     @State private var spotifyPlaylistIssue: String?
     @State private var spotifyPlaylistLoad: Task<RefreshOutcome, Never>?
     @State private var showingNowPlaying = false
+    @State private var selectedAlbum: String?
+    @State private var showingQueue = false
     @State private var showingSpotifyPlayer = false
     @State private var pendingPlayerTrack: (track: MusicTrack, queue: [MusicTrack])?
     @State private var pendingTrackShare: (() -> Void)?
     @State private var miniArtwork: CGImage?
-    @State private var oauthPKCE: MusicProviderManager.PKCEChallenge?
+    @State private var showingSearch = false
+    @State private var editingPlaylist = false
+    @State private var sharingItem: MusicShareItem?
+    @FocusState private var searchFocused: Bool
+    @Environment(\.isOffline) private var isOffline
 
     public init(model: MusicModel, onClose: (() -> Void)? = nil) {
         self.model = model
@@ -59,51 +62,44 @@ public struct MusicHomeView: View {
         let theme = Theme.current
         NavigationStack {
             VStack(spacing: 0) {
-                header
-                tabBar
-                RefreshStatusLine(refresher)
-
+                pageTop
                 ScrollView {
-                    VStack(alignment: .leading, spacing: Space.s4) {
-                        switch model.activeTab {
-                        case .library:
-                            libraryContent(theme: theme)
-                        case .playlists:
-                            playlistsContent(theme: theme)
-                        case .uploads:
-                            uploadsAndServersContent(theme: theme)
-                        case .connections:
-                            connectionsContent(theme: theme)
-                        }
+                    LazyVStack(alignment: .leading, spacing: Metric.tileGap) {
+                        pageContent(theme: theme)
                     }
                     .padding(Space.s4)
                 }
                 .pullsToRefresh(with: refresher)
 
+                if let problem = model.player.errorMessage, model.nowPlaying?.isSpotify != true {
+                    StateBanner(problem, systemImage: "exclamationmark.triangle")
+                        .padding(.horizontal, Space.s4)
+                }
                 if let playing = model.nowPlaying {
                     miniPlayer(playing, theme: theme)
                 }
             }
+            .clearsBottomBar()
             .background(Backdrop())
             .navigationBarBackButtonHidden(true)
+            .sheet(isPresented: $showingQueue, onDismiss: {
+                playPendingSelection()
+            }) {
+                MusicQueueSheet(model: model, onClose: { showingQueue = false }, onPlay: { track in
+                    pendingPlayerTrack = (track, model.queue)
+                    showingQueue = false
+                })
+            }
+            .sheet(isPresented: Bindable(model).showingConnections) {
+                MusicConnectionsSheet(model: model) { model.showingConnections = false }
+            }
+            .trackSharePreview($sharingItem, model: model) { $0() }
             .picksFiles(isPresented: $showingImporter, types: Self.supportedAudioTypes, multiple: true) { urls in
                 Task { await model.importFiles(urls) }
             }
-            .sheet(isPresented: $showingAddServer) {
-                AddOpenSubsonicSheet(model: model) { showingAddServer = false }
-            }
-            .sheet(isPresented: $showingSpotifySetup) {
-                SpotifySetupSheet(model: model) { shouldLaunch in
-                    showingSpotifySetup = false
-                    if shouldLaunch { startSpotifyOAuth() }
-                }
-            }
-            .sheet(isPresented: $showingNowPlaying, onDismiss: {
+            .coversScreen(isPresented: $showingNowPlaying, onDismiss: {
                 finishTrackShare()
-                if let selection = pendingPlayerTrack {
-                    pendingPlayerTrack = nil
-                    Task { await model.play(selection.track, in: selection.queue) }
-                }
+                playPendingSelection()
             }) {
                 NowPlayingSheet(model: model, onClose: { showingNowPlaying = false }, onShareHandoff: { handoff in
                     pendingTrackShare = handoff
@@ -119,11 +115,7 @@ public struct MusicHomeView: View {
                         Task { await model.play(track, in: queue) }
                     }
                 }
-            }
-            .sheet(item: $selectedPlaylist) { playlist in
-                PlaylistDetailSheet(model: model, playlist: playlist) {
-                    selectedPlaylist = nil
-                }
+                .edgeSwipeBack { showingNowPlaying = false }
             }
             .sheet(item: $selectedSpotifyPlaylist, onDismiss: {
                 if let playlist = spotifyPlaylistToPlay {
@@ -154,6 +146,8 @@ public struct MusicHomeView: View {
             .sheet(item: Bindable(model).activeYouTubeTrack, onDismiss: finishTrackShare) { track in
                 YouTubeTrackPlayerSheet(model: model, track: track) { position, rate in
                     model.youTubePlaybackSample(position: position, rate: rate, trackID: track.id)
+                } onEnded: {
+                    await model.youTubeEnded(trackID: track.id)
                 } onClose: {
                     model.activeYouTubeTrack = nil
                 } onShareHandoff: { handoff in
@@ -192,8 +186,15 @@ public struct MusicHomeView: View {
                     Task { await model.createPlaylist(name: name) }
                 }
             }
+            .alert("Low Data Mode is on", isPresented: Binding(
+                get: { model.lowDataDownload != nil },
+                set: { if !$0 { model.dismissLowDataDownload() } }
+            ), presenting: model.lowDataDownload) { waiting in
+                Button("Download") { Task { await model.keep(waiting, anyway: true) } }
+                Button("Cancel", role: .cancel) { model.dismissLowDataDownload() }
+            }
             .alert("Music", isPresented: Binding(
-                get: { !showingNowPlaying && model.notice != nil },
+                get: { !showingNowPlaying && !model.showingConnections && model.notice != nil },
                 set: { if !$0 && !showingNowPlaying { model.notice = nil } }
             )) {
                 Button("OK", role: .cancel) { model.notice = nil }
@@ -201,7 +202,26 @@ public struct MusicHomeView: View {
                 Text(model.notice ?? "")
             }
         }
-        .edgeSwipeBack(onClose)
+        .edgeSwipeBack(backAction, closesModule: page == .front)
+        #if DEBUG
+        .onChange(of: model.debugRoute, initial: true) { _, route in openSample(route) }
+        #endif
+        .onHomeShortcut(.liked, ready: model.phase == .ready) {
+            model.searchQuery = ""
+            showingSearch = false
+            selectedPlaylist = nil
+            model.selectTab(.liked)
+        }
+        .onHomeShortcut(.upNext, ready: model.phase == .ready) { showingQueue = true }
+        .onChange(of: model.phase, initial: true) { _, phase in
+            if phase == .ready { openRequestedPlayerIfNeeded() }
+        }
+        .onChange(of: model.requestedPlayerTrackID) { _, _ in
+            if model.phase == .ready { openRequestedPlayerIfNeeded() }
+        }
+        .onChange(of: model.requestedNowPlaying) { _, _ in
+            if model.phase == .ready { openRequestedPlayerIfNeeded() }
+        }
         .task(id: ObjectIdentifier(model)) {
             refresher.add("music") {
                 await model.reload()
@@ -242,13 +262,54 @@ public struct MusicHomeView: View {
         }
     }
 
+    #if DEBUG
+    private func openSample(_ route: String?) {
+        switch route {
+        case "player": showingNowPlaying = true
+        case "mqueue": showingQueue = true
+        case "playlists": model.selectTab(.playlists)
+        case "liked": model.selectTab(.liked)
+        case "playlist": selectedPlaylist = model.catalog.playlists.first
+        case "music-search":
+            model.searchQuery = "pines"
+            showingSearch = true
+        case "connections": model.showingConnections = true
+        default: break
+        }
+    }
+    #endif
+
+    private func playPendingSelection() {
+        guard let selection = pendingPlayerTrack else { return }
+        pendingPlayerTrack = nil
+        Task { await model.play(selection.track, in: selection.queue) }
+    }
+
+    /// Consumes a one-shot open request from the Music Home tile (HOME-06).
+    private func openRequestedPlayerIfNeeded() {
+        guard let request = model.takeRequestedPlayer() else { return }
+        if let trackID = request.trackID,
+           let track = model.catalog.tracks.first(where: { $0.id == trackID }) {
+            Task {
+                await model.play(track, in: model.catalog.tracks)
+                switch track.source {
+                case .spotify: showingSpotifyPlayer = true
+                case .youTubeMusic: break // YouTube opens its sheet via activeYouTubeTrack.
+                default: showingNowPlaying = true
+                }
+            }
+        } else if request.nowPlaying, let playing = model.nowPlaying {
+            if playing.isSpotify { showingSpotifyPlayer = true } else { showingNowPlaying = true }
+        }
+    }
+
     private func finishTrackShare() {
         let handoff = pendingTrackShare
         pendingTrackShare = nil
         handoff?()
     }
 
-    private static var supportedAudioTypes: [UTType] {
+    static var supportedAudioTypes: [UTType] {
         var types: [UTType] = [.audio, .mp3, .mpeg4Audio, .wav, .aiff]
         for ext in ["flac", "alac", "m4a", "opus", "ogg"] {
             if let t = UTType(filenameExtension: ext) { types.append(t) }
@@ -256,58 +317,259 @@ public struct MusicHomeView: View {
         return types
     }
 
-    private var header: some View {
-        ModuleHeader("Music", onBack: onClose) {
-            AskTotalityButton(context: AIAskContext(module: .player))
-            HeaderButton("Add audio files", systemImage: "plus") {
-                showingImporter = true
+    // MARK: Pages
+
+    private enum Page: Equatable {
+        case front, search, playlist(MusicPlaylist), playlists, liked, albums, album(MusicAlbum)
+    }
+
+    private var page: Page {
+        if showingSearch || searching { return .search }
+        if let selectedPlaylist {
+            // Renames and reorders are read from the model; the value here is only the one that was tapped.
+            return .playlist(model.catalog.playlists.first { $0.id == selectedPlaylist.id } ?? selectedPlaylist)
+        }
+        switch model.activeTab {
+        case .library: return .front
+        case .playlists: return .playlists
+        case .liked: return .liked
+        case .albums:
+            if let album = model.albums.first(where: { $0.id == selectedAlbum }) { return .album(album) }
+            return .albums
+        }
+    }
+
+    private var backAction: (() -> Void)? {
+        switch page {
+        case .front: onClose
+        case .search: {
+            showingSearch = false
+            model.searchQuery = ""
+        }
+        case .playlist: { selectedPlaylist = nil }
+        case .album: { selectedAlbum = nil }
+        case .playlists, .liked, .albums: { model.selectTab(.library) }
+        }
+    }
+
+    private var isFirstRun: Bool {
+        model.phase == .ready && model.catalog.tracks.isEmpty && model.catalog.playlists.isEmpty
+            && model.catalog.servers.isEmpty && model.selectedSourceFilter == nil
+            && !model.connections.contains(where: \.isConnected)
+    }
+
+    @ViewBuilder
+    private var pageTop: some View {
+        let back: () -> Void = { backAction?() }
+        Group {
+            switch page {
+            case .front:
+                HStack(spacing: Space.s2) {
+                    ScreenTitle("Music")
+                    addMenu
+                    moreMenu
+                }
+            case .search:
+                PageBar(onBack: back) { PageBarTitle("Search music") } trailing: {}
+            case .playlist(let playlist):
+                PlaylistBar(model: model, playlist: playlist, editing: $editingPlaylist, onBack: back) {
+                    selectedPlaylist = nil
+                }
+            case .playlists:
+                ModuleHeader("Playlists", backTitle: "Back to Library", onBack: back) { playlistAddMenu }
+            case .liked:
+                ModuleHeader("Liked", backTitle: "Back to Library", onBack: back) { EmptyView() }
+            case .albums:
+                ModuleHeader("Albums", backTitle: "Back to Library", onBack: back) { EmptyView() }
+            case .album(let album):
+                PageBar(onBack: back) { PageBarTitle(album.name, detail: album.artist) } trailing: {}
             }
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
+
+        if isOffline {
+            OfflineLine()
+        } else if refresher.problem != nil || model.sampleRefreshFailed {
+            FailedRefreshCard(hasSaved: !model.catalog.tracks.isEmpty, refresher: refresher)
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+        }
+
+        if page == .search {
+            SearchBox("Songs, artists, albums", text: Bindable(model).searchQuery)
+                .focused($searchFocused)
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+                .onAppear { if !searching { searchFocused = true } }
+        } else if page == .front, !isFirstRun {
+            SearchBoxButton("Songs, artists, albums") { showingSearch = true }
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s3)
+            pills
+        }
     }
 
-    private var tabBar: some View {
-        FilterPills(MusicFilterTab.allCases, selection: Binding(get: { model.activeTab }, set: { model.selectTab($0) })) { $0.rawValue }
+    private var addMenu: some View {
+        HeaderMenu("Add", systemImage: "plus") {
+            Button("Add audio files", systemImage: "square.and.arrow.up") { showingImporter = true }
+            Button("New playlist", systemImage: "music.note.list") { showingNewPlaylist = true }
+            Button("Connect a service", systemImage: "link") { model.showingConnections = true }
+        }
+    }
+
+    private var moreMenu: some View {
+        HeaderMenu("More", systemImage: "ellipsis") {
+            Button("Up next", systemImage: "list.bullet") { showingQueue = true }
+            Button("Refresh library", systemImage: "arrow.clockwise") { Task { await refresher.refresh(.pulled) } }
+            Button("Connections", systemImage: "link") { model.showingConnections = true }
+            Picker("Show", selection: Bindable(model).selectedSourceFilter) {
+                Text("All sources").tag(MusicSourceKind?.none)
+                ForEach(MusicSourceKind.allCases, id: \.self) { Text($0.displayName).tag(Optional($0)) }
+            }
+            .pickerStyle(.menu)
+            AskTotalityMenuButton(context: AIAskContext(module: .player))
+        }
+    }
+
+    private var playlistAddMenu: some View {
+        HeaderMenu("Add a playlist", systemImage: "plus") {
+            Button("New playlist", systemImage: "music.note.list") { showingNewPlaylist = true }
+            if spotifyConnected {
+                Button("New private Spotify playlist", systemImage: "plus") { showingNewSpotifyPlaylist = true }
+                    .disabled(creatingSpotifyPlaylist)
+                Button("Refresh Spotify playlists", systemImage: "arrow.clockwise") {
+                    Task { await loadSpotifyPlaylists() }
+                }
+                .disabled(loadingSpotifyPlaylists)
+            }
+        }
+    }
+
+    private var pills: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Space.s2) {
+                HeaderPill("Library", isProminent: true) {}
+                    .accessibilityAddTraits(.isSelected)
+                HeaderPill("Playlists") { model.selectTab(.playlists) }
+                HeaderPill("Liked", systemImage: "heart") { model.selectTab(.liked) }
+                HeaderPill("Albums") {
+                    selectedAlbum = nil
+                    model.selectTab(.albums)
+                }
+            }
             .padding(.horizontal, Space.s4)
-            .padding(.top, Space.s2)
+            .padding(.vertical, Space.s2)
+        }
+        .scrollClipDisabled()
+        .padding(.top, Space.s1)
     }
 
-    // MARK: Library Tab
+    private var searching: Bool {
+        !model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    @ViewBuilder
+    private var sourceFilterChip: some View {
+        if let source = model.selectedSourceFilter {
+            HeaderPill("Only \(source.displayName)", systemImage: "xmark") { model.selectedSourceFilter = nil }
+                .accessibilityHint("Shows every source")
+        }
+    }
+
+    @ViewBuilder
+    private func pageContent(theme: Theme) -> some View {
+        switch page {
+        case .front:
+            sourceFilterChip
+            if model.phase == .loading && model.catalog.tracks.isEmpty {
+                PageShape(.list)
+            } else if isFirstRun {
+                EmptyCard("Add your music", systemImage: "music.note") {
+                    HeaderPill("Add files or a service", isProminent: true) { model.showingConnections = true }
+                }
+            } else {
+                libraryContent(theme: theme)
+                MusicWeekTile(history: model.player.listeningHistory)
+            }
+        case .search:
+            sourceFilterChip
+            libraryContent(theme: theme)
+        case .playlist(let playlist):
+            playlistContent(playlist)
+        case .playlists:
+            playlistsContent(theme: theme)
+        case .liked:
+            sourceFilterChip
+            likedContent()
+        case .albums:
+            albumsContent()
+        case .album(let album):
+            trackList(album.tracks, queue: album.tracks)
+        }
+    }
+
+    @ViewBuilder
+    private func likedContent() -> some View {
+        let liked = model.likedTracks.filter { model.selectedSourceFilter == nil || $0.source == model.selectedSourceFilter }
+        if liked.isEmpty {
+            EmptyCard("No liked songs yet", systemImage: "heart")
+        } else {
+            trackList(liked, queue: liked)
+        }
+    }
+
+    @ViewBuilder
+    private func albumsContent() -> some View {
+        let albums = model.albums
+        if albums.isEmpty {
+            EmptyCard("No albums yet", systemImage: "square.stack")
+        } else {
+            MusicRowCard(items: albums) { album in
+                MusicRow(title: album.name, detail: album.artist, action: { selectedAlbum = album.id }) {
+                    TrackArtwork(model: model, track: album.tracks.first, name: album.name)
+                } trailing: {}
+            }
+        }
+    }
+
+    private func trackList(_ tracks: [MusicTrack], queue: [MusicTrack]? = nil) -> some View {
+        MusicRowCard(items: tracks) { trackRow($0, queue: queue) }
+    }
+
+    // MARK: Library
 
     private var spotifyConnected: Bool {
-        model.connections.contains { $0.provider == .spotify && $0.isConnected }
+        // The sample's services are made up: nothing is asked of them, so none of them can fail.
+        !model.isSample && model.connections.contains { $0.provider == .spotify && $0.isConnected }
     }
 
     @ViewBuilder
     private func libraryContent(theme: Theme) -> some View {
-        if model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           model.selectedSourceFilter == nil {
-            MusicOverview(
-                model: model,
-                artwork: miniArtwork,
-                service: serviceTile,
-                openPlayer: {
-                    if model.nowPlaying?.isSpotify == true { showingSpotifyPlayer = true } else { showingNowPlaying = true }
-                },
-                openPlaylists: { model.selectTab(.playlists) },
-                openService: {
-                    let connected = connectedServices
-                    model.selectTab(connected == [.spotify] ? .playlists : .connections)
-                }
-            )
-        }
-
-        // The shared search box, whose placeholder meets AA (the bare field's was too faint).
-        SearchBox("Search songs, artists, or albums", text: Bindable(model).searchQuery)
-
-        FilterPills([MusicSourceKind?.none] + MusicSourceKind.allCases.map(Optional.some), selection: Bindable(model).selectedSourceFilter) {
-            $0?.displayName ?? "All"
-        }
+        Color.clear.frame(height: 0)
+            .accessibilityHidden(true)
+            .task(id: model.searchQuery) {
+                let query = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !query.isEmpty, !model.catalog.servers.isEmpty else { return }
+                try? await Task.sleep(for: Motion.askingPause)
+                guard !Task.isCancelled else { return }
+                // Offline, the library's own matches still show.
+                _ = try? await model.searchServers(query)
+            }
 
         if model.selectedSourceFilter == nil || model.selectedSourceFilter == .spotify,
            model.connections.contains(where: { $0.provider == .spotify && $0.isConnected }) {
             spotifySearchContent(theme: theme)
+        }
+
+        if let download = model.downloadProgress {
+            HStack(spacing: Space.s3) {
+                ProgressView()
+                Text("Downloading \(download.done + 1) of \(download.total)")
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+            .itemCard()
         }
 
         if model.isImporting || model.isSyncing {
@@ -321,24 +583,12 @@ public struct MusicHomeView: View {
         }
 
         let tracks = model.filteredTracks
-        let searchingSpotify = spotifyConnected && !model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let searchingSpotify = spotifyConnected && searching
             && (model.selectedSourceFilter == nil || model.selectedSourceFilter == .spotify)
         if tracks.isEmpty {
             if !searchingSpotify { libraryEmptyState() }
         } else {
-            LazyVStack(spacing: 0) {
-                ForEach(tracks) { track in
-                    if track.id != tracks.first?.id {
-                        Rectangle()
-                            .fill(theme.textPrimary.color.opacity(0.08))
-                            .frame(height: Space.hairline)
-                            .padding(.leading, Space.s8)
-                            .accessibilityHidden(true)
-                    }
-                    trackRow(track, theme: theme)
-                }
-            }
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            trackList(tracks)
         }
     }
 
@@ -375,10 +625,10 @@ public struct MusicHomeView: View {
             } else if source == .upload || source == nil {
                 HeaderPill("Upload files", systemImage: "square.and.arrow.up", isProminent: true) { showingImporter = true }
                 if source == nil {
-                    HeaderPill("Connections") { model.selectTab(.connections) }
+                    HeaderPill("Connections") { model.showingConnections = true }
                 }
             } else {
-                HeaderPill("Connections", isProminent: !connected) { model.selectTab(.connections) }
+                HeaderPill("Connections", isProminent: !connected) { model.showingConnections = true }
             }
         }
     }
@@ -403,25 +653,20 @@ public struct MusicHomeView: View {
                     } else if spotifySearchResults.isEmpty {
                         Text("No Spotify tracks found.").foregroundStyle(theme.textSecondary.color)
                     }
-                    ForEach(spotifySearchResults) { track in
-                        Button {
-                            Task { await model.play(track, in: spotifySearchResults) }
-                        } label: {
-                            HStack(spacing: Space.s2) {
-                                Image(systemName: "play.circle")
-                                    .foregroundStyle(theme.accent.color)
-                                VStack(alignment: .leading, spacing: Space.s1) {
-                                    Text(track.title).font(Typeface.headline)
-                                    Text(track.subtitle).font(Typeface.caption)
-                                        .foregroundStyle(theme.textSecondary.color)
+                    if !spotifySearchResults.isEmpty {
+                        MusicRowCard(items: spotifySearchResults) { track in
+                            MusicRow(title: track.title, detail: track.rowDetail, action: {
+                                Task { await model.play(track, in: spotifySearchResults) }
+                            }) {
+                                TrackArtwork(model: model, track: track)
+                            } trailing: {
+                                MusicRowMenu(name: track.title) {
+                                    Button("Play next", systemImage: "forward.end") { model.playNext(track) }
+                                    Button("Add to up next", systemImage: "list.bullet") { model.enqueue(track) }
+                                    Button("Add to Spotify playlist", systemImage: "text.badge.plus") { spotifyTrackToAdd = track }
+                                    Button("Share", systemImage: "square.and.arrow.up") { share(track) }
                                 }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .itemCard()
-                        }
-                        .buttonStyle(SoftPress())
-                        .contextMenu {
-                            Button("Add to Spotify playlist", systemImage: "text.badge.plus") { spotifyTrackToAdd = track }
                         }
                     }
                 }
@@ -452,246 +697,165 @@ public struct MusicHomeView: View {
         loadingSpotifySearch = false
     }
 
-    private func trackRow(_ track: MusicTrack, theme: Theme) -> some View {
-        let isActive = model.player.currentTrack?.id == track.id
-        return HStack(spacing: Space.s3) {
-            Button {
-                Task {
-                    if isActive {
-                        model.player.togglePause()
-                    } else {
-                        await model.play(track)
-                    }
-                }
-            } label: {
-                ZStack {
-                    RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-                        .fill(isActive ? theme.accent.color : theme.highlight.color)
-                        .frame(width: Space.s7, height: Space.s7)
-                    Image(systemName: (isActive && model.player.isPlaying) ? "pause.fill" : track.source.systemImage)
-                        .font(Typeface.callout.weight(.semibold))
-                        .foregroundStyle(isActive ? theme.accentOn.color : theme.accent.color)
-                }
+    private func share(_ track: MusicTrack) {
+        Task {
+            if let item = await model.shareItem(for: track) {
+                sharingItem = item
+            } else {
+                model.notice = "There’s no link to share for this song."
             }
-            .buttonStyle(SoftPress())
-
-            Button {
-                Task { await model.play(track) }
-            } label: {
-                VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                    Text(track.title)
-                        .font(Typeface.headline)
-                        .foregroundStyle(isActive ? theme.accent.color : theme.textPrimary.color)
-                        .lineLimit(1)
-                    Text("\(track.subtitle) · \(track.formatLabel)")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .lineLimit(1)
-                    Text(track.source.privacyBadge)
-                        .font(Typeface.micro)
-                        .foregroundStyle(track.source == .upload ? theme.success.color : theme.textSecondary.color)
-                }
-                Spacer(minLength: 0)
-                Text(track.formattedDuration)
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .monospacedDigit()
-            }
-            .buttonStyle(.plain)
-
-            Menu {
-                AskTotalityMenuButton(context: AIAskContext(
-                    id: track.id.uuidString, module: .player
-                ))
-                Button("Play next", systemImage: "text.insert") { model.playNext(track) }
-                Button("Add to queue", systemImage: "text.append") { model.enqueue(track) }
-                Button("Add to playlist", systemImage: "music.note.list") { pendingTrackForPlaylist = track }
-                Button(track.isLiked ? "Unlike" : "Favorite", systemImage: track.isLiked ? "heart.slash" : "heart") {
-                    Task { await model.toggleLike(track) }
-                }
-                Divider()
-                Button("Delete", systemImage: "trash", role: .destructive) {
-                    trackToDelete = track
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .fixedIcon()
-                    .frame(width: Space.s6, height: Space.s6)
-                    .touchTarget()
-            }
-            .accessibilityLabel("More for \(track.title)")
         }
-        .padding(.horizontal, Space.s3)
-        .padding(.vertical, Space.s2)
     }
 
-    // MARK: Playlists Tab
+    private func trackRow(
+        _ track: MusicTrack, queue: [MusicTrack]? = nil, detail: String? = nil, playlist: UUID? = nil
+    ) -> some View {
+        let isActive = (model.appleMusicTrack ?? model.player.currentTrack)?.id == track.id
+        let isPlaying = isActive && model.nowPlaying?.isPlaying == true
+        return MusicRow(
+            title: track.title, detail: detail ?? track.rowDetail,
+            isDownloaded: model.keptTrackIDs.contains(track.id),
+            action: {
+                if isActive {
+                    model.togglePlayback()
+                } else {
+                    Task { await model.play(track, in: queue) }
+                }
+            }
+        ) {
+            TrackArtwork(model: model, track: track)
+                .overlay {
+                    if isActive {
+                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                            .font(Typeface.callout)
+                            .foregroundStyle(Theme.current.accentOn.color)
+                            .fixedIcon()
+                            .padding(Space.s1)
+                            .background(Theme.current.accent.color, in: Circle())
+                    }
+                }
+        } trailing: {
+            MusicRowMenu(name: track.title) {
+                Button("Play next", systemImage: "forward.end") { model.playNext(track) }
+                Button("Add to up next", systemImage: "list.bullet") { model.enqueue(track) }
+                Button(track.isLiked ? "Unlike" : "Like", systemImage: track.isLiked ? "heart.slash" : "heart") {
+                    Task { await model.toggleLike(track) }
+                }
+                Button("Add to a playlist", systemImage: "plus") { pendingTrackForPlaylist = track }
+                if track.source == .upload {
+                    Button(
+                        track.syncAudio ? "Stop syncing to my devices" : "Sync to my devices",
+                        systemImage: "arrow.triangle.2.circlepath"
+                    ) { Task { await model.setSyncAudio(track, on: !track.syncAudio) } }
+                }
+                if track.source == .openSubsonic { downloadButtons(track) }
+                if track.canShare {
+                    Button("Share", systemImage: "square.and.arrow.up") { share(track) }
+                }
+                if let playlist {
+                    Button("Remove from playlist", systemImage: "minus.circle") {
+                        Task { await model.removeFromPlaylist(track.id, playlist: playlist) }
+                    }
+                }
+                AskTotalityMenuButton(context: AIAskContext(id: track.id.uuidString, module: .player))
+                Divider()
+                Button("Delete", systemImage: "trash", role: .destructive) { trackToDelete = track }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func downloadButtons(_ track: MusicTrack) -> some View {
+        if model.keptTrackIDs.contains(track.id) {
+            Button("Remove download", systemImage: "xmark.circle") { Task { await model.removeDownloads([track]) } }
+        } else {
+            Button(
+                model.failedDownloads.contains(track.id) ? "Retry download" : "Keep on this iPhone",
+                systemImage: "arrow.down.circle"
+            ) { Task { await model.keep([track]) } }
+        }
+        if !track.album.isEmpty {
+            Button("Download album", systemImage: "square.and.arrow.down.on.square") {
+                Task { await model.keep(model.albumTracks(of: track)) }
+            }
+            if model.albumTracks(of: track).contains(where: { model.keptTrackIDs.contains($0.id) }) {
+                Button("Remove album download", systemImage: "xmark.circle") {
+                    Task { await model.removeDownloads(model.albumTracks(of: track)) }
+                }
+            }
+        }
+    }
+
+    // MARK: Playlists
+
+    @ViewBuilder
+    private func playlistContent(_ playlist: MusicPlaylist) -> some View {
+        let tracks = model.tracks(in: playlist)
+        if tracks.isEmpty {
+            EmptyCard("No tracks yet", systemImage: "music.note.list")
+        } else if editingPlaylist {
+            PlaylistEditList(model: model, playlist: playlist, tracks: tracks)
+        } else {
+            SideBySide(spacing: Space.s2) {
+                HeaderPill("Play", systemImage: "play.fill", isProminent: true, expands: true) {
+                    model.isShuffled = false
+                    Task { await model.play(tracks[0], in: tracks) }
+                }
+                HeaderPill("Shuffle", systemImage: "shuffle", expands: true) {
+                    model.isShuffled = true
+                    if let first = tracks.randomElement() { Task { await model.play(first, in: tracks) } }
+                }
+            }
+            MusicRowCard(items: tracks) { trackRow($0, queue: tracks, detail: $0.artist, playlist: playlist.id) }
+        }
+    }
 
     @ViewBuilder
     private func playlistsContent(theme: Theme) -> some View {
-        if spotifyConnected {
-            spotifyPlaylistsContent(theme: theme)
-        }
-        VStack(alignment: .leading, spacing: Space.s2) {
-            sectionHeader("Your playlists", theme: theme) {
-                if !model.catalog.playlists.isEmpty {
-                    HeaderButton("New playlist", systemImage: "plus") { showingNewPlaylist = true }
-                }
-            }
-            if model.catalog.playlists.isEmpty {
-                EmptyCard(
-                    "No playlists yet",
-                    systemImage: "music.note.list"
-                ) {
+        if model.catalog.playlists.isEmpty {
+            if !spotifyConnected {
+                EmptyCard("No playlists yet", systemImage: "music.note.list") {
                     HeaderPill("New playlist", systemImage: "plus") { showingNewPlaylist = true }
                 }
-            } else {
-                GlassGroup {
-                    ForEach(model.catalog.playlists) { playlist in
-                        let count = model.tracks(in: playlist).count
-                        playlistRow(
-                            playlist.name, detail: count == 1 ? "1 track" : "\(count) tracks", artwork: nil, theme: theme
-                        ) {
-                            selectedPlaylist = playlist
-                        }
-                    }
-                }
             }
+        } else {
+            MusicRowCard(items: model.catalog.playlists) { playlist in
+                let tracks = model.tracks(in: playlist)
+                MusicRow(title: playlist.name, detail: tracks.count == 1 ? "1 song" : "\(tracks.count) songs", action: {
+                    editingPlaylist = false
+                    selectedPlaylist = playlist
+                }) {
+                    TrackArtwork(model: model, track: tracks.first, name: playlist.name)
+                } trailing: {}
+            }
+        }
+        if spotifyConnected {
+            spotifyPlaylistsContent()
         }
     }
 
-    private func spotifyPlaylistsContent(theme: Theme) -> some View {
-        VStack(alignment: .leading, spacing: Space.s2) {
-            sectionHeader("Spotify", theme: theme) {
-                HeaderButton("Refresh Spotify playlists", systemImage: "arrow.clockwise") {
-                    Task { await loadSpotifyPlaylists() }
-                }
-                .disabled(loadingSpotifyPlaylists)
-                HeaderButton("Create a private Spotify playlist", systemImage: "plus") {
-                    showingNewSpotifyPlaylist = true
-                }
-                .disabled(creatingSpotifyPlaylist)
+    @ViewBuilder
+    private func spotifyPlaylistsContent() -> some View {
+        SectionLabel("Spotify")
+        if loadingSpotifyPlaylists && spotifyPlaylists.isEmpty {
+            PageShape(.list)
+        } else if let spotifyPlaylistIssue {
+            StateBanner("Couldn’t load playlists", systemImage: "exclamationmark.triangle", detail: spotifyPlaylistIssue) {
+                Task { await loadSpotifyPlaylists() }
             }
-            if loadingSpotifyPlaylists && spotifyPlaylists.isEmpty {
-                GlassGroup {
-                    ProgressView("Loading playlists…")
-                        .font(Typeface.tileRow)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .tint(theme.textSecondary.color)
-                        .padding(.vertical, Space.s2)
-                }
-            } else if let spotifyPlaylistIssue {
-                StateBanner("Couldn’t load playlists", systemImage: "exclamationmark.triangle", detail: spotifyPlaylistIssue) {
-                    Task { await loadSpotifyPlaylists() }
-                }
-            } else if spotifyPlaylists.isEmpty {
-                EmptyCard("No Spotify playlists", systemImage: "music.note.list")
+        } else if spotifyPlaylists.isEmpty {
+            EmptyCard("No Spotify playlists", systemImage: "music.note.list")
+        }
+        if !spotifyPlaylists.isEmpty {
+            MusicRowCard(items: spotifyPlaylists) { playlist in
+                MusicRow(title: playlist.name, action: { selectedSpotifyPlaylist = playlist }) {
+                    TrackArtwork(model: model, track: nil, name: playlist.name, url: playlist.artwork)
+                } trailing: {}
             }
-            if !spotifyPlaylists.isEmpty {
-                GlassGroup {
-                    ForEach(spotifyPlaylists) { playlist in
-                        playlistRow(playlist.name, detail: nil, artwork: playlist.artwork, theme: theme) {
-                            selectedSpotifyPlaylist = playlist
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func sectionHeader<Actions: View>(
-        _ title: String, theme: Theme, @ViewBuilder actions: () -> Actions
-    ) -> some View {
-        HStack(spacing: Space.s2) {
-            Text(title.uppercased())
-                .font(Typeface.tileLabel)
-                .tracking(Typeface.tileLabelTracking)
-                .foregroundStyle(theme.textSecondary.color)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            actions()
-        }
-        .padding(.leading, Space.s1)
-    }
-
-    private func playlistRow(
-        _ name: String, detail: String?, artwork: URL?, theme: Theme, action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: Space.s3) {
-                ZStack {
-                    theme.textPrimary.color.opacity(Glass.chip)
-                    if let artwork {
-                        RemoteDownsampledImage(url: artwork, maxPixels: 192) {
-                            Image(systemName: "music.note.list").foregroundStyle(theme.textSecondary.color)
-                        }
-                    } else {
-                        Image(systemName: "music.note.list").foregroundStyle(theme.textSecondary.color)
-                    }
-                }
-                .font(Typeface.callout)
-                .frame(width: Metric.headerButton, height: Metric.headerButton)
-                .clipShape(.rect(cornerRadius: Radius.sm, style: .continuous))
-                .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                    Text(name)
-                        .font(Typeface.tileRow)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
-                    if let detail {
-                        Text(detail)
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(Typeface.caption.weight(.semibold))
-                    .foregroundStyle(theme.textTertiary.color)
-                    .accessibilityHidden(true)
-            }
-            .padding(.vertical, Space.s2)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(SoftPress())
-    }
-
-    /// The streaming services that are connected, in the order the tile prefers them.
-    private var connectedServices: [MusicSourceKind] {
-        [.spotify, .appleMusic, .youTubeMusic].filter { kind in
-            model.connections.contains { $0.provider == kind && $0.isConnected }
-        }
-    }
-
-    private var serviceTile: MusicServiceTile {
-        let connected = connectedServices
-        switch connected.count {
-        case 0:
-            return MusicServiceTile(title: "Services", value: "0", detail: "Connect a service")
-        case 1 where connected[0] == .spotify:
-            return MusicServiceTile(title: "Spotify", value: spotifyPlaylists.count.formatted(), detail: spotifyOverviewDetail)
-        case 1:
-            let kind = connected[0]
-            let songs = model.catalog.tracks.filter { $0.source == kind }.count
-            return MusicServiceTile(title: kind.displayName, value: songs.formatted(), detail: songs == 1 ? "song" : "songs")
-        default:
-            return MusicServiceTile(
-                title: "Services", value: connected.count.formatted(),
-                detail: connected.map(\.displayName).formatted(.list(type: .and))
-            )
         }
     }
 
     private var loadingSpotifyPlaylists: Bool { spotifyPlaylistLoad != nil }
-
-    private var spotifyOverviewDetail: String {
-        if !spotifyConnected { return "Connect Spotify" }
-        if loadingSpotifyPlaylists { return "Loading playlists…" }
-        if spotifyPlaylistIssue != nil { return "Couldn’t load playlists" }
-        return spotifyPlaylists.count == 1 ? "linked playlist" : "linked playlists"
-    }
 
     private func createSpotifyPlaylist(_ name: String) async {
         guard !creatingSpotifyPlaylist else { return }
@@ -732,194 +896,6 @@ public struct MusicHomeView: View {
     // MARK: Uploads & OpenSubsonic Servers Tab
 
     @ViewBuilder
-    private func uploadsAndServersContent(theme: Theme) -> some View {
-        VStack(alignment: .leading, spacing: Space.s3) {
-            SectionLabel("Your own files")
-            Text("Encrypted on this iPhone before they’re saved.")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .fixedSize(horizontal: false, vertical: true)
-            HeaderPill("Choose files", systemImage: "folder.badge.plus", isProminent: true) {
-                showingImporter = true
-            }
-        }
-        .itemCard()
-
-        SideBySide(alignment: .center, spacing: Space.s2) {
-            SectionLabel("Music servers")
-            Spacer(minLength: 0)
-            HeaderPill("Add server", systemImage: "plus") {
-                showingAddServer = true
-            }
-        }
-
-        if model.catalog.servers.isEmpty {
-            EmptyCard("No servers yet", systemImage: "server.rack")
-        } else {
-            ForEach(model.catalog.servers) { server in
-                VStack(alignment: .leading, spacing: Space.s2) {
-                    HStack(spacing: Space.s2) {
-                        VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                            Text(server.name)
-                                .font(Typeface.headline)
-                                .foregroundStyle(theme.textPrimary.color)
-                            Text("\(server.baseURL) · \(server.username)")
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
-                        }
-                        Spacer(minLength: 0)
-                        HeaderPill("Sync") {
-                            Task { await model.syncOpenSubsonicServer(server) }
-                        }
-                        HeaderPill("Remove") {
-                            Task { await model.removeOpenSubsonicServer(server) }
-                        }
-                    }
-                    Text("Connects straight to your server. The password stays on this iPhone.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-                .itemCard()
-            }
-        }
-    }
-
-    // MARK: Connections Tab
-
-    private func connectionsContent(theme: Theme) -> some View {
-        VStack(alignment: .leading, spacing: Space.s2) {
-            VStack(spacing: 0) {
-                ForEach(model.connections, id: \.provider) { status in
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: Space.s2) {
-                            connectionLabel(status, theme: theme)
-                            Spacer(minLength: Space.s2)
-                            connectionAction(status)
-                        }
-                        VStack(alignment: .leading, spacing: Space.s2) {
-                            connectionLabel(status, theme: theme)
-                            connectionAction(status)
-                        }
-                    }
-                    .padding(.vertical, Space.s2)
-                    if status.provider != model.connections.last?.provider {
-                        Divider()
-                    }
-                }
-            }
-            .padding(.horizontal, Space.s4)
-            .padding(.vertical, Space.s2)
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-
-            Text("Your sign-ins stay on this iPhone.")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-        }
-    }
-
-    private func connectionLabel(_ status: StreamingConnectionStatus, theme: Theme) -> some View {
-        HStack(spacing: Space.s2) {
-            Image(systemName: status.provider.systemImage)
-                .font(Typeface.callout.weight(.semibold))
-                .foregroundStyle(theme.accent.color)
-                .fixedIcon()
-                .frame(width: Space.s6, height: Space.s6)
-                .background(theme.highlight.color, in: Circle())
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                Text(status.provider.displayName)
-                    .font(Typeface.callout.weight(.semibold))
-                    .foregroundStyle(theme.textPrimary.color)
-                Text(status.isConnected ? "Connected" : "Not connected")
-                    .font(Typeface.caption)
-                    .foregroundStyle(status.isConnected ? theme.success.color : theme.textSecondary.color)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder
-    private func connectionAction(_ status: StreamingConnectionStatus) -> some View {
-        if status.isConnected {
-            HeaderMenu("Manage \(status.provider.displayName)", systemImage: "ellipsis") {
-                switch status.provider {
-                case .appleMusic:
-                    Button("Refresh library", systemImage: "arrow.clockwise") {
-                        Task { await model.connectAppleMusic() }
-                    }
-                case .spotify:
-                    Button("Sync library", systemImage: "arrow.clockwise") { Task { await model.syncSpotify() } }
-                    Button("Reconnect", systemImage: "link") { startSpotifyOAuth() }
-                    Button("Disconnect", systemImage: "link.badge.minus", role: .destructive) {
-                        Task { await model.disconnectSpotify() }
-                    }
-                case .youTubeMusic:
-                    Button("Sync library", systemImage: "arrow.clockwise") { Task { await model.syncYouTubeMusic() } }
-                    Button("Disconnect", systemImage: "link.badge.minus", role: .destructive) {
-                        Task { await model.disconnectYouTubeMusic() }
-                    }
-                default: EmptyView()
-                }
-            }
-        } else {
-            HeaderPill("Connect") {
-                switch status.provider {
-                case .appleMusic: Task { await model.connectAppleMusic() }
-                case .spotify: startSpotifyOAuth()
-                case .youTubeMusic: startYouTubeOAuth()
-                default: break
-                }
-            }
-            .accessibilityLabel("Connect \(status.provider.displayName)")
-        }
-    }
-
-    private func startSpotifyOAuth() {
-        guard model.providers.spotifyClientID != nil else {
-            showingSpotifySetup = true
-            return
-        }
-        startOAuth(callbackScheme: MusicProviderManager.callbackScheme, makeURL: model.providers.spotifyAuthURL) { code, verifier in
-            _ = try await model.providers.exchangeSpotifyCode(code, verifier: verifier)
-            await model.syncSpotify()
-        }
-    }
-
-    private func startYouTubeOAuth() {
-        startOAuth(callbackScheme: model.providers.youTubeCallbackScheme, makeURL: model.providers.youTubeAuthURL) { code, verifier in
-            _ = try await model.providers.exchangeYouTubeCode(code, verifier: verifier)
-            await model.syncYouTubeMusic()
-        }
-    }
-
-    private func startOAuth(
-        callbackScheme: String,
-        makeURL: (MusicProviderManager.PKCEChallenge) throws -> URL,
-        onExchange: @escaping @MainActor (String, String) async throws -> Void
-    ) {
-        let pkce = MusicProviderManager.PKCEChallenge()
-        oauthPKCE = pkce
-        do {
-            let authURL = try makeURL(pkce)
-            Task { @MainActor in
-                do {
-                    let callbackURL = try await webAuthenticationSession.authenticate(
-                        using: authURL,
-                        callbackURLScheme: callbackScheme
-                    )
-                    guard let code = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?
-                        .queryItems?.first(where: { $0.name == "code" })?.value else { return }
-                    try await onExchange(code, pkce.verifier)
-                } catch {
-                    model.notice = error.localizedDescription
-                }
-            }
-        } catch {
-            model.notice = error.localizedDescription
-        }
-    }
-
     // MARK: Mini Player
 
     private func miniPlayer(_ playing: MusicNowPlaying, theme: Theme) -> some View {
@@ -935,25 +911,22 @@ public struct MusicHomeView: View {
                 .frame(height: Space.hairline * 2)
 
                 HStack(spacing: Space.s3) {
-                    ZStack {
-                        theme.highlight.color
-                        if let url = playing.artworkURL {
-                            RemoteDownsampledImage(url: url, maxPixels: 192) {
-                                Image(systemName: playing.systemImage)
-                                    .foregroundStyle(theme.accent.color)
-                            }
-                        } else if !playing.isSpotify, let art = miniArtwork {
+                    Group {
+                        if playing.artworkURL == nil, !playing.isSpotify, let art = miniArtwork {
                             Image(decorative: art, scale: 1)
                                 .resizable()
                                 .scaledToFill()
+                                .frame(width: Metric.headerButton, height: Metric.headerButton)
+                                .clipShape(.rect(cornerRadius: Radius.sm, style: .continuous))
+                                .accessibilityHidden(true)
                         } else {
-                            Image(systemName: playing.systemImage)
-                                .foregroundStyle(theme.accent.color)
+                            TrackArtwork(
+                                model: model,
+                                track: playing.isSpotify ? nil : model.appleMusicTrack ?? model.player.currentTrack,
+                                name: playing.title, url: playing.artworkURL
+                            )
                         }
                     }
-                    .frame(width: Metric.headerButton - Space.s1, height: Metric.headerButton - Space.s1)
-                    .clipShape(.rect(cornerRadius: Space.s2))
-                    .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: Space.s1 / 2) {
                         Text(playing.title)
                             .font(Typeface.callout.weight(.semibold))
@@ -1063,129 +1036,6 @@ private struct MusicSheetNote: View {
     }
 }
 
-private struct SpotifySetupSheet: View {
-    @Bindable var model: MusicModel
-    let onFinish: (Bool) -> Void
-    @State private var clientID = ""
-    @State private var copiedRedirect = false
-
-    var body: some View {
-        let theme = Theme.current
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    Text("Spotify needs a free Client ID of your own, so your music goes straight between this iPhone and Spotify.")
-                        .font(Typeface.body)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("1. At developer.spotify.com/dashboard, make an app with this Redirect URI")
-                            .font(Typeface.callout.weight(.semibold))
-                            .foregroundStyle(theme.textPrimary.color)
-                        HStack(spacing: Space.s2) {
-                            Text(MusicProviderManager.spotifyRedirectURI)
-                                .font(Typeface.caption.monospaced())
-                                .foregroundStyle(theme.textPrimary.color)
-                                .textSelection(.enabled)
-                            Spacer(minLength: 0)
-                            HeaderPill(copiedRedirect ? "Copied" : "Copy") {
-                                copiedRedirect = Clipboard.copy(MusicProviderManager.spotifyRedirectURI)
-                            }
-                        }
-                    }
-                    .itemCard()
-
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("2. Paste its Client ID")
-                            .font(Typeface.callout.weight(.semibold))
-                            .foregroundStyle(theme.textPrimary.color)
-                        TextField("Client ID", text: $clientID, prompt: .prompt("Client ID"))
-                            #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                            #endif
-                            .autocorrectionDisabled()
-                            .raisedField(.line)
-                    }
-                    .itemCard()
-
-                    HeaderPill("Connect Spotify", isProminent: true, expands: true) {
-                        do {
-                            try model.providers.saveSpotifyClientID(clientID)
-                            onFinish(true)
-                        } catch {
-                            model.notice = error.localizedDescription
-                            onFinish(false)
-                        }
-                    }
-                    .disabled(clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                .padding(Space.s4)
-            }
-            .background(Backdrop())
-            .sheetHeader("Connect Spotify", close: "Cancel", onClose: { onFinish(false) })
-        }
-    }
-}
-
-private struct AddOpenSubsonicSheet: View {
-    @Bindable var model: MusicModel
-    let onDone: () -> Void
-
-    @State private var name = ""
-    @State private var url = "https://"
-    @State private var username = ""
-    @State private var password = ""
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s2) {
-                    Text("Works with Navidrome, Jellyfin and other OpenSubsonic servers")
-                        .font(Typeface.caption)
-                        .foregroundStyle(Theme.current.textSecondary.color)
-                    GlassGroup {
-                        VStack(alignment: .leading, spacing: Space.s3) {
-                            TextField("Name", text: $name, prompt: .prompt("Name"))
-                                .raisedField()
-                            TextField("https://music.example.com", text: $url, prompt: .prompt("https://music.example.com"))
-                                #if os(iOS)
-                                .keyboardType(.URL)
-                                .textInputAutocapitalization(.never)
-                                #endif
-                                .autocorrectionDisabled()
-                                .raisedField()
-                            TextField("Username", text: $username, prompt: .prompt("Username"))
-                                #if os(iOS)
-                                .textInputAutocapitalization(.never)
-                                #endif
-                                .autocorrectionDisabled()
-                                .raisedField()
-                            SecureField("Password", text: $password, prompt: .prompt("Password"))
-                                .raisedField()
-                        }
-                        .padding(.vertical, Space.s2)
-                    }
-                }
-                .font(Typeface.body)
-                .foregroundStyle(Theme.current.textPrimary.color)
-                .padding(Space.s4)
-            }
-            .sheetHeader("Add server", close: "Cancel", onClose: onDone) {
-                HeaderPill("Connect", isProminent: true, action: connect)
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || username.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
-            }
-        }
-    }
-
-    private func connect() {
-        Task {
-            await model.addOpenSubsonicServer(name: name, baseURL: url, username: username, password: password)
-            onDone()
-        }
-    }
-}
-
 private struct SpotifyAddToPlaylistSheet: View {
     let providers: MusicProviderManager
     let track: MusicTrack
@@ -1194,6 +1044,8 @@ private struct SpotifyAddToPlaylistSheet: View {
     @State private var issue: String?
     @State private var loading = true
     @State private var adding = false
+    @State private var naming = false
+    @State private var newName = ""
 
     var body: some View {
         NavigationStack {
@@ -1211,17 +1063,44 @@ private struct SpotifyAddToPlaylistSheet: View {
                     EmptyCard("No Spotify playlists", systemImage: "music.note.list")
                 }
             }
-            .sheetHeader("Add to playlist", onClose: { dismiss() })
-        }
-        .task {
-            defer { loading = false }
-            do {
-                playlists = try await providers.fetchSpotifyPlaylists()
-            } catch is CancellationError {
-                return
-            } catch {
-                issue = error.localizedDescription
+            .sheetHeader("Add to playlist", onClose: { dismiss() }) {
+                HeaderButton("Refresh playlists", systemImage: "arrow.clockwise") { Task { await load() } }
+                HeaderButton("New private playlist", systemImage: "plus") {
+                    newName = ""
+                    naming = true
+                }
             }
+            .alert("New private playlist", isPresented: $naming) {
+                TextField("Name", text: $newName)
+                Button("Create and add") { Task { await createAndAdd() } }
+                Button("Cancel", role: .cancel) {}
+            }
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        loading = true
+        issue = nil
+        defer { loading = false }
+        do {
+            playlists = try await providers.fetchSpotifyPlaylists()
+        } catch is CancellationError {
+            return
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+
+    private func createAndAdd() async {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !adding else { return }
+        do {
+            let playlist = try await providers.createSpotifyPlaylist(name: name)
+            playlists.insert(playlist, at: 0)
+            await add(to: playlist)
+        } catch {
+            issue = error.localizedDescription
         }
     }
 
@@ -1287,38 +1166,72 @@ private struct SpotifyPlaylistSheet: View {
     }
 }
 
-private struct PlaylistDetailSheet: View {
-    @Bindable var model: MusicModel
+private struct PlaylistBar: View {
+    let model: MusicModel
     let playlist: MusicPlaylist
-    let onClose: () -> Void
+    @Binding var editing: Bool
+    let onBack: () -> Void
+    let onDeleted: () -> Void
     @State private var confirmingDelete = false
+    @State private var renaming = false
+    @State private var newName = ""
 
     var body: some View {
-        let tracks = model.tracks(in: playlist)
-        NavigationStack {
-            PageList {
-                if tracks.isEmpty {
-                    EmptyCard("No tracks yet", systemImage: "music.note.list")
-                } else {
-                    GlassGroup {
-                        ForEach(tracks) { track in
-                            MusicSheetRow(title: track.title, detail: track.subtitleAndSource) {
-                                Task { await model.play(track, in: tracks) }
-                            }
-                        }
-                    }
-                }
+        let count = model.tracks(in: playlist).count
+        PageBar(onBack: onBack) {
+            PageBarTitle(playlist.name, detail: count == 1 ? "1 song" : "\(count) songs")
+        } trailing: {
+            HeaderButton(editing ? "Done editing" : "Edit playlist", systemImage: editing ? "checkmark" : "square.and.pencil") {
+                editing.toggle()
             }
-            .sheetHeader(playlist.name, onClose: onClose) {
-                HeaderButton("Delete playlist", systemImage: "trash") { confirmingDelete = true }
-            }
-            .confirmsPermanentDelete("Delete the playlist “\(playlist.name)”?", isPresented: $confirmingDelete) {
-                Task {
-                    await model.deletePlaylist(playlist)
-                    onClose()
+            HeaderMenu("Playlist options", systemImage: "ellipsis") {
+                Button("Rename", systemImage: "pencil") {
+                    newName = playlist.name
+                    renaming = true
                 }
+                Button("Delete playlist", systemImage: "trash", role: .destructive) { confirmingDelete = true }
             }
         }
+        .alert("Rename playlist", isPresented: $renaming) {
+            TextField("Name", text: $newName)
+            Button("Save") { Task { await model.renamePlaylist(playlist.id, to: newName) } }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmsPermanentDelete("Delete the playlist “\(playlist.name)”?", isPresented: $confirmingDelete) {
+            Task {
+                await model.deletePlaylist(playlist)
+                onDeleted()
+            }
+        }
+    }
+}
+
+/// Reorder and remove, inside the page's own scrolling.
+private struct PlaylistEditList: View {
+    let model: MusicModel
+    let playlist: MusicPlaylist
+    let tracks: [MusicTrack]
+
+    var body: some View {
+        List {
+            ForEach(tracks) { track in
+                Text(track.title)
+                    .font(Typeface.body)
+                    .foregroundStyle(Theme.current.textPrimary.color)
+            }
+            .onMove { offsets, destination in
+                Task { await model.movePlaylistTracks(playlist.id, from: offsets, to: destination) }
+            }
+            .onDelete { offsets in
+                let ids = offsets.map { tracks[$0].id }
+                Task { for id in ids { await model.removeFromPlaylist(id, playlist: playlist.id) } }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .frame(height: CGFloat(tracks.count) * Metric.addButton + Space.s8)
+        #if os(iOS)
+        .environment(\.editMode, .constant(.active))
+        #endif
     }
 }
 
@@ -1366,6 +1279,7 @@ private struct YouTubeTrackPlayerSheet: View {
     let model: MusicModel
     let track: MusicTrack
     let onPlaybackSample: (TimeInterval?, Double) -> Void
+    let onEnded: @MainActor () async -> Bool
     let onClose: () -> Void
     let onShareHandoff: (@escaping () -> Void) -> Void
     @State private var sharingItem: MusicShareItem?
@@ -1376,7 +1290,7 @@ private struct YouTubeTrackPlayerSheet: View {
         let theme = Theme.current
         NavigationStack {
             VStack(spacing: Space.s3) {
-                YouTubeEmbedWebView(videoID: track.sourceID) { position, rate, isCurrent in
+                YouTubeEmbedWebView(videoID: track.sourceID, autoplay: model.youTubeAutoplayID == track.id, onEnded: onEnded) { position, rate, isCurrent in
                     if isCurrentVideo != isCurrent { isCurrentVideo = isCurrent }
                     onPlaybackSample(position, rate)
                 }
@@ -1411,20 +1325,25 @@ private struct YouTubeTrackPlayerSheet: View {
 private final class YouTubeListeningObserver {
     var task: Task<Void, Never>?
 
-    func observe(_ view: WKWebView, videoID: String, sample: @escaping (TimeInterval?, Double, Bool) -> Void) {
+    func observe(
+        _ view: WKWebView, videoID: String, onEnded: @escaping @MainActor () async -> Bool,
+        sample: @escaping (TimeInterval?, Double, Bool) -> Void
+    ) {
         task?.cancel()
         // Read the existing embed's media clock without changing its controls or making a request.
         let script = """
             (() => {
                 if (location.origin !== 'https://www.youtube-nocookie.com') return null;
                 const video = document.querySelector('video');
-                if (!video || video.ended) return null;
+                if (!video) return null;
                 const id = document.getElementById('movie_player')?.getVideoData?.()?.video_id ?? '';
+                if (video.ended) return { id, ended: true };
                 return { id, time: video.currentTime, rate: video.playbackRate, playing: !video.paused && !video.seeking };
             })()
             """
         task = Task { @MainActor [weak view] in
             var confirmedPlayback = false
+            var ended = false
             while !Task.isCancelled, let view {
                 let result = try? await view.evaluateJavaScript(script, in: nil, contentWorld: .page)
                 guard !Task.isCancelled else { return }
@@ -1434,6 +1353,11 @@ private final class YouTubeListeningObserver {
                 confirmedPlayback = matches && (playing || confirmedPlayback)
                 let time = (media?["time"] as? Double).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
                 sample(playing ? time : nil, media?["rate"] as? Double ?? 1, confirmedPlayback)
+                let finished = matches && media?["ended"] as? Bool == true
+                if finished, !ended, await onEnded(), !Task.isCancelled {
+                    _ = try? await view.evaluateJavaScript("document.querySelector('video')?.play(); null", in: nil, contentWorld: .page)
+                }
+                ended = finished
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
@@ -1443,6 +1367,8 @@ private final class YouTubeListeningObserver {
 #if os(iOS)
 private struct YouTubeEmbedWebView: UIViewRepresentable {
     let videoID: String
+    var autoplay = false
+    let onEnded: @MainActor () async -> Bool
     let onPlaybackSample: (TimeInterval?, Double, Bool) -> Void
 
     func makeCoordinator() -> YouTubeListeningObserver { YouTubeListeningObserver() }
@@ -1450,13 +1376,14 @@ private struct YouTubeEmbedWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
+        if autoplay { config.mediaTypesRequiringUserActionForPlayback = [] }
         let view = WKWebView(frame: .zero, configuration: config)
-        context.coordinator.observe(view, videoID: videoID, sample: onPlaybackSample)
+        context.coordinator.observe(view, videoID: videoID, onEnded: onEnded, sample: onPlaybackSample)
         return view
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
-        if let url = URL(string: "https://www.youtube-nocookie.com/embed/\(videoID)?playsinline=1") {
+        if let url = URL(string: "https://www.youtube-nocookie.com/embed/\(videoID)?playsinline=1\(autoplay ? "&autoplay=1" : "")") {
             if view.url != url { view.load(URLRequest(url: url)) }
         }
     }
@@ -1468,13 +1395,15 @@ private struct YouTubeEmbedWebView: UIViewRepresentable {
 #elseif os(macOS)
 private struct YouTubeEmbedWebView: NSViewRepresentable {
     let videoID: String
+    var autoplay = false
+    let onEnded: @MainActor () async -> Bool
     let onPlaybackSample: (TimeInterval?, Double, Bool) -> Void
 
     func makeCoordinator() -> YouTubeListeningObserver { YouTubeListeningObserver() }
 
     func makeNSView(context: Context) -> WKWebView {
         let view = WKWebView(frame: .zero)
-        context.coordinator.observe(view, videoID: videoID, sample: onPlaybackSample)
+        context.coordinator.observe(view, videoID: videoID, onEnded: onEnded, sample: onPlaybackSample)
         return view
     }
 
@@ -1489,3 +1418,16 @@ private struct YouTubeEmbedWebView: NSViewRepresentable {
     }
 }
 #endif
+
+private extension View {
+    /// The player takes the whole screen on iPhone, with no page edge above it. The Mac has no such cover.
+    func coversScreen<Content: View>(
+        isPresented: Binding<Bool>, onDismiss: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
+        #if os(iOS)
+        fullScreenCover(isPresented: isPresented, onDismiss: onDismiss, content: content)
+        #else
+        sheet(isPresented: isPresented, onDismiss: onDismiss, content: content)
+        #endif
+    }
+}

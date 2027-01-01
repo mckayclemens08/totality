@@ -1,7 +1,11 @@
+import AVFoundation
 import CoreGraphics
 import Foundation
 import Observation
 import TotalityCore
+#if os(iOS)
+import UIKit
+#endif
 
 /// The Photos screens' state. Thumbnails are opened on the device and kept in memory only.
 @MainActor
@@ -26,9 +30,9 @@ public final class PhotosModel {
         public let items: [PhotoItem]
     }
 
-    public private(set) var phase: Phase = .loading
+    public internal(set) var phase: Phase = .loading
     /// Every photo, Recently Deleted included. `items(in:)` picks the ones a screen shows.
-    public private(set) var items: [PhotoItem] = [] {
+    public internal(set) var items: [PhotoItem] = [] {
         didSet { cachedSummaries = nil }
     }
     @ObservationIgnored private var cachedSummaries: [Scope: AlbumSummary]?
@@ -67,20 +71,29 @@ public final class PhotosModel {
     public private(set) var usage: SealedStoreUsage?
     public private(set) var waitingCount = 0
     public internal(set) var isFull = false
-    public private(set) var isOffline = false
+    public internal(set) var isOffline = false
     public private(set) var isAdding = false
+    /// Set by Stop while an add runs: the item being read finishes, and no more are started.
+    private var stopRequested = false
     public private(set) var unreadable = 0
     public var notice: String?
     /// What would let Photos open, when it can't. Nil when there's nothing the person can do here.
-    public private(set) var fix: Fix?
+    public internal(set) var fix: Fix?
     /// What carries a share to another person, set by the app where that runs. Nil hides Share.
     public var sender: (any PersonSender)?
     /// Makes tasks from photos, through the registry (issue 123, step 4). Nil hides Add to Tasks.
     @ObservationIgnored public var taskMaker: (any TaskMaker)?
+    /// Where uploads, imports and saves show while they run.
+    @ObservationIgnored var jobs = ProgressJobs.shared
+    /// The upload's line in the progress box, and whether the person held or stopped it.
+    @ObservationIgnored private var uploadJob: UUID?
+    @ObservationIgnored private var uploadHeld = false
     /// How far a share has got, while one is going.
     public private(set) var sharing: (done: Int, total: Int)?
     /// How many items the last share got through.
     public private(set) var lastShareSent = 0
+    /// How many of the last share may have gone without that being confirmed.
+    public private(set) var lastShareUnconfirmed = 0
     /// A photo the home tile asked for. Photos opens it in the viewer and clears this.
     public var requestedItem: UUID?
 
@@ -91,6 +104,19 @@ public final class PhotosModel {
     }
     /// Photos per row in the library. Pinching changes it.
     public var columns = PhotosModel.defaultColumns
+    /// True while Select is on, so the app can hide its bottom bar.
+    public var isSelecting = false
+    #if DEBUG
+    /// The screen a sample picture opens on, from `-at`.
+    var debugRoute: String?
+    /// The sample shows what a build with Google and someone to share with would.
+    var isSampleSelect: Bool { account == nil && debugRoute == "select" }
+    var isSampleAdd: Bool { account == nil && debugRoute == "add" }
+    #else
+    // No samples outside test builds.
+    var isSampleSelect: Bool { false }
+    var isSampleAdd: Bool { false }
+    #endif
 
     #if os(macOS)
     public static let defaultColumns = 6
@@ -166,8 +192,8 @@ public final class PhotosModel {
 
     /// Signed in, but this device hasn't joined the recovery key, so nothing sealed here could be got back.
     public static let needsRecoveryKey = (
-        title: "Set up your recovery key first",
-        detail: "Photos are encrypted on this device before they upload, and your recovery key is what gets them back on a new one. Set it up in your account, then come back."
+        title: "Photos needs your recovery key",
+        detail: "Your photos are encrypted, and your recovery key opens them on this device."
     )
 
     /// This device's key belongs to someone else, so their photos stay theirs.
@@ -185,17 +211,39 @@ public final class PhotosModel {
 
     @ObservationIgnored private var listingTask: Task<Bool, Never>?
 
-    /// Loads the tile's library metadata without starting uploads or camera-roll backup.
-    func loadHomePreview() async {
+    /// Reads only this account's cached preview from disk so Home opens without waiting for the network.
+    public func showStoredForHome() async {
         guard phase == .loading, let library else { return }
         if let cached = try? await library.cachedHomePreview(), !Task.isCancelled, phase == .loading {
             items = cached
         }
-        guard !Task.isCancelled else { return }
+    }
+
+    /// Loads the tile's library metadata without starting uploads or camera-roll backup.
+    func loadHomePreview() async {
+        await showStoredForHome()
+        guard phase == .loading, library != nil, !Task.isCancelled else { return }
         _ = await loadListing()
     }
 
+    func showStoredLibrary() async {
+        guard let library, phase == .loading || phase == .ready else { return }
+        if phase == .loading, let saved = try? await library.cachedHomePreview(includingTrash: true),
+           !Task.isCancelled, phase == .loading, !saved.isEmpty {
+            items = saved
+            waitingCount = saved.filter(\.isWaiting).count
+            phase = .ready
+        }
+        // Home can finish the photo listing without ever asking for album names.
+        if albums.isEmpty, let names = try? await library.cachedAlbums(), !Task.isCancelled,
+           albums.isEmpty, !names.isEmpty, phase == .loading || phase == .ready {
+            albums = names
+            phase = .ready
+        }
+    }
+
     public func load() async {
+        await showStoredLibrary()
         guard let library else { return }
         if !Self.sweptThisLaunch, !isAdding {
             Self.sweptThisLaunch = true
@@ -207,6 +255,10 @@ public final class PhotosModel {
         await upload()
         await loadSync()
         startSync()
+        #if os(iOS)
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        if [.charging, .full].contains(UIDevice.current.batteryState) { await labelRest() }
+        #endif
     }
 
     private func loadListing() async -> Bool {
@@ -245,7 +297,7 @@ public final class PhotosModel {
         return await task.value
     }
 
-    /// After "Photos couldn't open", shows the spinner again and has another go.
+    /// Retry after a local read failure.
     public func tryAgain() async {
         guard library != nil, fix == .tryAgain else { return }
         phase = .loading
@@ -255,10 +307,13 @@ public final class PhotosModel {
 
     /// Sends what's waiting, and says what's stopping it.
     public func upload() async {
-        guard let library else { return }
+        guard let library, uploadJob.flatMap(jobs.job)?.state != .paused else { return }
+        uploadHeld = false
         // Asks iOS for time to finish if Totality goes into the background. It's up to iOS how long.
         let background = BackgroundTime.begin()
-        let report = await library.upload()
+        let report = await library.upload { [weak self] done, total in
+            await self?.uploadReached(done, of: total, in: library) ?? false
+        }
         background.end()
         isFull = report.full
         if report.offline { isOffline = true }
@@ -271,6 +326,69 @@ public final class PhotosModel {
             StorageActivity.didChange()
         }
         waitingCount = items.filter(\.isWaiting).count
+        settleUpload(report)
+    }
+
+    private func uploadReached(_ done: Int, of total: Int, in running: PhotoLibrary) -> Bool {
+        // A run for a library that's been put away reports nothing, so another account never sees it.
+        guard running === library else { return false }
+        if uploadJob.flatMap(jobs.job)?.isOver != false {
+            // A stopped job stays stopped for the rest of this run.
+            if uploadHeld { return false }
+            let job = ProgressJob(module: .photos, name: total == 1 ? "1 photo" : "\(total.formatted()) photos",
+                                  icon: "photo", destination: "To Photos", key: "photos-upload",
+                                  amount: .items(done: done, total: total))
+            uploadJob = jobs.start(job, controls: uploadControls())
+        }
+        guard !uploadHeld, let uploadJob else { return false }
+        jobs.set(uploadJob, .running)
+        jobs.report(uploadJob, .items(done: done, total: total))
+        return true
+    }
+
+    private func uploadControls() -> ProgressControls {
+        ProgressControls(
+            pause: { [weak self] in self?.uploadHeld = true },
+            resume: { [weak self] in Task { await self?.resumeUpload() } },
+            cancel: { [weak self] in
+                self?.uploadHeld = true
+                let done = self?.uploadJob.flatMap { self?.jobs.job($0)?.amount.done } ?? 0
+                return "\(done.formatted()) uploaded. The rest stay on this iPhone and upload later."
+            },
+            retry: { [weak self] in Task { await self?.upload() } }
+        )
+    }
+
+    /// The run may still be finishing the photo it was on when paused. Carrying on lets that run continue,
+    /// and starts one only if it has ended. The library never runs two.
+    private func resumeUpload() async {
+        uploadHeld = false
+        await upload()
+    }
+
+    private func settleUpload(_ report: PhotoUploadReport) {
+        // A run that found another going did nothing, and leaves that one's line alone.
+        guard let uploadJob, let job = jobs.job(uploadJob) else { return }
+        guard report.waiting + report.sent > 0 else {
+            if job.state == .waiting, waitingCount == 0 { jobs.end(uploadJob) }
+            return
+        }
+        guard job.state == .running else { return }
+        if report.offline {
+            jobs.set(uploadJob, .waiting)
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(10))
+                if self?.jobs.job(uploadJob)?.state == .waiting { await self?.upload() }
+            }
+        } else if report.full {
+            jobs.set(uploadJob, .failed(title: "Your space is full", detail: "\(report.sent.formatted()) are in"))
+        } else if report.waiting > 0 {
+            let left = report.waiting == 1 ? "1 photo didn’t go" : "\(report.waiting.formatted()) photos didn’t go"
+            jobs.set(uploadJob, .failed(title: left, detail: "\(report.sent.formatted()) are in"))
+        } else {
+            jobs.report(uploadJob, .items(done: report.sent, total: report.sent))
+            jobs.finish(uploadJob)
+        }
     }
 
     /// The library as it is after sync brought things in.
@@ -305,10 +423,24 @@ public final class PhotosModel {
     public func add(picks: [Pick]) async {
         guard let library, !picks.isEmpty else { return }
         isAdding = true
+        stopRequested = false
         defer { isAdding = false }
         var added: [PhotoItem] = []
         var problems = AddProblems()
+        var looked = 0
+        let job = jobs.start(
+            ProgressJob(module: .photos, name: picks.count == 1 ? "1 item" : "\(picks.count.formatted()) items",
+                        icon: "photo.badge.plus", destination: "To Photos", step: "Getting them ready",
+                        amount: .items(done: 0, total: picks.count)),
+            controls: .init(cancel: { [weak self] in
+                self?.stopRequested = true
+                return "What’s already in stays."
+            })
+        )
         for pick in picks {
+            jobs.report(job, .items(done: looked, total: picks.count), step: "Getting them ready")
+            looked += 1
+            if stopRequested { break }
             var made: [URL] = []
             do {
                 switch pick {
@@ -343,7 +475,14 @@ public final class PhotosModel {
             if phase != .ready { phase = .ready }
         }
         notice = Self.addNotice(problems)
+        // The upload takes over the box from here.
+        if jobs.job(job)?.isOver == false { jobs.end(job) }
         await upload()
+    }
+
+    /// What's already in stays.
+    public func stopAdding() {
+        stopRequested = true
     }
 
     struct AddProblems: Equatable {
@@ -383,6 +522,18 @@ public final class PhotosModel {
         let caption = trimmed.isEmpty ? nil : String(trimmed.prefix(PhotoDetails.captionLimit))
         guard caption != current(item)?.details.caption else { return }
         await change(item) { $0.caption = caption }
+    }
+
+    /// Looks at the pictures that haven't been looked at, such as ones added before search could see into
+    /// them. Run only on charge. Each result is sealed and saved with its photo, like a caption.
+    func labelRest(labeler: @Sendable @escaping (Data) async -> [String]? = PictureLabels.read) async {
+        guard let library else { return }
+        for item in items where item.details.labels == nil && item.details.trashed == nil && !item.isWaiting {
+            guard !Task.isCancelled, let thumbnail = try? await library.thumbnail(of: item),
+                  let labels = await Task.detached(priority: .utility, operation: { await labeler(thumbnail) }).value
+            else { continue }
+            await change(item) { $0.labels = labels }
+        }
     }
 
     public func set(_ item: PhotoItem, in album: PhotoAlbum, _ included: Bool) async {
@@ -536,11 +687,13 @@ public final class PhotosModel {
         }
         sharing = (0, plan.items.count)
         lastShareSent = 0
+        lastShareUnconfirmed = 0
         defer { sharing = nil }
         let result = await sender.send(loaders, note: note, to: username) { [weak self] done in
             self?.sharing = (done, plan.items.count)
         }
         lastShareSent = result.sent
+        lastShareUnconfirmed = result.unconfirmed
         return Self.shareNotice(result, plan: plan, longest: sender.longestVideo)
     }
 
@@ -600,9 +753,24 @@ public final class PhotosModel {
 
     /// The camera and place, read from the original on this device.
     public func info(_ item: PhotoItem) async -> PhotoImport.Info? {
-        guard !item.details.isVideo else { return nil }
+        if item.details.isVideo { return await videoInfo(item) }
         guard let data = try? await original(item) else { return nil }
         return await Task.detached(priority: .userInitiated) { PhotoImport.info(from: data) }.value
+    }
+
+    /// Read through the sealed player's loader, so no plain copy of the movie is written.
+    private func videoInfo(_ item: PhotoItem) async -> PhotoImport.Info? {
+        guard let reader = try? await movie(item) else { return nil }
+        let loader = SealedMovieLoader(reader: reader, type: item.details.type)
+        let asset = loader.playerItem(for: item.id).asset
+        defer { withExtendedLifetime(loader) {} }
+        guard let metadata = try? await asset.load(.commonMetadata) else { return nil }
+        var values: [AVMetadataIdentifier: String] = [:]
+        for identifier in [AVMetadataIdentifier.commonIdentifierLocation, .commonIdentifierModel] {
+            guard let found = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: identifier).first else { continue }
+            values[identifier] = try? await found.load(.stringValue)
+        }
+        return .video(location: values[.commonIdentifierLocation], camera: values[.commonIdentifierModel])
     }
 
     // MARK: Images
@@ -614,22 +782,46 @@ public final class PhotosModel {
     public func thumbnail(_ item: PhotoItem) async -> CGImage? {
         if let held = thumbnails[item.id] { return held }
         guard let library, let data = try? await library.thumbnail(of: item),
-              let image = PhotoImport.image(from: data, side: PhotoImport.thumbnailSide)
+              let image = await Task.detached(priority: .userInitiated, operation: {
+                  PhotoImport.image(from: data, side: PhotoImport.thumbnailSide)
+              }).value
         else { return nil }
         keep(image, for: item.id)
         return image
     }
 
-    /// The photo at screen size, from its original.
-    public func fullImage(_ item: PhotoItem, side: Int) async throws -> CGImage {
-        guard let library else { throw PhotoError.closed }
-        let data = try await library.original(of: item)
-        let image = await Task.detached(priority: .userInitiated) { PhotoImport.image(from: data, side: side) }.value
-        guard let image else { throw PhotoError.notAPhoto }
-        return image
+    @ObservationIgnored private var upgradingBlur: Set<UUID> = []
+
+    /// Only opening a page upgrades an old record. A failed save can retry on the next open.
+    func rememberBlur(_ item: PhotoItem, image: CGImage) async {
+        guard let library, let latest = current(item), latest.details.blur == nil,
+              upgradingBlur.insert(item.id).inserted else { return }
+        defer { upgradingBlur.remove(item.id) }
+        guard let code = await Task.detached(priority: .utility, operation: { BlurCode.make(image) }).value,
+              let changed = try? await library.change(latest, { $0.blur = code }),
+              let index = items.firstIndex(where: { $0.id == item.id }),
+              items[index].details.changeCount <= changed.details.changeCount else { return }
+        items[index] = changed
     }
 
-    private func keep(_ image: CGImage, for id: UUID) {
+    /// The photo at screen size, from its original.
+    public func fullImage(_ item: PhotoItem, side: Int) async throws -> CGImage {
+        try await viewerImage(item, side: side).image
+    }
+
+    /// Read the picture and its caption details from a single download and decryption.
+    func viewerImage(_ item: PhotoItem, side: Int) async throws -> (image: CGImage, info: PhotoImport.Info) {
+        #if DEBUG
+        if library == nil, debugRoute != nil, let sample = thumbnails[item.id] { return (sample, .init()) }
+        #endif
+        let data = try await original(item)
+        return try await Task.detached(priority: .userInitiated) {
+            guard let image = PhotoImport.image(from: data, side: side) else { throw PhotoError.notAPhoto }
+            return (image, PhotoImport.info(from: data))
+        }.value
+    }
+
+    func keep(_ image: CGImage, for id: UUID) {
         if thumbnails[id] == nil { thumbnailOrder.append(id) }
         thumbnails[id] = image
         while thumbnailOrder.count > Self.thumbnailsKept {
@@ -663,7 +855,7 @@ public final class PhotosModel {
     public func title(of scope: Scope) -> String {
         switch scope {
         case .library: "Library"
-        case .favourites: "Favourites"
+        case .favourites: "Favorites"
         case .videos: "Videos"
         case .recentlyDeleted: "Recently deleted"
         case .album(let id): album(id)?.name ?? "Album"
@@ -688,18 +880,26 @@ public final class PhotosModel {
         formatter.calendar = calendar
         formatter.timeZone = calendar.timeZone
         formatter.setLocalizedDateFormatFromTemplate("MMMMyyyy")
+        // This year's months go by name alone.
+        let thisYear = DateFormatter()
+        thisYear.calendar = calendar
+        thisYear.timeZone = calendar.timeZone
+        thisYear.setLocalizedDateFormatFromTemplate("MMMM")
+        func title(_ date: Date) -> String {
+            (calendar.isDate(date, equalTo: Date(), toGranularity: .year) ? thisYear : formatter).string(from: date)
+        }
         var months: [Month] = []
         var current: (key: String, items: [PhotoItem])?
         for item in items {
             let parts = calendar.dateComponents([.year, .month], from: item.date)
             let key = "\(parts.year ?? 0)-\(parts.month ?? 0)"
             if current?.key != key {
-                if let current { months.append(Month(id: current.key, title: formatter.string(from: current.items[0].date), items: current.items)) }
+                if let current { months.append(Month(id: current.key, title: title(current.items[0].date), items: current.items)) }
                 current = (key, [])
             }
             current?.items.append(item)
         }
-        if let current { months.append(Month(id: current.key, title: formatter.string(from: current.items[0].date), items: current.items)) }
+        if let current { months.append(Month(id: current.key, title: title(current.items[0].date), items: current.items)) }
         return months
     }
 

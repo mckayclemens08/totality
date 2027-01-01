@@ -115,7 +115,7 @@ public enum MailWording {
 
     public static func empty(_ place: MailPlace) -> (title: String, detail: String?) {
         switch place {
-        case .folder(.inbox): ("Nothing in your Inbox", nil)
+        case .folder(.inbox): ("Your inbox is empty", nil)
         case .starred: ("Nothing starred", nil)
         case .folder(.sent): ("Nothing sent", "Mail you send keeps a sealed copy here.")
         case .folder(.drafts): ("No drafts", nil)

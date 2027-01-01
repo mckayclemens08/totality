@@ -94,10 +94,15 @@ public actor PhotoLibrary {
     /// overwritten by the copy already on its way.
     private var sending: Set<UUID> = []
 
+    /// Looks at a new picture on this device, for search.
+    private let labeler: @Sendable (Data) async -> [String]?
+
     public init(
         account: String, rootKey: ContentRootKey, cache: FileBlobStore, rows: any PhotoRows, store: any SealedStore,
-        clock: @escaping @Sendable () -> Date = { Date() }
+        clock: @escaping @Sendable () -> Date = { Date() },
+        labeler: (@Sendable (Data) async -> [String]?)? = nil
     ) {
+        self.labeler = labeler ?? { await PictureLabels.read($0) }
         self.account = account
         sealer = PhotoSealer(rootKey: rootKey)
         self.cache = cache
@@ -209,15 +214,18 @@ public actor PhotoLibrary {
     // MARK: Adding
 
     /// Seals a photo and keeps it on the device, ready to upload. Returns it as it'll show.
-    public func add(_ data: Data) throws -> PhotoItem {
+    public func add(_ data: Data) async throws -> PhotoItem {
         try checkOpen()
         let prepared = try PhotoImport.prepare(data)
         let id = UUID()
         let added = wholeSeconds(clock())
-        let details = PhotoDetails(
+        var details = PhotoDetails(
             id: id, owner: account, original: UUID(), thumbnail: UUID(), added: added, taken: prepared.taken,
             width: prepared.width, height: prepared.height, type: prepared.type, byteCount: data.count
         )
+        details.blur = BlurCode.make(data: prepared.thumbnail)
+        details.labels = await labeler(prepared.thumbnail)
+        try checkOpen()
         let name = id.uuidString.lowercased()
         do {
             try cache.write(try sealer.seal(data, .original, of: id), as: "\(name).waiting-original")
@@ -276,7 +284,7 @@ public actor PhotoLibrary {
         let id = receipt.photo
         let name = id.uuidString.lowercased()
         let stagedName = name + ".copy-staged"
-        let details: PhotoDetails
+        var details: PhotoDetails
         let thumbnail: Data?
         if existing != nil {
             guard let staged = try cache.read(stagedName) else {
@@ -293,6 +301,7 @@ public actor PhotoLibrary {
                 id: id, owner: account, original: UUID(), thumbnail: UUID(), added: wholeSeconds(clock()),
                 taken: prepared.taken, width: prepared.width, height: prepared.height, type: prepared.type, byteCount: data.count
             )
+            details.blur = BlurCode.make(data: prepared.thumbnail)
         }
 
         let cache = cache
@@ -349,6 +358,9 @@ public actor PhotoLibrary {
         )
         details.media = .video
         details.duration = prepared.duration
+        details.blur = BlurCode.make(data: prepared.thumbnail)
+        details.labels = await labeler(prepared.thumbnail)
+        try checkOpen()
         let name = id.uuidString.lowercased()
         do {
             try sealer.sealMovie(file, to: cache.location(of: "\(name).waiting-video"), of: id)
@@ -385,6 +397,9 @@ public actor PhotoLibrary {
         details.motion = UUID()
         details.motionByteCount = motionBytes
         details.duration = duration
+        details.blur = BlurCode.make(data: prepared.thumbnail)
+        details.labels = await labeler(prepared.thumbnail)
+        try checkOpen()
         let name = id.uuidString.lowercased()
         do {
             try cache.write(try sealer.seal(still, .original, of: id), as: "\(name).waiting-original")
@@ -417,14 +432,19 @@ public actor PhotoLibrary {
 
     /// Uploads what's waiting, one photo at a time, and stops at the first thing that needs the person
     /// or the network. Safe to call again at any point.
-    public func upload() async -> PhotoUploadReport {
+    ///
+    /// `before` is told how far it is ahead of each photo, and stops the run by returning false: what's left
+    /// stays waiting.
+    public func upload(before: (@Sendable (_ done: Int, _ total: Int) async -> Bool)? = nil) async -> PhotoUploadReport {
         var report = PhotoUploadReport()
         guard !isClosed, !isUploading, let waiting = try? waiting() else { return report }
         isUploading = true
         defer { isUploading = false }
         await finishDeletions()
         report.waiting = waiting.count
-        for details in waiting {
+        for (index, details) in waiting.enumerated() {
+            guard !isClosed else { break }
+            if let before, !(await before(index, waiting.count)) { break }
             guard !isClosed else { break }
             do {
                 try await send(details)
@@ -488,7 +508,7 @@ public actor PhotoLibrary {
     // MARK: Reading
 
     /// A preview from this account’s existing local cache, with no network wait.
-    func cachedHomePreview() throws -> [PhotoItem] {
+    func cachedHomePreview(includingTrash: Bool = false) throws -> [PhotoItem] {
         try checkOpen()
         let waiting = try waiting()
         let waitingIDs = Set(waiting.map(\.id))
@@ -496,7 +516,7 @@ public actor PhotoLibrary {
         let cached = cachedDetails().filter { !waitingIDs.contains($0.id) && !deleting.contains($0.id) }
         return (waiting.map { PhotoItem(details: $0, isWaiting: true) }
             + cached.map { PhotoItem(details: $0, isWaiting: false) })
-            .filter { $0.details.trashed == nil }
+            .filter { includingTrash || $0.details.trashed == nil }
             .sorted { $0.date != $1.date ? $0.date > $1.date : $0.id.uuidString < $1.id.uuidString }
     }
 
@@ -879,11 +899,15 @@ public actor PhotoLibrary {
             close()
             throw PhotoError.closed
         } catch {
-            let albums = cachedAlbumNames().compactMap { id, name in
-                (try? cache.read(name)).flatMap { $0 }.flatMap { try? sealer.openAlbum($0, of: id, account: account) }
-            }
-            return AlbumListing(albums: albums.sorted(by: Self.albumOrder), isCurrent: false)
+            return AlbumListing(albums: try cachedAlbums(), isCurrent: false)
         }
+    }
+
+    func cachedAlbums() throws -> [PhotoAlbum] {
+        try checkOpen()
+        return cachedAlbumNames().compactMap { id, name in
+            (try? cache.read(name)).flatMap { try? sealer.openAlbum($0, of: id, account: account) }
+        }.sorted(by: Self.albumOrder)
     }
 
     private static func albumOrder(_ a: PhotoAlbum, _ b: PhotoAlbum) -> Bool {

@@ -39,6 +39,24 @@ import Testing
         #expect(!ChatTranscript.sameRun(notice, first, calendar: calendar(offset: 0)))
     }
 
+    @Test func onlyPlainWordsInARowSitCloseTogether() {
+        let utc = calendar(offset: 0)
+        let first = message("See you at the trailhead", at: midnightUTC)
+        let second = message("Bring layers", at: midnightUTC.addingTimeInterval(60))
+        var voice = message("", at: second.time)
+        voice.attachmentName = "voice-note.m4a"
+        let photo = ChatMessage(id: "p", sender: "ana", body: "Photo", isOwn: false, time: second.time,
+                                kind: .photo(width: 4, height: 3))
+
+        #expect(ChatTranscript.groups(first, second, calendar: utc))
+        #expect(!ChatTranscript.groups(first, voice, calendar: utc))
+        #expect(!ChatTranscript.groups(voice, second, calendar: utc))
+        #expect(!ChatTranscript.groups(photo, second, calendar: utc))
+        #expect(!ChatTranscript.groups(first, message("Ok", sender: "carter", at: second.time), calendar: utc))
+        #expect(!ChatTranscript.groups(nil, first, calendar: utc))
+        #expect(ChatTranscript.gap(grouped: true) < ChatTranscript.gap(grouped: false))
+    }
+
     private func calendar(offset: Int) -> Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: offset)!

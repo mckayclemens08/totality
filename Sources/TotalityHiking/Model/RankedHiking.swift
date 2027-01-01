@@ -56,6 +56,10 @@ public struct TimedClimb: Codable, Hashable, Sendable {
 struct NearbyTrailFilter {
     var difficulty: Difficulty?
     var timedOnly = false
+    var shortOnly = false
+    var offlineOnly = false
+    /// Under 5 miles.
+    static let shortMetres = 8_046.7
 
     struct Match: Identifiable {
         let trail: Trail
@@ -66,7 +70,9 @@ struct NearbyTrailFilter {
     func matches(_ nearby: [Trail], saved: [Trail]) -> [Match] {
         nearby.compactMap { trail in
             let kept = saved.first { $0.id == trail.id }
+            guard !offlineOnly || kept != nil else { return nil }
             var known = kept ?? trail
+            guard !shortOnly || known.metres < Self.shortMetres else { return nil }
             if known.profile == nil, trail.profile != nil {
                 known = trail
                 known.groupID = kept?.groupID ?? trail.groupID
@@ -380,6 +386,24 @@ public protocol HikeBoardService: Sendable {
 }
 
 public enum Season {
+    /// The day the current quarter is over, like "January 1".
+    public static func ends(_ now: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        var next = calendar.dateComponents([.year], from: now)
+        next.month = (calendar.component(.month, from: now) - 1) / 3 * 3 + 4
+        next.day = 1
+        guard let day = calendar.date(from: next) else { return "" }
+        var style = Date.FormatStyle.dateTime.month(.wide).day()
+        style.timeZone = calendar.timeZone
+        return day.formatted(style)
+    }
+
+    /// What people call the current quarter.
+    public static func name(_ now: Date) -> String {
+        ["winter", "spring", "summer", "fall"][(Int(current(now).suffix(1)) ?? 1) - 1]
+    }
+
     /// The current season's name on the server: a calendar quarter in UTC, like "2026-Q4".
     public static func current(_ now: Date) -> String {
         var calendar = Calendar(identifier: .gregorian)

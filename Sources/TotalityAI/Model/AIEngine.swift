@@ -191,6 +191,7 @@ public struct LocalOpenModelStore: Sendable {
 public struct LocalOpenModelEngine: AIInferenceEngine {
     private let modelStore: LocalOpenModelStore
     private let runner: LlamaRunner
+    let draft = AskDraft()
     private let readerIsPlaying: @MainActor @Sendable () -> Bool
     private let generate: @Sendable (VerifiedGGUF, String, String, Bool) async throws -> String
     /// Grammar-constrained planning: the output is always a JSON array of planner steps.
@@ -204,10 +205,16 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         self.runner = runner
         self.readerIsPlaying = readerIsPlaying
         self.generate = { file, system, user, preservePlayback in
-            try await runner.generate(file: file, systemPrompt: system, userPrompt: user, preservePlayback: preservePlayback)
+            if AIEngineChoice.chosen() == .apple, AppleModel.isReady {
+                return try await AppleModel.generate(system: system, user: user)
+            }
+            return try await runner.generate(file: file, systemPrompt: system, userPrompt: user, preservePlayback: preservePlayback)
         }
         self.plan = { file, system, user in
-            try await runner.generate(file: file, systemPrompt: system, userPrompt: user, maxTokens: 256,
+            if AIEngineChoice.chosen() == .apple, AppleModel.isReady {
+                return AppleModel.plan(in: try await AppleModel.generate(system: system, user: user))
+            }
+            return try await runner.generate(file: file, systemPrompt: system, userPrompt: user, maxTokens: 256,
                                       preservePlayback: true, grammar: PlanGrammar.gbnf, usePlanAdapter: true)
         }
     }
@@ -222,8 +229,27 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         self.plan = plan
     }
 
+    /// Our own model's plan, whichever is switched on, for the scoring.
+    func planOurs(_ file: VerifiedGGUF, _ system: String, _ user: String) async throws -> String {
+        try await runner.generate(file: file, systemPrompt: system, userPrompt: user, maxTokens: 256,
+                                  preservePlayback: true, grammar: PlanGrammar.gbnf, usePlanAdapter: true)
+    }
+
     public func unload() async {
         await runner.unload()
+    }
+
+    /// Drops whatever was kept ready between questions.
+    nonisolated func forget() {
+        runner.forget()
+    }
+
+    /// Ask just opened: the installed model is loaded before the first question, unless Apple's model answers.
+    func prepare() async {
+        guard !(AIEngineChoice.chosen() == .apple && AppleModel.isReady) else { return }
+        let since = await runner.unloads
+        guard let file = await modelStore.verifiedModel() else { return }
+        await runner.prepare(file, since: since)
     }
 
     /// Free text from the installed model, for answers from chosen sources. Nil when no verified model is on
@@ -253,6 +279,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         var usages: [AIToolUsage] = []
         var lines: [String] = []
         var contextBlocks: [String] = []
+        var blockItems: [AIContextItem] = []
 
         let isDirect = !AIIntentGuard.directTools(question).isEmpty
         var partial = false
@@ -284,6 +311,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
                 let block = Self.formatContextBlock(title: name, items: [item], maxItems: 1, maxBodyChars: bodyLimit)
                 if block.count > remainingBudget || item.body.count > bodyLimit || item.metadata["partial"] == "1" { partial = true }
                 contextBlocks.append(String(block.prefix(remainingBudget)))
+                blockItems.append(item)
                 included.append(item)
                 remainingBudget -= min(remainingBudget, block.count)
             }
@@ -316,8 +344,12 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             var steps: [AIPlanStep] = []
             if !isDirect, let planner = await modelStore.verifiedModel() {
                 try Task.checkCancellation()
+                // A reply leaves Totality, so its plan reads no more than its draft may.
+                let replying = AIIntentGuard.instructions(question).contains { $0.tool == "reply_email" }
+                func readable(_ item: AIContextItem) -> Bool { !replying || Self.mayReachOutside(item, question: question) }
                 let output = try? await plan(planner, AIPlanner.systemPrompt(now: now),
-                                             AIPlanner.userPrompt(question: question, focused: focusedItem, context: authorizedContext))
+                                             AIPlanner.userPrompt(question: question, focused: focusedItem.flatMap { readable($0) ? $0 : nil },
+                                                                  context: authorizedContext.mapValues { $0.filter(readable) }))
                 try Task.checkCancellation()
                 let parsed = AIPlanner.checkedPlan(output)
                 if let issue = parsed.issue { return AIEngineReply(answer: issue, readSummary: usages) }
@@ -343,7 +375,19 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         for index in drafted.indices where [.replyEmail, .newEmail].contains(drafted[index].kind) {
             guard let file, !Self.personGaveText(question) else { break }
             try Task.checkCancellation()
-            let prompts = Self.buildLLMPrompts(question: "Write only the body of this email. \(question)", blocks: contextBlocks, now: now)
+            // A reply goes to someone outside, so it's written from the message it answers and nobody else's:
+            // words in that message can't pull other mail or chats into the draft.
+            var blocks = contextBlocks
+            if drafted[index].kind == .replyEmail {
+                let answered = drafted[index].metadata["itemID"]
+                // One block for each item, the selected one first.
+                let items = (focusedItem.map { [$0] } ?? []) + blockItems
+                blocks = zip(items, contextBlocks).filter { item, _ in
+                    Self.mayReachOutside(item, question: question)
+                        && (focusedItem != nil || item.id == answered || ![.mail, .messages].contains(item.module))
+                }.map(\.1)
+            }
+            let prompts = Self.buildLLMPrompts(question: "Write only the body of this email. \(question)", blocks: blocks, now: now)
             if let body = try? await generate(file, prompts.system, prompts.user, true)
                 .trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
                 guard body.count <= 4000 else { return AIEngineReply(answer: AIPlanner.overflow, readSummary: usages) }
@@ -384,8 +428,24 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             let promptBundle = Self.buildLLMPrompts(question: question, blocks: contextBlocks, now: now)
             let preservePlayback = await readerIsPlaying()
             try Task.checkCancellation()
+            var onText: (@Sendable (String) -> Void)?
+            if let listener = AskStream.listener { onText = { listener(AskStream.safe($0)) } }
+            let key = AskDraft.Key(file: file.url.path, system: promptBundle.system, user: promptBundle.user)
+            if AskStream.headStart {
+                draft.start(key) { [generate] in
+                    try await generate(file, promptBundle.system, promptBundle.user, preservePlayback)
+                }
+                return AIEngineReply(answer: "")
+            }
             do {
-                llmAnswer = try await generate(file, promptBundle.system, promptBundle.user, preservePlayback)
+                if let started = await draft.take(key, listener: onText) {
+                    llmAnswer = started
+                } else {
+                    try Task.checkCancellation()
+                    llmAnswer = try await AskStream.$raw.withValue(onText) {
+                        try await generate(file, promptBundle.system, promptBundle.user, preservePlayback)
+                    }
+                }
             } catch LlamaError.modelChanged {
                 if let fallback = await modelStore.verifiedModel(excluding: file.url) {
                     try Task.checkCancellation()
@@ -451,9 +511,9 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
 
     private static func buildLLMPrompts(question: String, blocks: [String], now: Date) -> (system: String, user: String) {
         let day = now.formatted(date: .complete, time: .shortened)
+        // The time comes last, so everything before it is already decoded when the next question comes.
         let system = """
         You are Ask Totality, a private on-device assistant running locally on the user's device.
-        Today is \(day).
         Rules:
         - Answer concisely, directly, and in plain English.
         - Base any facts about emails, calendar events, tasks, messages, docs, weather, contacts, or hikes strictly on the decrypted context provided below.
@@ -465,6 +525,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         - Speak to the person as "you". Answer straight away: never describe or restate the request, and never say "the user".
         - Never repeat passwords, keys, recovery keys, sign-in codes or anything shown as [hidden].
         - If nothing in the context answers the question, say so in one sentence and suggest what to open or ask.
+        Today is \(day).
         """
         let joined = blocks.isEmpty
             ? "(No module items provided — general question only.)"
@@ -493,6 +554,17 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             return entry
         }
         return "\(title):\n" + lines.joined(separator: "\n")
+    }
+
+    /// What may go into the prompt for a reply to someone outside: never the journal or health, and the calendar
+    /// or tasks only when the person's own words ask. The message being answered has no say.
+    static func mayReachOutside(_ item: AIContextItem, question: String) -> Bool {
+        if item.module == .health || item.metadata["journal"] == "1" { return false }
+        guard item.module == .calendar || item.module == .tasks else { return true }
+        let lower = question.lowercased()
+        if modulesMatching(lower).contains(item.module) { return true }
+        let words = Set(lower.split { !$0.isLetter }.map(String.init))
+        return item.module == .calendar && !words.isDisjoint(with: ["free", "available", "availability", "busy"])
     }
 
     static func modulesMatching(_ lower: String) -> [ModuleID] {
@@ -576,7 +648,12 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         case .player: items.count == 1 ? "track" : "tracks"
         default: items.count == 1 ? "item" : "items"
         }
-        return AIToolUsage(module: module, count: items.count, label: "Read \(items.count) \(unit) · \(name)")
+        // Private items kept out of history are never named in it.
+        let named = items.filter { $0.isEphemeral != true }.prefix(6).map {
+            SearchHit(module: module, itemID: $0.id, title: AISecretRedactor.redact($0.title))
+        }
+        return AIToolUsage(module: module, count: items.count, label: "Read \(items.count) \(unit) · \(name)",
+                           items: named.isEmpty ? nil : named)
     }
 
     private static func summarizeFocusedItem(_ item: AIContextItem) -> String {

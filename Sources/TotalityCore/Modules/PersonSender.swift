@@ -14,6 +14,8 @@ public struct PersonSendResult: Equatable, Sendable {
     public var failed: Int
     /// The first thing that went wrong, in words for the person, or nil if everything went.
     public var problem: String?
+    /// How many of the failed ones may have gone all the same, so mustn't be sent again.
+    public var unconfirmed = 0
 
     public init(sent: Int = 0, failed: Int = 0, problem: String? = nil) {
         self.sent = sent

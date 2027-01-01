@@ -446,7 +446,7 @@ export async function articleCover(handle: string, id: string): Promise<Blob | u
   return res.blob();
 }
 
-export interface PublicPage { title: string; group_name: string; body: string; published_at: string; updated_at: string; handle: string }
+export interface PublicPage { title: string; group_name: string | null; body: string; published_at: string; updated_at: string; handle: string }
 export interface PublicFormRow { title: string; group_name: string; questions: unknown; accepting: boolean; handle: string }
 
 async function anonRpc(name: string, body: unknown): Promise<unknown> {
@@ -463,7 +463,7 @@ async function anonRpc(name: string, body: unknown): Promise<unknown> {
 export async function publicPage(slug: string): Promise<PublicPage | undefined> {
   const rows = await anonRpc("public_page", { p_slug: slug });
   const row = Array.isArray(rows) ? rows[0] : undefined;
-  return row && typeof row.title === "string" && typeof row.body === "string" && typeof row.group_name === "string"
+  return row && typeof row.title === "string" && typeof row.body === "string" && (row.group_name === null || typeof row.group_name === "string")
     && typeof row.published_at === "string" && typeof row.updated_at === "string" && typeof row.handle === "string"
     ? row as PublicPage : undefined;
 }

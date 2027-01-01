@@ -1,7 +1,7 @@
 import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdtemp, readdir, readFile, rm, stat, utimes } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -428,4 +428,91 @@ test('a password alone is refused once two-factor is on (docs/two-factor-securit
   assert.ok(accountFrom({ ...user, factors: [{ status: 'unverified' }] }, token({ aal: 'aal1' })), 'not finished setting up')
   assert.ok(accountFrom(on, token({ aal: 'aal2' })))
   for (const bad of [token({ aal: 'aal1' }), token({}), token(null), 'not-a-token', undefined]) assert.equal(accountFrom(on, bad), null, String(bad))
+})
+
+test('admin account deletion removes every blob, refuses bad secrets, and requires explicit ack (GAP-05)', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'totality-blobs-del-'))
+  const secret = 'b'.repeat(32)
+  const blobs = new Blobs(root)
+  const gate = new BlobGate({
+    checkSignIn: async () => null,
+    blobs,
+    limitFor: () => 1024 * 1024,
+    diskFree: async () => 40 * 1024 * 1024 * 1024,
+    deletionSecret: secret,
+  })
+  try {
+    const id = randomUUID()
+    await mkdir(blobs.folder(MCKAY.id), { recursive: true })
+    await writeFile(blobs.file(MCKAY.id, id, 'sealed'), Buffer.from('sealed-bytes'))
+    const denied = await gate.respond({ method: 'DELETE', path: `/blobs/admin/accounts/${MCKAY.id}`, headers: { authorization: 'Bearer wrong' } })
+    assert.equal(denied.status, 401)
+    const ok = await gate.respond({ method: 'DELETE', path: `/blobs/admin/accounts/${MCKAY.id}`, headers: { authorization: `Bearer ${secret}` } })
+    assert.equal(ok.status, 200)
+    assert.deepEqual(JSON.parse(ok.body.toString('utf8')), { deleted: true, store: 'blobs', account: MCKAY.id })
+    assert.equal((await gate.blobs.list(MCKAY.id)).length, 0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('deleted account rejects cached two-factor upload and finish requests (GAP-05 / D5)', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'totality-blobs-del-cache-'))
+  const secret = 'c'.repeat(32)
+  const aal2Token = `h.${Buffer.from(JSON.stringify({ aal: 'aal2' })).toString('base64url')}.s`
+  let authChecks = 0
+  const checkSignIn = rememberingSignIns(async () => {
+    authChecks += 1
+    return MCKAY
+  }, { seconds: 60 })
+  const blobs = new Blobs(root)
+  const gate = new BlobGate({
+    checkSignIn,
+    blobs,
+    limitFor: () => 1024 * 1024,
+    diskFree: async () => 40 * 1024 * 1024 * 1024,
+    deletionSecret: secret,
+  })
+  try {
+    const id = randomUUID()
+    // Warm the 60s two-factor session cache.
+    const first = await gate.respond({
+      method: 'PATCH',
+      path: `/blobs/${id}`,
+      headers: { authorization: `Bearer ${aal2Token}`, 'upload-offset': '0', 'content-length': '5' },
+      body: (async function* () { yield Buffer.from('hello') })(),
+    })
+    assert.equal(first.status, 204)
+    assert.equal(authChecks, 1)
+
+    // Delete account: must invalidate cached session and leave a tombstone.
+    const del = await gate.respond({
+      method: 'DELETE',
+      path: `/blobs/admin/accounts/${MCKAY.id}`,
+      headers: { authorization: `Bearer ${secret}` },
+    })
+    assert.equal(del.status, 200)
+
+    // Replayed upload and finish with the previously cached token must be refused and never recreate files.
+    const afterUpload = await gate.respond({
+      method: 'PATCH',
+      path: `/blobs/${randomUUID()}`,
+      headers: { authorization: `Bearer ${aal2Token}`, 'upload-offset': '0', 'content-length': '5' },
+      body: (async function* () { yield Buffer.from('again') })(),
+    })
+    assert.equal(afterUpload.status, 401)
+    assert.equal(authChecks, 2, 'cache entry must have been invalidated on deletion')
+
+    // Even if auth still returned the account (e.g. concurrent token race), the tombstone inside alone() blocks writes.
+    const afterFinish = await gate.respond({
+      method: 'POST',
+      path: `/blobs/${id}`,
+      headers: { authorization: `Bearer ${aal2Token}` },
+      body: (async function* () { yield Buffer.from(JSON.stringify({ size: 5, sha256: '0'.repeat(64) })) })(),
+    })
+    assert.equal(afterFinish.status, 401)
+    assert.equal((await gate.blobs.list(MCKAY.id)).length, 0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

@@ -34,3 +34,19 @@ verify_jwt = false
 # Gets someone back in without their authenticator. It checks the caller's session and signature itself.
 [functions.two-factor-reset]
 verify_jwt = false
+
+# Replaces a forgotten password, so nobody is signed in. It checks the recovery key's signature itself.
+[functions.password-reset]
+verify_jwt = false
+
+# Checks the caller's session token (for asymmetric JWT signing keys) or the cron secret itself, and runs with service_role.
+[functions.delete-account]
+verify_jwt = false
+
+# Checks the caller's session token itself (for asymmetric JWT signing keys) and the old recovery key's signature.
+[functions.replace-key-backup]
+verify_jwt = false
+
+# Hands out short-lived Cloudflare TURN relay passes for voice calls (D4 / GAP-04). Verifies caller session itself.
+[functions.turn-credentials]
+verify_jwt = false

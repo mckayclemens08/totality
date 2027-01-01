@@ -21,6 +21,9 @@ extension HikingModel {
     /// Saves ranked settings. Times already sent follow a change of audience.
     @discardableResult
     public func saveRanked(_ settings: RankedSettings) async -> RankedError? {
+        // Times take the audience with them, so off also means nobody else sees the ones already sent.
+        var settings = settings
+        if !settings.enabled { settings.audience = .onlyMe }
         guard let boards else { return .notSignedIn }
         do {
             try await boards.save(settings)
@@ -84,9 +87,13 @@ extension HikingModel {
     public func board(
         for trail: Trail, allTime: Bool, scope: BoardScope, groupOptedIn: Set<String> = []
     ) async throws -> [BoardEntry] {
+        #if DEBUG
+        if let debugBoard { return debugBoard }
+        #endif
         guard let boards else { throw BoardError.notSignedIn }
         guard let ref = TimedClimb.boardRef(trail) else { return [] }
-        let entries = try await boards.board(trailRef: ref, season: allTime ? nil : Season.current(now()), scope: scope)
+        // The server never hears of the group: everyone's times are read, and filtered here.
+        let entries = try await boards.board(trailRef: ref, season: allTime ? nil : Season.current(now()), scope: scope == .group ? .everyone : scope)
         if scope == .group {
             return GroupBoardFilter.filter(entries, optedInHandles: groupOptedIn)
         }
@@ -146,6 +153,9 @@ extension HikingModel {
     }
 
     static let rankedKey = "hiking.ranked"
+
+    /// Everything a board submission stores with the account: what `submit` sends, and the day it arrives.
+    static let boardSends = "the climb's time, distance and height gain, the trail, the season and the day sent"
 
     static func rankedError(_ error: any Error) -> RankedError {
         switch error as? BoardError {

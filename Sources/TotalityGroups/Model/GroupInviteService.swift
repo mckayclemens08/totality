@@ -659,6 +659,8 @@ public struct StoredCreatedInviteLink: Codable, Sendable, Equatable, Identifiabl
     public let createdAt: Date
     public var revokedAt: Date?
     public var originalURL: String?
+    /// Made by a version that sends it to the other admins. Older links stay where they were made.
+    public var shared: Bool?
 
     public init(
         id: String,
@@ -721,6 +723,9 @@ public struct PersistedJoinRequest: Codable, Sendable, Equatable, Identifiable {
     public var creatorHandle: String
     public let createdAt: Date
     public let expiresAt: Date
+    /// Join was pressed knowing it's the whole answer, so the invitation it brings is accepted for them. Nil for a request
+    /// from before Join meant that, and gone once they decline or are in.
+    public var joinsByItself: Bool?
 
     public init(
         id: String,
@@ -737,8 +742,10 @@ public struct PersistedJoinRequest: Codable, Sendable, Equatable, Identifiable {
         groupName: String,
         creatorHandle: String,
         createdAt: Date,
-        expiresAt: Date
+        expiresAt: Date,
+        joinsByItself: Bool? = nil
     ) {
+        self.joinsByItself = joinsByItself
         self.id = id
         self.linkId = linkId
         self.groupRoomId = groupRoomId
@@ -755,6 +762,9 @@ public struct PersistedJoinRequest: Codable, Sendable, Equatable, Identifiable {
         self.createdAt = createdAt
         self.expiresAt = expiresAt
     }
+
+    /// It reached the server and still stands. One that never got there can be sent again as it is.
+    var isSent: Bool { status != "staged" && status != "cancelled" && status != "expired" }
 
     public var isTerminal: Bool {
         status == "completed" || status == "cancelled" || status == "expired"

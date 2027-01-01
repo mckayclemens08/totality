@@ -27,7 +27,8 @@ enum ReminderPlanner {
 
     static func planning(
         for events: [CalendarEvent], now: Date, display: Calendar, allDayMinute: Int = allDayMinute,
-        device: [DeviceEvent] = [], deviceAlerts: [String: [Int]] = [:]
+        device: [DeviceEvent] = [], deviceAlerts: [String: [Int]] = [:],
+        googleDefaults: CalendarAlertDefaults? = nil, silenced: Set<String> = []
     ) -> ReminderPlan {
         let first = CalendarDay(now, in: display)
         let last = first.adding(days: horizonDays, in: display)
@@ -56,16 +57,19 @@ enum ReminderPlanner {
 
         for event in events where !event.alerts.isEmpty {
             for occurrence in event.occurrences(from: first, through: last, in: display) {
-                add(event.id.uuidString, openItem: occurrence.id, title: event.displayTitle, start: occurrence.start,
+                // Canonical `own-` prefix matches CalendarEntry.id (alerts-check.md cause 5).
+                add(event.id.uuidString, openItem: "own-" + occurrence.id, title: event.displayTitle, start: occurrence.start,
                     day: event.isAllDay ? CalendarDay(occurrence.start, in: event.ownCalendar) : nil, minutes: event.alerts)
             }
         }
-        // Google's events: alerts kept on this iPhone only, never sent to Google.
+        // Google's events: alerts kept sealed and synced across Totality devices, never sent to Google.
         var gmt = Calendar(identifier: .gregorian)
         gmt.timeZone = .gmt
         for event in device {
-            guard case .google = event.origin, let list = deviceAlerts[event.id], !list.isEmpty else { continue }
-            add(event.id, openItem: nil, title: event.title.isEmpty ? "Untitled event" : event.title, start: event.start,
+            guard case .google = event.origin else { continue }
+            let list = deviceAlerts[event.id] ?? (silenced.contains(event.id) ? [] : googleDefaults?.defaults(allDay: event.isAllDay) ?? [])
+            guard !list.isEmpty else { continue }
+            add(event.id, openItem: "device-\(event.id)-\(Int(event.start.timeIntervalSince1970))", title: event.title.isEmpty ? "Untitled event" : event.title, start: event.start,
                 day: event.isAllDay ? CalendarDay(event.start, in: gmt) : nil, minutes: list)
         }
         let sorted = planned.sorted { ($0.fireDate, $0.id) < ($1.fireDate, $1.id) }

@@ -25,13 +25,12 @@ struct ReaderTrashView: View {
                 ReaderMessage(systemImage: "trash", title: "Nothing here")
             } else {
                 List {
-                    Text("Items stay here for 30 days, then they're gone for good. A folder brings back what was inside it.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .padding(.bottom, Space.s3)
-                        .bareListRow()
                     ForEach(model.trash) { entry in
-                        ReaderRow(item: entry.item, snippet: Self.left(entry))
+                        HStack(spacing: Space.s2) {
+                            ReaderRow(item: entry.item, snippet: Self.left(entry))
+                            HeaderPill("Restore") { restore(entry) }
+                                .accessibilityLabel("Restore \(entry.item.displayTitle)")
+                        }
                             .glassGroupRow(GlassGroupPosition(entry, in: model.trash))
                             .swipeActions(edge: .leading) {
                                 Button("Restore", systemImage: "arrow.uturn.backward") { restore(entry) }
@@ -45,6 +44,9 @@ struct ReaderTrashView: View {
                                 Button("Delete permanently", systemImage: "trash", role: .destructive) { deleting = entry.item }
                             }
                     }
+                    HeaderPill("Delete all for good", expands: true, isDestructive: true) { confirmingEmpty = true }
+                        .padding(.top, Space.s3)
+                        .bareListRow()
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
@@ -52,9 +54,7 @@ struct ReaderTrashView: View {
         }
         .background(Backdrop())
         .pageHeader(onBack: { dismiss() }) {
-            ModuleHeader("Recently deleted", backTitle: "Back", onBack: { dismiss() }) {
-                if !model.trash.isEmpty { HeaderPill("Empty", isDestructive: true) { confirmingEmpty = true } }
-            }
+            ModuleHeader("Recently Deleted", backTitle: "Back", onBack: { dismiss() })
         }
         .confirmationDialog("Permanently delete everything in Recently deleted?", isPresented: $confirmingEmpty, titleVisibility: .visible) {
             Button("Delete permanently", role: .destructive) {

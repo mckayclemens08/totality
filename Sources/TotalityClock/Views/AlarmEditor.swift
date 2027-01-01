@@ -3,61 +3,65 @@ import TotalityCore
 import UniformTypeIdentifiers
 import TotalityUI
 
-/// One alarm's time, label, days, snooze and sound.
+/// One alarm's time, days, date, name, sound and snooze. Leaving asks only when something changed.
 struct AlarmEditor: View {
     let model: ClockModel
     let isNew: Bool
     let onDone: () -> Void
-    private let originalLabel: String
+    private let original: ClockAlarm
+    private let asksAtOnce: Bool
     @State private var alarm: ClockAlarm
     @State private var time: Date
     @State private var editingTime = false
-    @State private var editingBedtime = false
-    @State private var confirmingDelete = false
-    @State private var confirmsDiscard = false
+    @State private var editingDate = false
+    @State private var asking = false
+    @State private var leaving = false
 
-    private var hasLabelChanges: Bool { alarm.label != originalLabel }
-
-    init(model: ClockModel, alarm: ClockAlarm, isNew: Bool, onDone: @escaping () -> Void) {
+    init(model: ClockModel, alarm: ClockAlarm, isNew: Bool, changedFrom: ClockAlarm? = nil, onDone: @escaping () -> Void) {
         self.model = model
         self.isNew = isNew
         self.onDone = onDone
-        originalLabel = alarm.label
+        original = changedFrom ?? alarm
+        asksAtOnce = changedFrom != nil
         _alarm = State(initialValue: alarm)
         _time = State(initialValue: alarm.date ?? timeDate(hour: alarm.hour, minute: alarm.minute, calendar: model.calendar))
     }
+
+    private var updatedAlarm: ClockAlarm { alarm.retimed(to: time, in: model.calendar) }
+    private var isChanged: Bool { updatedAlarm.isEdited(from: original, in: model.calendar) }
 
     var body: some View {
         let theme = Theme.current
         NavigationStack {
             VStack(spacing: 0) {
-                ModuleHeader(isNew ? "New alarm" : "Edit alarm", backTitle: "Cancel", onBack: { if hasLabelChanges { confirmsDiscard = true } else { onDone() } }) {
-                    HeaderPill("Save", isProminent: true, action: save)
+                ModuleHeader(isNew ? "New alarm" : "Alarm", backTitle: "Back", onBack: leave) {
+                    HeaderButton("Save", systemImage: "checkmark", action: save)
                 }
                 .padding(.horizontal, Space.s4)
-                .padding(.top, Space.s2)
+                .headerTop()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: Space.s3) {
-                        timeCard
+                    VStack(spacing: Space.s3) {
+                        bigTime
                         if alarm.date == nil {
-                            GlassGroup {
-                                VStack(alignment: .leading, spacing: Space.s2) {
-                                    SectionLabel("Repeat")
-                                    WeekdayPicker(days: $alarm.weekdays, calendar: model.calendar)
-                                }
-                                .padding(.vertical, Space.s2)
-                            }
+                            WeekdayPicker(days: $alarm.weekdays, calendar: model.calendar)
+                        }
+                        if !isNew, model.failed.contains(alarm.id) {
+                            Label("Not set. iOS didn't take this alarm.", systemImage: "exclamationmark.triangle.fill")
+                                .font(Typeface.caption.weight(.semibold))
+                                .foregroundStyle(theme.danger.color)
                         }
                         settings
+                        Text("Your name for it shows on the Lock Screen.")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
                         if let source = alarm.source {
                             AlarmSourceRow(model: model, source: source, onOpened: onDone)
                         }
                         if !isNew {
-                            HeaderPill("Delete alarm…", expands: true) { confirmingDelete = true }
-                                .confirmsPermanentDelete("Delete this alarm?", isPresented: $confirmingDelete) {
-                                    Task { await model.deleteAlarm(alarm.id) }
-                                    onDone()
-                                }
+                            HeaderPill("Delete alarm", expands: true, isDestructive: true) {
+                                Task { await model.deleteAlarm(alarm.id) }
+                                onDone()
+                            }
                         }
                     }
                     .padding(Space.s4)
@@ -65,105 +69,173 @@ struct AlarmEditor: View {
                 .topScrollFade()
             }
             .background(Backdrop())
+            .sheetFitsContent()
             #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
             #endif
         }
-        .interactiveDismissDisabled(hasLabelChanges)
-        .confirmationDialog("Discard changes to the alarm?", isPresented: $confirmsDiscard, titleVisibility: .visible) {
-            Button("Discard changes", role: .destructive, action: onDone)
-            Button("Cancel", role: .cancel) {}
-        }
+        .interactiveDismissDisabled(isChanged)
+        .onAppear { if asksAtOnce { asking = true } }
+        .sheet(isPresented: $asking, onDismiss: { if leaving { onDone() } }) { question }
         .sheet(isPresented: $editingTime) {
-            picker
+            VStack(spacing: Space.s3) {
+                picker
+                ringsIn
+            }
                 .padding(Space.s4)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .sheetHeader("Alarm time", onClose: { editingTime = false })
-                .background(Backdrop())
-            .halfSheet()
+                .halfSheet()
         }
-        .sheet(isPresented: $editingBedtime) {
-            BedtimeSheet(model: model, sleep: model.device.sleep) { editingBedtime = false }
+        .sheet(isPresented: $editingDate) {
+            VStack(spacing: Space.s3) {
+                DateTimeField("Rings once on", selection: Binding(get: { alarm.date ?? nextDay }, set: choose), in: Date()..., displayedComponents: .date)
+                    .font(Typeface.body)
+                    .itemCard()
+                if alarm.date != nil {
+                    ClockButton(title: "No date") {
+                        alarm.date = nil
+                        editingDate = false
+                    }
+                } else {
+                    ClockButton(title: "Use this date", isProminent: true) {
+                        choose(nextDay)
+                        editingDate = false
+                    }
+                }
+            }
+            .padding(Space.s4)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .sheetHeader("Date instead", onClose: { editingDate = false })
+            .halfSheet()
         }
         .tint(theme.accent.color)
     }
 
-    private var timeCard: some View {
+    /// The soonest day this time is still ahead.
+    private var nextDay: Date {
+        let plain = alarm.retimed(to: time, in: model.calendar)
+        return ClockMath.nextFire(of: ClockAlarm(hour: plain.hour, minute: plain.minute), after: model.now, in: model.calendar) ?? model.now
+    }
+
+    private func choose(_ day: Date) {
+        let parts = model.calendar.dateComponents([.hour, .minute], from: time)
+        time = model.calendar.date(bySettingHour: parts.hour ?? 7, minute: parts.minute ?? 0, second: 0, of: day) ?? day
+        alarm.date = time
+    }
+
+    private var bigTime: some View {
         let theme = Theme.current
-        let alarm = updatedAlarm
-        let parts = timeParts(hour: alarm.hour, minute: alarm.minute, calendar: model.calendar)
-        let now = model.now
-        let next = ClockMath.nextFire(of: alarm, after: now, in: model.calendar)
+        let shown = updatedAlarm
+        let parts = timeParts(hour: shown.hour, minute: shown.minute, calendar: model.calendar)
         return Button { editingTime = true } label: {
-            VStack(spacing: Space.s2) {
-                HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-                    Text(parts.time).font(Typeface.heroNumber).monospacedDigit().lineLimit(1).minimumScaleFactor(0.4)
-                    if !parts.suffix.isEmpty {
-                        Text(parts.suffix.uppercased()).font(Typeface.title)
-                    }
+            VStack(spacing: Space.s1) {
+                Text(parts.time).font(Typeface.heroNumber).monospacedDigit().lineLimit(1).minimumScaleFactor(0.4)
+                    .foregroundStyle(theme.textPrimary.color)
+                if !parts.suffix.isEmpty {
+                    Text(parts.suffix.uppercased()).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
                 }
-                .foregroundStyle(theme.textPrimary.color)
-                Text(next.map { "Rings \(ClockMath.until($0, from: now))" } ?? "Choose when this alarm rings")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
+                ringsIn
             }
-            .padding(Space.s4)
             .frame(maxWidth: .infinity)
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+            .padding(.vertical, Space.s3)
+            .contentShape(Rectangle())
         }
         .buttonStyle(SoftPress())
         .accessibilityHint("Change the alarm time")
     }
 
-    private var settings: some View {
-        let theme = Theme.current
-        let sleep = model.device.sleep
-        let bed = timeParts(hour: sleep.bedHour, minute: sleep.bedMinute, calendar: model.calendar)
-        let bedtime = bed.suffix.isEmpty ? bed.time : "\(bed.time) \(bed.suffix)"
-        return GlassGroup {
-            VStack(spacing: Space.s1) {
-                HStack(spacing: Space.s2) {
-                    Text("Label")
-                    Spacer(minLength: Space.s2)
-                    TextField("Alarm name", text: $alarm.label, prompt: .prompt("Alarm name"))
-                        .multilineTextAlignment(.trailing)
-                        .raisedField()
-                        .accessibilityHint("Shown on your Lock Screen when the alarm rings")
-                }
-                NavigationLink {
-                    SoundPicker(model: model, sound: $alarm.sound)
-                } label: {
-                    settingRow("Sound", value: model.soundName(alarm.sound))
-                }
-                if model.ringsAsAlarm {
-                    Toggle("Snooze", isOn: $alarm.snoozes)
-                        .accessibilityHint("Snoozes for nine minutes")
-                }
-                Button { editingBedtime = true } label: {
-                    settingRow("Bedtime reminder", value: sleep.isOn ? bedtime : "Off")
-                }
-                .buttonStyle(SoftPress())
+    private var switchedOn: ClockAlarm {
+        var shown = updatedAlarm
+        shown.isOn = true
+        return shown
+    }
+
+    /// How long until the time on screen rings, kept up with the minute.
+    private var ringsIn: some View {
+        TimelineView(.everyMinute) { _ in
+            if let next = ClockMath.nextFire(of: switchedOn, after: model.now, in: model.calendar) {
+                Text("Rings \(ClockMath.until(next, from: model.now))")
+                    .font(Typeface.caption)
+                    .foregroundStyle(Theme.current.textSecondary.color)
             }
-            .font(Typeface.tileRow)
-            .foregroundStyle(theme.textPrimary.color)
-            .padding(.vertical, Space.s2)
         }
     }
 
-    private func settingRow(_ label: String, value: String) -> some View {
-        HStack(spacing: Space.s2) {
-            Text(label)
-            Spacer(minLength: Space.s2)
-            Text(value).foregroundStyle(Theme.current.textSecondary.color)
+    private var settings: some View {
+        let theme = Theme.current
+        return GlassGroup {
+            VStack(spacing: 0) {
+                Button { editingDate = true } label: {
+                    ClockValueRow(label: "Date instead", value: alarm.date.map { $0.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)) } ?? "None")
+                }
+                .buttonStyle(SoftPress())
+                Divider()
+                HStack(spacing: Space.s2) {
+                    Text("Name")
+                    Spacer(minLength: Space.s2)
+                    TextField("Alarm name", text: $alarm.label, prompt: .prompt("Alarm name"))
+                        .multilineTextAlignment(.trailing)
+                        .font(Typeface.tileDetail)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .accessibilityHint("Shown on your Lock Screen when the alarm rings")
+                }
+                .frame(minHeight: Metric.headerButton)
+                .padding(.vertical, Space.s1)
+                Divider()
+                NavigationLink {
+                    SoundPicker(model: model, sound: $alarm.sound)
+                } label: {
+                    ClockValueRow(label: "Sound", value: model.soundName(alarm.sound))
+                }
+                if model.ringsAsAlarm {
+                    Divider()
+                    Toggle("Snooze", isOn: $alarm.snoozes)
+                        .frame(minHeight: Metric.headerButton)
+                        .padding(.vertical, Space.s1)
+                        .accessibilityHint("Snoozes for nine minutes")
+                }
+            }
+            .font(Typeface.tileRow)
+            .foregroundStyle(theme.textPrimary.color)
         }
-        .frame(minHeight: Metric.headerButton)
-        .contentShape(Rectangle())
+    }
+
+    /// Asked on the way out, when something changed.
+    private var question: some View {
+        let theme = Theme.current
+        var retimedOnly = original
+        retimedOnly.hour = updatedAlarm.hour
+        retimedOnly.minute = updatedAlarm.minute
+        retimedOnly.date = updatedAlarm.date
+        let isTime = retimedOnly == updatedAlarm && (original.hour, original.minute) != (updatedAlarm.hour, updatedAlarm.minute)
+        let parts = timeParts(hour: updatedAlarm.hour, minute: updatedAlarm.minute, calendar: model.calendar)
+        return VStack(spacing: Space.s3) {
+            if isTime {
+                Text("You changed it to \(parts.time).")
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .padding(.bottom, Space.s3)
+            }
+            ClockButton(title: "Keep", isProminent: true) {
+                Task { [saved = updatedAlarm] in await model.save(saved) }
+                leaving = true
+                asking = false
+            }
+            ClockButton(title: "Throw away") {
+                leaving = true
+                asking = false
+            }
+        }
+        .padding(Space.s4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .sheetHeader(isTime ? "Keep the new time?" : "Keep your changes?", onClose: { asking = false })
+        .halfSheet()
     }
 
     @ViewBuilder private var picker: some View {
         if alarm.date != nil {
-            DateTimeField("Rings once", selection: $time, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+            DateTimeField("Rings once", selection: Binding(get: { time }, set: { time = $0; alarm.date = $0 }), in: Date()..., displayedComponents: [.date, .hourAndMinute])
                 .font(Typeface.body)
                 .itemCard()
         } else {
@@ -174,14 +246,8 @@ struct AlarmEditor: View {
         }
     }
 
-    private var updatedAlarm: ClockAlarm {
-        var saved = alarm
-        let parts = model.calendar.dateComponents([.hour, .minute], from: time)
-        saved.hour = parts.hour ?? saved.hour
-        saved.minute = parts.minute ?? saved.minute
-        if saved.date != nil { saved.date = time }
-        saved.isOn = true
-        return saved
+    private func leave() {
+        if isChanged { asking = true } else { onDone() }
     }
 
     private func save() {
@@ -263,6 +329,9 @@ struct BedtimeSheet: View {
     @State private var sleep: SleepSchedule
     @State private var bed: Date
     @State private var wake: Date
+    @State private var editing: Part?
+
+    private enum Part { case bed, up }
 
     init(model: ClockModel, sleep: SleepSchedule, onDone: @escaping () -> Void) {
         self.model = model
@@ -274,63 +343,66 @@ struct BedtimeSheet: View {
 
     var body: some View {
         let theme = Theme.current
-        let current = updated
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    Toggle("Bedtime and wake-up", isOn: $sleep.isOn)
-                        .font(Typeface.headline)
-                        .tint(theme.accent.color)
-                        .itemCard()
-                    VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                        Text("Sleep").font(Typeface.caption.weight(.semibold)).foregroundStyle(theme.textSecondary.color)
-                        Text(ClockMath.length(current.sleepMinutes * 60))
-                            .font(Typeface.title.weight(.bold))
-                            .foregroundStyle(theme.textPrimary.color)
+                VStack(spacing: Space.s3) {
+                    HStack(spacing: Space.s3) {
+                        card("Bed", .bed, bed)
+                        card("Up", .up, wake)
                     }
-                    .itemCard()
-                    VStack(spacing: Space.s3) {
-                        DateTimeField("Bedtime", selection: $bed, displayedComponents: .hourAndMinute)
-                        DateTimeField("Wake up", selection: $wake, displayedComponents: .hourAndMinute)
+                    if let editing {
+                        DateTimeField(editing == .bed ? "Bedtime" : "Wake up", selection: editing == .bed ? $bed : $wake, displayedComponents: .hourAndMinute)
+                            .font(Typeface.body)
+                            .itemCard()
                     }
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .itemCard()
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        SectionLabel("Wake-up days")
-                        WeekdayPicker(days: $sleep.weekdays, calendar: model.calendar)
-                    }
-                    VStack(spacing: Space.s3) {
-                        PickerRow("Remind me before bed", selection: $sleep.remindMinutes) {
-                            ForEach([0, 15, 30, 45, 60], id: \.self) { minutes in
-                                Text(minutes == 0 ? "At bedtime" : "\(minutes) min").tag(minutes)
+                    GlassGroup {
+                        VStack(spacing: 0) {
+                            ClockValueRow(label: "Sleep", value: ClockMath.length(updated.sleepMinutes * 60))
+                                .accessibilityElement(children: .combine)
+                            Divider()
+                            Toggle("On", isOn: $sleep.isOn)
+                                .frame(minHeight: Metric.headerButton)
+                                .padding(.vertical, Space.s1)
+                            Divider()
+                            Toggle("Every day", isOn: Binding(
+                                get: { sleep.weekdays.count == 7 },
+                                set: { sleep.weekdays = $0 ? Set(1...7) : [2, 3, 4, 5, 6] }
+                            ))
+                            .frame(minHeight: Metric.headerButton)
+                            .padding(.vertical, Space.s1)
+                            if sleep.weekdays.count != 7 {
+                                WeekdayPicker(days: $sleep.weekdays, calendar: model.calendar)
+                                    .padding(.bottom, Space.s2)
+                            }
+                            Divider()
+                            PickerRow("Remind me", selection: $sleep.remindMinutes) {
+                                ForEach([0, 15, 30, 45, 60], id: \.self) { minutes in
+                                    Text(minutes == 0 ? "At bedtime" : "\(minutes) min before").tag(minutes)
+                                }
+                            }
+                            .frame(minHeight: Metric.headerButton)
+                            .padding(.vertical, Space.s1)
+                            Divider()
+                            NavigationLink {
+                                SoundPicker(model: model, sound: $sleep.sound)
+                            } label: {
+                                ClockValueRow(label: "Wake-up sound", value: model.soundName(sleep.sound))
                             }
                         }
-                        NavigationLink {
-                            SoundPicker(model: model, sound: $sleep.sound)
-                        } label: {
-                            HStack(spacing: Space.s2) {
-                                Text("Wake-up sound").foregroundStyle(theme.textPrimary.color)
-                                Spacer()
-                                Text(model.soundName(sleep.sound)).foregroundStyle(theme.textSecondary.color)
-                                Image(systemName: "chevron.right").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                            }
-                        }
+                        .font(Typeface.tileRow)
+                        .foregroundStyle(theme.textPrimary.color)
                     }
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .itemCard()
                     Text(model.ringsAsAlarm
                          ? "The wake-up rings as an alarm. The bedtime reminder is a notification, so the silent switch mutes it."
                          : "On \(SystemAlarms.systemName) the wake-up and the bedtime reminder both come as notifications, which the silent switch mutes.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .sheetHeader("Bedtime", close: "Cancel", onClose: onDone) {
-                HeaderPill("Save", isProminent: true) {
+            .sheetHeader("Bedtime", onClose: onDone) {
+                HeaderButton("Save", systemImage: "checkmark") {
                     let saved = updated
                     Task { await model.save(saved) }
                     onDone()
@@ -338,6 +410,24 @@ struct BedtimeSheet: View {
             }
         }
         .tint(theme.accent.color)
+        .halfSheet()
+    }
+
+    private func card(_ title: String, _ part: Part, _ date: Date) -> some View {
+        let theme = Theme.current
+        let clock = model.calendar.dateComponents([.hour, .minute], from: date)
+        let parts = timeParts(hour: clock.hour ?? 0, minute: clock.minute ?? 0, calendar: model.calendar)
+        return Button { editing = editing == part ? nil : part } label: {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                Text(title).font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color)
+                Text(parts.time).font(Typeface.number).monospacedDigit().foregroundStyle(theme.textPrimary.color)
+            }
+            .padding(Space.s4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityLabel("\(title) \(parts.time) \(parts.suffix)")
     }
 
     private var updated: SleepSchedule {

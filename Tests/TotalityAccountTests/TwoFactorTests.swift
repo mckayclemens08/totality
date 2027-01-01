@@ -203,8 +203,16 @@ struct TwoFactorModelTests {
         #expect(await parts.backups.stored == stored)
     }
 
-    @Test func withoutARecoveryKeyItAsksForOneAndMakesNothing() async throws {
+    @Test func withoutARecoveryKeyItMakesOneAndGoesOn() async throws {
         let parts = try await made(hasBackup: false)
+        await parts.model.turnOn()
+        guard case .scan = parts.model.step else { Issue.record("Not on the authenticator's key"); return }
+        #expect(await parts.backups.stored != nil)
+    }
+
+    @Test func whenNoRecoveryKeyCanBeMadeItAsksForOneAndTurnsNothingOn() async throws {
+        let parts = try await made(hasBackup: false)
+        await parts.backups.fail(save: .offline)
         await parts.model.turnOn()
         #expect(parts.model.step == .makeRecoveryKey)
         #expect(await parts.server.made == 0)
@@ -285,6 +293,27 @@ struct TwoFactorModelTests {
         #expect(parts.model.step == .status)
     }
 
+    @Test func setupFormRequiresSixDigitsAndTheCurrentSetup() async throws {
+        let parts = try await made()
+        let setup = try await scan(parts)
+        #expect(parts.model.setupActionTitle == "Turn on")
+        await parts.model.submitSetupCode("123", for: setup)
+        #expect(parts.model.step == .scan(setup))
+        await parts.model.submitSetupCode(FakeTwoFactorServer.goodCode, for: setup)
+        #expect(parts.model.statusLabel == "On")
+        #expect(parts.model.step == .status)
+    }
+
+    @Test func becomingAManagerDuringConfirmationKeepsTwoFactorOn() async throws {
+        let parts = try await made(isOn: true)
+        parts.model.ask(for: .turnOff)
+        #expect(parts.model.step == .currentCode(.turnOff))
+        parts.model.managedPublicGroup = { "Trail Crew" }
+        await parts.model.enterCurrentCode(FakeTwoFactorServer.goodCode)
+        #expect(parts.model.step == .status)
+        #expect(await parts.server.confirmed == ["first"])
+    }
+
     @Test func turningItOffNeedsACode() async throws {
         let parts = try await made(isOn: true)
         parts.model.ask(for: .turnOff)
@@ -295,6 +324,19 @@ struct TwoFactorModelTests {
         await parts.model.enterCurrentCode(FakeTwoFactorServer.goodCode)
         #expect(parts.model.phase == .off)
         #expect(await parts.server.confirmed.isEmpty)
+    }
+
+    @Test func accountMoveShortcutRequiresRecoveryAndCurrentCode() async throws {
+        let parts = try await made(isOn: true)
+        await parts.model.openFromAccount(startsMove: true)
+        #expect(parts.model.step == .enterRecoveryKey)
+        await parts.model.enterRecoveryKey(parts.recovery.encoded)
+        #expect(parts.model.step == .currentCode(.move))
+        #expect(await parts.server.made == 0)
+        let off = try await made(isOn: false)
+        await off.model.openFromAccount(startsMove: true)
+        #expect(off.model.step == .status)
+        #expect(await off.server.made == 0)
     }
 
     @Test func movingNeedsACodeAndEndsTheOldAuthenticator() async throws {
@@ -315,6 +357,7 @@ struct TwoFactorModelTests {
         await parts.model.enterCurrentCode("111111")
         #expect(await parts.server.made == 0)
         await parts.model.enterCurrentCode(FakeTwoFactorServer.goodCode)
+        #expect(parts.model.setupActionTitle == "Move to this app")
         parts.model.next()
     }
 

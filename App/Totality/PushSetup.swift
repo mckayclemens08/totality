@@ -43,23 +43,24 @@ final class PushSetup {
         #if canImport(MatrixRustSDK) && canImport(WebRTC)
         CallRinger.shared.start()
         #endif
-        if let device = Self.device { Task { await refreshDevice(device) } }
+        if let device = Self.device { Task { await refreshDevice(device, force: true) } }
     }
 
     func registered(_ device: Data) {
         Self.device = device
-        Task { await refreshDevice(device) }
+        Task { await refreshDevice(device, force: true) }
     }
 
-    private func refreshDevice(_ device: Data) async {
+    private func refreshDevice(_ device: Data, force: Bool = false) async {
         #if canImport(MatrixRustSDK)
         if let matrix = MatrixMessagesService.latest {
-            await matrix.setPusher(device: device)
+            await matrix.setPusher(device: device, force: force)
             return
         }
         #endif
         guard let token = AccountSetup.searchToken else { return }
-        if (try? await PushClient(token: token).register(device: device, sandbox: PushClient.isSandbox)) != nil {
+        let registration = await AccountSetup.accountID?().map { PushRegistration.ensure(account: $0, token: device).id }
+        if (try? await PushClient(token: token).register(device: device, sandbox: PushClient.isSandbox, registration: registration)) != nil {
             SharedContainer.showsVisibleAlerts = true
         }
     }
@@ -67,7 +68,8 @@ final class PushSetup {
     func registerMatrixDevice(_ device: Data, for account: String) async throws {
         guard let token = AccountSetup.searchToken, await AccountSetup.accountID?() == account,
               Self.device == device else { throw CancellationError() }
-        try await PushClient(token: token).register(device: device, sandbox: PushClient.isSandbox)
+        let registration = PushRegistration.ensure(account: account, token: device).id
+        try await PushClient(token: token).register(device: device, sandbox: PushClient.isSandbox, registration: registration)
         guard await AccountSetup.accountID?() == account, Self.device == device else { throw CancellationError() }
         SharedContainer.showsVisibleAlerts = true
     }
@@ -79,6 +81,7 @@ final class PushSetup {
         SharedContainer.account = nil
         SharedContainer.showsVisibleAlerts = false
         SharedContainer.matrixPusherActive = false
+        PushRegistration.clear()
         UIApplication.shared.unregisterForRemoteNotifications()
         var jobs: [@MainActor () async -> Void] = []
         #if canImport(MatrixRustSDK) && canImport(WebRTC)
@@ -107,13 +110,8 @@ final class PushSetup {
         start()
     }
 
-    /// The watches renew, and notifications are asked for the first time there's something to show.
+    /// The watches renew. This runs in the background, so it never asks for anything.
     func renew() async {
-        guard GmailPushSettings.shared.isOn, Self.plan() != nil else {
-            await keepWatching?()
-            return
-        }
-        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
         await keepWatching?()
     }
 
@@ -127,6 +125,8 @@ final class PushSetup {
             try? await Task.sleep(for: .milliseconds(100))
         }
         let posted = await hub.collect()
+        // Renew pusher on wake so a previous-key silent wake rotates cleanly onto the new server key.
+        if let device = Self.device { await refreshDevice(device, force: true) }
         if GmailPushSettings.shared.isOn { await keepWatching?() }
         return posted > 0 ? .newData : .noData
     }

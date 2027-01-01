@@ -59,6 +59,15 @@ enum ContentSetup {
         SignedInAccount.shared.id.map { "app.totality.account.\($0)" } ?? "app.totality.signed-out"
     }
 
+    /// Reads an already-saved HomeSnapshot for `account` off the main actor without creating keys or running migration.
+    /// Used alongside `followAccount` so disk reads overlap account setup (HOME-17 / Closing 35, 47).
+    nonisolated static func existingHomeSnapshot(for account: String) async -> HomeSnapshot? {
+        let keyStore = AccountKeyStore(KeychainKeyStore(), account: account)
+        guard let rootKey = try? ContentRootKey.loadExisting(in: keyStore) else { return nil }
+        let store = SavedSnapshotStore.encrypted(rootKey: rootKey, account: account)
+        return await store.load(HomeSnapshot.self, key: HomeSnapshot.key)
+    }
+
     /// Moves an install from before content was per account to its owner, then opens `account`'s space.
     /// Runs before anything reads content, so an account's key is never made beside data still waiting
     /// to move. The owner is whoever the device's key was claimed for, never simply whoever is here.
@@ -116,6 +125,13 @@ enum ContentSetup {
         }
     }
 
+    /// Kept songs are downloads, so they go when their account signs out.
+    static func removeKeptSongs(for account: String) {
+        guard let shared = try? sharedBase() else { return }
+        let folder = AccountDataMigration.folder(for: account, in: shared).appendingPathComponent("Music", isDirectory: true)
+        if let store = try? FileBlobStore(directory: folder) { MusicVault.removeAllKeptAudio(in: store) }
+    }
+
     private static func stores() throws -> (
         reader: FileBlobStore, calendar: FileBlobStore, web: FileBlobStore, mail: FileBlobStore, photos: FileBlobStore,
         googleCalendar: FileBlobStore, googleDrive: FileBlobStore, tasks: FileBlobStore, home: FileBlobStore,
@@ -144,7 +160,7 @@ enum ContentSetup {
             try FileBlobStore(directory: base.appendingPathComponent("Clock", isDirectory: true)),
             // Contacts' cards, one sealed blob each, which sync.
             try FileBlobStore(directory: base.appendingPathComponent("Contacts", isDirectory: true)),
-            // Hikes, saved trails and the nearby list, sealed. Never synced in v1 (issue 240).
+            // Hikes, saved trails, groups and templates sync sealed; nearby cache and active draft stay local.
             try FileBlobStore(directory: base.appendingPathComponent("Hiking", isDirectory: true)),
             // Ask Totality grants, activity log and local memory, sealed on device (issue 252).
             try FileBlobStore(directory: base.appendingPathComponent("AI", isDirectory: true)),
@@ -176,18 +192,20 @@ enum ContentSetup {
         return ContentKeyRing(keys: try keys(KeychainKeyStore()), areas: [
             SealedArea(files: stores.reader, purposes: ReaderVault.sealedPurposes, chunked: ReaderVault.chunkedPurposes),
             SealedArea(store: stores.calendar, purposes: CalendarVault.sealedPurposes),
+            SealedArea(store: stores.calendar, purposes: GoogleEventAlertsBook.sealedPurposes),
             SealedArea(store: stores.web, purposes: WebVault.sealedPurposes),
             SealedArea(store: stores.mail, purposes: MailVault.sealedPurposes),
             SealedArea(files: stores.photos, purposes: PhotoLibrary.sealedPurposes, chunked: PhotoLibrary.chunkedPurposes),
             SealedArea(store: stores.googleCalendar, purposes: GoogleCalendars.sealedPurposes),
             SealedArea(store: stores.googleDrive, purposes: GoogleDrive.sealedPurposes),
             SealedArea(store: stores.tasks, purposes: TaskVault.sealedPurposes),
+            SealedArea(store: stores.tasks, purposes: DatabaseRulesBook.sealedPurposes),
             SealedArea(store: stores.home, purposes: HomeChoicesBook.sealedPurposes),
             SealedArea(store: stores.weather, purposes: WeatherPlaceBook.sealedPurposes),
             SealedArea(store: stores.weatherCache, purposes: ForecastCache.sealedPurposes),
             SealedArea(store: stores.clock, purposes: ClockBook.sealedPurposes),
             SealedArea(store: stores.contacts, purposes: ContactVault.sealedPurposes),
-            // People's call history, beside the cards under its own suffix. Never synced.
+            // People's call history, beside the cards under its own suffix and synced sealed.
             SealedArea(store: stores.contacts, purposes: CallLog.sealedPurposes),
             SealedArea(store: stores.hiking, purposes: HikeLog.sealedPurposes),
             SealedArea(store: stores.ai, purposes: AIVault.sealedPurposes),
@@ -218,16 +236,24 @@ enum ContentSetup {
     ) throws -> (
         reader: ReaderModel, calendar: CalendarModel, web: WebModel, tasks: TasksModel, areas: [any SyncArea],
         registry: ModuleRegistry, mail: MailContent, photos: PhotosContent, home: HomeChoicesBook, weather: WeatherModel, clock: ClockModel,
-        contacts: ContactsModel, hiking: HikingModel, ai: AIModel, music: MusicModel, news: NewsModel, health: HealthModel
+        contacts: ContactsModel, hiking: HikingModel, ai: AIModel, music: MusicModel, news: NewsModel, health: HealthModel,
+        snapshots: SavedSnapshotStore?
     ) {
         let stores = try stores()
         let rootKey = try keyRing().current()
 
         let readerVault = ReaderVault(store: stores.reader, rootKey: rootKey)
         let calendarVault = CalendarVault(store: stores.calendar, rootKey: rootKey)
+        let calendarAlerts = GoogleEventAlertsBook(store: stores.calendar, rootKey: rootKey)
         let webVault = WebVault(store: stores.web, rootKey: rootKey)
         let taskVault = TaskVault(store: stores.tasks, rootKey: rootKey)
-        let devices = SystemCalendarSource()
+        let dbRulesBook = DatabaseRulesBook(store: stores.tasks, rootKey: rootKey)
+        DatabaseAutomations.shared.rulesBook = dbRulesBook
+        Task { @MainActor in await DatabaseAutomations.shared.attachRulesBook(dbRulesBook) }
+        // Personal database views from earlier versions move out of plain settings into the sealed store.
+        let viewsOwner = SharedContainer.signedInAccount
+        Task { await DatabasePersonal.moveOld(into: dbRulesBook, account: viewsOwner) }
+        let devices = AccountDeviceCalendars(SystemCalendarSource(), account: defaults())
         let google = GoogleCalendars(accounts: googleAccounts(), store: stores.googleCalendar, rootKey: rootKey)
         let home = HomeChoicesBook(store: stores.home, rootKey: rootKey)
         let listen = ListenController(engine: ListenVoices())
@@ -267,7 +293,8 @@ enum ContentSetup {
         let deviceContacts: (any DeviceContacts)? = nil
         #endif
         let contacts = ContactsModel(vault: contactVault, device: deviceContacts, defaults: defaults())
-        contacts.callLog = CallLog(store: stores.contacts, rootKey: rootKey)
+        let callLog = CallLog(store: stores.contacts, rootKey: rootKey)
+        contacts.callLog = callLog
         let hikeLog = HikeLog(store: stores.hiking, rootKey: rootKey)
         #if os(iOS)
         let hiking = HikingModel(log: hikeLog, location: SystemHikeLocation())
@@ -284,6 +311,7 @@ enum ContentSetup {
         if let config = AccountSetup.config, let token = AccountSetup.searchToken, let groupName {
             publishing = PublishingContext(
                 service: RestPublishing(base: config.url, publishableKey: config.publishableKey, token: token), groupName: groupName)
+            reader.publishing = publishing?.service
         }
         let aiVault = AIVault(store: stores.ai, rootKey: rootKey)
         let modelsDirectory = try base().appendingPathComponent("Models", isDirectory: true)
@@ -325,7 +353,9 @@ enum ContentSetup {
                 await music?.skipPrevious()
             }
         }
-        let news = NewsModel(library: NewsLibrary(store: stores.news, rootKey: rootKey))
+        let newsLibrary = NewsLibrary(store: stores.news, rootKey: rootKey)
+        let news = NewsModel(library: newsLibrary)
+        news.articleReader = WebArticleReader()
         let healthVault = HealthVault(store: stores.health, rootKey: rootKey)
         let registry = try ModuleRegistry(handlers: [
             ReaderModule(vault: readerVault, drive: reader.drive, refresh: { await refresh(.reader) }),
@@ -349,7 +379,13 @@ enum ContentSetup {
                 refresh: { await refresh(.weather) }
             ),
             // Alarms other modules ask for go through the Clock's model, so its screens show them at once.
-            ClockModule(book: clockBook) { @MainActor [weak clock] draft in
+            ClockModule(book: clockBook, removeAlarm: { @MainActor [weak clock] id in
+                guard let clock else { return }
+                // Deleting from a book that was never read would save an empty one over it.
+                if clock.phase != .ready { await clock.loadStoredForHome() }
+                guard clock.phase == .ready else { return }
+                await clock.deleteAlarm(id)
+            }) { @MainActor [weak clock] draft in
                 guard let clock else { throw AlarmSchedulingError.failed }
                 return try await clock.make(draft)
             },
@@ -362,7 +398,7 @@ enum ContentSetup {
                 guard let hiking, hiking.phase == .ready else { return nil }
                 return hiking.hikes
             }),
-            AIModule(),
+            TaskScheduleBridge(model: ai),
             MusicModule(vault: musicVault),
             news,
             HealthModule(vault: healthVault),
@@ -401,17 +437,18 @@ enum ContentSetup {
             CalendarModel(
                 vault: calendarVault,
                 devices: devices, reminders: HomeGatedReminders(SystemReminders(owner: notificationOwner)),
-                registry: registry, google: google, defaults: defaults()
+                registry: registry, google: google, alertsBook: calendarAlerts, defaults: defaults()
             ),
             WebModel(
-                client: AccountSetup.searchToken.map { WebSearchClient(token: $0) }, vault: webVault, blocker: WebBlocker(),
+                client: AccountSetup.searchToken.map { WebSearchClient(token: $0) }, vault: webVault,
+                blocker: WebBlocker(directory: try base().appendingPathComponent("Blocklist", isDirectory: true), fetch: WebBlocker.server),
                 downloads: try base().appendingPathComponent("Downloads", isDirectory: true),
                 receiver: registry.receiver(for: .web)
             ),
             tasks,
             // The Drive record syncs whether or not this build can sign in to Google, so links made on
             // another device aren't lost here.
-            [readerVault, calendarVault, webVault, drive, places, taskVault, home, weatherBook, clockBook, contactVault, musicVault, healthVault],
+            [readerVault, calendarVault, calendarAlerts, webVault, drive, places, taskVault, dbRulesBook, home, weatherBook, clockBook, contactVault, callLog, hikeLog, musicVault, newsLibrary, healthVault],
             registry,
             MailContent(rootKey: rootKey, store: stores.mail),
             PhotosContent(rootKey: rootKey, store: stores.photos),
@@ -423,7 +460,8 @@ enum ContentSetup {
             ai,
             music,
             news,
-            health
+            health,
+            notificationOwner.map { SavedSnapshotStore.encrypted(rootKey: rootKey, account: $0) }
         )
     }
 
@@ -469,6 +507,7 @@ final class SignedInAccount: @unchecked Sendable {
             if SharedContainer.signedInAccount != newValue {
                 SharedContainer.signedInAccount = newValue
                 ShareHandoff.shared?.clearDirectory()
+                BlurShelf.shared.forget()
                 // Widgets never show the last account's counts or titles.
                 // A write still pending is also dropped by its account check, should it run first.
                 Task { @MainActor in WidgetSetup.cancel() }
@@ -701,6 +740,9 @@ struct HomeGatedTaskReminders: TaskReminderScheduling {
     func access() async -> ReminderAccess { await inner.access() }
     func requestNotifications() async -> Bool { await inner.requestNotifications() }
     func requestAlwaysLocation() async { await inner.requestAlwaysLocation() }
+    func waitingReminders(planned: Int, places: Int) async -> Int {
+        await inner.waitingReminders(planned: planned, places: places)
+    }
 }
 
 /// Calendar's reminders, held back while Calendar is off Home. Removing Calendar clears what's waiting, and
@@ -719,5 +761,19 @@ struct HomeGatedReminders: ReminderScheduler {
     func replace(with reminders: [PlannedReminder]) async {
         let removed = await MainActor.run { AppRefresh.shared.removed.contains(.calendar) }
         await inner.replace(with: removed ? [] : reminders)
+    }
+}
+
+/// The app joins the two modules. Only a schedule reference and its next date reach Tasks.
+struct TaskScheduleBridge: ContentHandler {
+    let module = AIModule().module
+    let kinds: Set<ContentKind> = [.aiMemory]
+    weak var model: AIModel?
+
+    @MainActor func cancel(_ ref: ContentRef) async throws {
+        guard ref.module == module, ref.kind == .aiMemory, let model,
+              model.schedules.reviews.contains(where: { $0.id == ref.id }) ||
+              model.schedules.followUps.contains(where: { $0.id == ref.id }) else { throw ContentSetup.SignedOut() }
+        try await model.cancelSchedule(ref.id)
     }
 }

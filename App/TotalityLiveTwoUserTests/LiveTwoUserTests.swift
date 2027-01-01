@@ -11,8 +11,8 @@ import XCTest
 ///   uninstalls, or clears app data on signed-in simulators.
 /// - Never focuses, types into or pastes into a password field.
 /// - Refuses every press, by name or by place, on `Sign out`, `Delete account`, `Erase` and the like.
-final class LiveTwoUserTests: XCTestCase {
-    private static let appBundleID = "app.totality.ios"
+class LivePhoneTestCase: XCTestCase {
+    static let appBundleID = "app.totality.ios"
 
     /// Any button that starts with one of these is off limits, so "Sign out all other devices" is too.
     private static let forbiddenTapLabels = [
@@ -24,6 +24,60 @@ final class LiveTwoUserTests: XCTestCase {
         "reset account"
     ]
 
+    func requireLiveFlag() throws {
+        guard ProcessInfo.processInfo.environment["TOTALITY_LIVE_TWO_USER"] == "1" else {
+            throw XCTSkip("Live two-user UI tests are gated behind TOTALITY_LIVE_TWO_USER=1.")
+        }
+        #if targetEnvironment(simulator)
+        let env = ProcessInfo.processInfo.environment
+        guard let meant = env["TOTALITY_LIVE_UDID"], !meant.isEmpty, meant == env["SIMULATOR_UDID"] else {
+            throw refusal(13, "This isn't the simulator the run was meant for. Pass its ID in TOTALITY_LIVE_UDID.")
+        }
+        #else
+        throw refusal(13, "Live two-user tests only run on a simulator.")
+        #endif
+    }
+
+    func refusal(_ code: Int, _ why: String) -> NSError {
+        NSError(domain: "LiveTwoUser", code: code, userInfo: [NSLocalizedDescriptionKey: why])
+    }
+
+    private func isForbidden(_ label: String) -> Bool {
+        let label = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return Self.forbiddenTapLabels.contains { label.hasPrefix($0) }
+    }
+
+    /// Signing in and making an account both show a password field beside their own button.
+    @MainActor
+    func isSignedOut(_ app: XCUIApplication) -> Bool {
+        app.secureTextFields.firstMatch.exists
+            && app.buttons.matching(NSPredicate(format: "label IN {'Sign in', 'Create account', 'Create an account'}")).firstMatch.exists
+    }
+
+    /// The press itself, once what's under it has been checked.
+    @MainActor
+    func check(_ el: XCUIElement, query: String?) throws {
+        if isForbidden(el.label) || isForbidden(query ?? "") { throw refusal(2, "Refusing forbidden press: \(el.label)") }
+        if el.elementType == .secureTextField { throw refusal(8, "Refusing to focus a password field.") }
+    }
+
+    /// A press by place could land on anything, so the same things are off limits by where they are.
+    @MainActor
+    func check(x: Double, y: Double, in app: XCUIApplication) throws {
+        let screen = app.frame
+        let point = CGPoint(x: screen.minX + screen.width * x, y: screen.minY + screen.height * y)
+        let format = Self.forbiddenTapLabels.map { _ in "label BEGINSWITH[c] %@" }.joined(separator: " OR ")
+        let buttons = app.buttons.matching(NSPredicate(format: format, argumentArray: Self.forbiddenTapLabels))
+        for button in buttons.allElementsBoundByIndex where button.frame.contains(point) {
+            throw refusal(2, "Refusing forbidden press: \(button.label)")
+        }
+        for field in app.secureTextFields.allElementsBoundByIndex where field.frame.contains(point) {
+            throw refusal(8, "Refusing to focus a password field.")
+        }
+    }
+}
+
+final class LiveTwoUserTests: LivePhoneTestCase {
     struct Command: Decodable {
         let action: String
         let query: String?
@@ -47,58 +101,6 @@ final class LiveTwoUserTests: XCTestCase {
 
     struct CommandBatch: Decodable {
         let commands: [Command]
-    }
-
-    private func requireLiveFlag() throws {
-        guard ProcessInfo.processInfo.environment["TOTALITY_LIVE_TWO_USER"] == "1" else {
-            throw XCTSkip("Live two-user UI tests are gated behind TOTALITY_LIVE_TWO_USER=1.")
-        }
-        #if targetEnvironment(simulator)
-        let env = ProcessInfo.processInfo.environment
-        guard let meant = env["TOTALITY_LIVE_UDID"], !meant.isEmpty, meant == env["SIMULATOR_UDID"] else {
-            throw refusal(13, "This isn't the simulator the run was meant for. Pass its ID in TOTALITY_LIVE_UDID.")
-        }
-        #else
-        throw refusal(13, "Live two-user tests only run on a simulator.")
-        #endif
-    }
-
-    private func refusal(_ code: Int, _ why: String) -> NSError {
-        NSError(domain: "LiveTwoUser", code: code, userInfo: [NSLocalizedDescriptionKey: why])
-    }
-
-    private func isForbidden(_ label: String) -> Bool {
-        let label = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return Self.forbiddenTapLabels.contains { label.hasPrefix($0) }
-    }
-
-    /// Signing in and making an account both show a password field beside their own button.
-    @MainActor
-    private func isSignedOut(_ app: XCUIApplication) -> Bool {
-        app.secureTextFields.firstMatch.exists
-            && app.buttons.matching(NSPredicate(format: "label IN {'Sign in', 'Create account', 'Create an account'}")).firstMatch.exists
-    }
-
-    /// The press itself, once what's under it has been checked.
-    @MainActor
-    private func check(_ el: XCUIElement, query: String?) throws {
-        if isForbidden(el.label) || isForbidden(query ?? "") { throw refusal(2, "Refusing forbidden press: \(el.label)") }
-        if el.elementType == .secureTextField { throw refusal(8, "Refusing to focus a password field.") }
-    }
-
-    /// A press by place could land on anything, so the same things are off limits by where they are.
-    @MainActor
-    private func check(x: Double, y: Double, in app: XCUIApplication) throws {
-        let screen = app.frame
-        let point = CGPoint(x: screen.minX + screen.width * x, y: screen.minY + screen.height * y)
-        let format = Self.forbiddenTapLabels.map { _ in "label BEGINSWITH[c] %@" }.joined(separator: " OR ")
-        let buttons = app.buttons.matching(NSPredicate(format: format, argumentArray: Self.forbiddenTapLabels))
-        for button in buttons.allElementsBoundByIndex where button.frame.contains(point) {
-            throw refusal(2, "Refusing forbidden press: \(button.label)")
-        }
-        for field in app.secureTextFields.allElementsBoundByIndex where field.frame.contains(point) {
-            throw refusal(8, "Refusing to focus a password field.")
-        }
     }
 
     @MainActor

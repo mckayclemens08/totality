@@ -93,6 +93,13 @@ final class AudioCapture {
         }
     }
 
+    /// A clip from a post that couldn't be sent.
+    func restore(_ kept: Attachment) {
+        discard()
+        clip = kept
+        state = .done
+    }
+
     func discard() {
         ticker?.cancel()
         recorder?.stop()

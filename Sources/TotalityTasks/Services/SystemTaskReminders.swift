@@ -83,8 +83,19 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
         }
         guard let preferences else { return false }
         // None at all while the Notifications page has Tasks' reminders switched off (issue 232).
-        guard let owner, preferences.isOn(NotificationHub.reminderKinds[0]) else { return true }
-        let planned = notifications.prefix(PendingAlertBudget.available(replacing: prefix, pending: pending))
+        guard let owner, preferences.isOn(NotificationHub.reminderKinds[0]) else {
+            await MainActor.run { hubProvider().recordDeferredCount(prefix: prefix, count: 0) }
+            return true
+        }
+        let available = PendingAlertBudget.available(replacing: prefix, pending: pending)
+        let candidates = notifications.map {
+            PlannedReminder(id: $0.id, fireDate: $0.fireDate, title: $0.title, body: $0.body, openItem: $0.taskID.uuidString)
+        }
+        let allocation = PendingAlertBudget.allocate(candidates, limit: min(available, TaskReminderPlanner.budget))
+        let allowedIDs = Set(allocation.scheduled.map(\.id))
+        let planned = notifications.filter { allowedIDs.contains($0.id) }
+        PendingAlertBudget.clearEvicted(for: prefix)
+        await MainActor.run { hubProvider().recordDeferredCount(prefix: prefix, count: allocation.deferredCount) }
         await PendingAlertBudget.makeRoom(for: planned.count, prefix: prefix, backend: backend)
         for item in planned {
             let alert = Self.request(
@@ -99,6 +110,11 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
             }
         }
         return true
+    }
+
+    public func waitingReminders(planned: Int, places: Int) async -> Int {
+        let timed = await MainActor.run { NotificationHub.shared.deferredByPrefix[TaskReminderPlanner.prefix] ?? 0 }
+        return timed + max(0, places - TaskReminderPlanner.placeLimit)
     }
 
     public func access() async -> ReminderAccess {
@@ -144,15 +160,29 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
     // MARK: - Places
 
     private func watch(_ places: [PlannedPlace], owner: String?) {
-        let wanted = Dictionary(places.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        saveWords(places, owner: owner)
+        monitor(places)
+        #if os(iOS)
+        // More places than iOS will watch: hear about big moves, and watch the nearest ones again.
+        if places.count > TaskReminderPlanner.placeLimit, CLLocationManager.significantLocationChangeMonitoringAvailable() {
+            manager.startMonitoringSignificantLocationChanges()
+        } else {
+            manager.stopMonitoringSignificantLocationChanges()
+        }
+        #endif
+    }
+
+    private func monitor(_ places: [PlannedPlace]) {
+        let here = manager.location?.coordinate
+        let near = TaskReminderPlanner.nearest(places, latitude: here?.latitude, longitude: here?.longitude)
+        let wanted = Dictionary(near.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for region in manager.monitoredRegions where region.identifier.hasPrefix(TaskReminderPlanner.prefix) {
             if let place = wanted[region.identifier], let circle = region as? CLCircularRegion, Self.matches(circle, place.place) { continue }
             manager.stopMonitoring(for: region)
         }
-        saveWords(places, owner: owner)
         guard CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self) else { return }
         let watched = Set(manager.monitoredRegions.map(\.identifier))
-        for place in places where !watched.contains(place.id) {
+        for place in near where !watched.contains(place.id) {
             let region = CLCircularRegion(
                 center: CLLocationCoordinate2D(latitude: place.place.latitude, longitude: place.place.longitude),
                 radius: min(place.place.radius, manager.maximumRegionMonitoringDistance), identifier: place.id
@@ -160,6 +190,15 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
             region.notifyOnEntry = place.place.onArrival
             region.notifyOnExit = !place.place.onArrival
             manager.startMonitoring(for: region)
+        }
+    }
+
+    /// Every saved place, so the nearest can be picked again after a move, the app closed or not.
+    private func savedPlaces() -> [PlannedPlace] {
+        guard let placesFile, let data = try? Data(contentsOf: placesFile),
+              let words = try? JSONDecoder().decode([String: Words].self, from: data) else { return [] }
+        return words.sorted { $0.key < $1.key }.compactMap { id, words in
+            words.place.map { PlannedPlace(id: id, taskID: words.taskID, place: $0, title: words.title, body: words.body) }
         }
     }
 
@@ -173,11 +212,12 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
         let title: String
         let body: String
         let owner: String?
+        var place: ReminderPlace?
     }
 
     private func saveWords(_ places: [PlannedPlace], owner: String?) {
         guard let placesFile else { return }
-        let words = Dictionary(places.map { ($0.id, Words(taskID: $0.taskID, title: $0.title, body: $0.body, owner: owner)) }, uniquingKeysWith: { a, _ in a })
+        let words = Dictionary(places.map { ($0.id, Words(taskID: $0.taskID, title: $0.title, body: $0.body, owner: owner, place: $0.place)) }, uniquingKeysWith: { a, _ in a })
         if words.isEmpty {
             try? FileManager.default.removeItem(at: placesFile)
             return
@@ -314,6 +354,13 @@ extension SystemTaskReminders: CLLocationManagerDelegate {
         }
         waiters.forEach { $0.resume() }
     }
+
+    public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        let places = savedPlaces()
+        if places.count > TaskReminderPlanner.placeLimit { monitor(places) }
+    }
+
+    public func locationManager(_ manager: CLLocationManager, didFailWithError error: any Error) {}
 
     public func locationManager(_ manager: CLLocationManager, didEnterRegion region: CLRegion) {
         ring(region)

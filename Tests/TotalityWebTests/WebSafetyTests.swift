@@ -5,13 +5,17 @@ import WebKit
 @testable import TotalityWeb
 
 @MainActor
-@Suite struct WebBlockingTests {
+@Suite(ScratchFolder()) struct WebBlockingTests {
     private func listFile() throws -> URL {
         try #require(Bundle.module(named: "blocklist"))
     }
 
-    private func store() -> WKContentRuleListStore {
-        WKContentRuleListStore(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true))
+    /// Each test gets its own compiled-list folder and takes it away again, whether it passes or not.
+    private func withStore(_ run: (WKContentRuleListStore, URL) async throws -> Void) async throws {
+        let folder = ScratchFolder.root.appendingPathComponent("web-blocking-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try #require(WKContentRuleListStore(url: folder.appendingPathComponent("compiled", isDirectory: true)))
+        try await run(store, folder)
     }
 
     @Test("The list that ships is only whole-site block rules, within WebKit's limit")
@@ -29,21 +33,151 @@ import WebKit
 
     @Test("WebKit compiles the shipped list, and the second launch doesn't compile again")
     func compiles() async throws {
-        let store = store()
         let encoded = String(decoding: try Data(contentsOf: listFile()), as: UTF8.self)
-        let first = WebBlocker(store: store)
-        await first.prepare(encoded: encoded, identifier: "list-a")
-        #expect(first.rules != nil)
-        let second = WebBlocker(store: store)
-        await second.prepare(encoded: "not a list", identifier: "list-a")
-        #expect(second.rules != nil)
+        try await withStore { store, _ in
+            let first = WebBlocker(store: store)
+            await first.prepare(encoded: encoded, identifier: "list-a")
+            #expect(first.rules != nil)
+            let second = WebBlocker(store: store)
+            await second.prepare(encoded: "not a list", identifier: "list-a")
+            #expect(second.rules != nil)
+        }
     }
 
-    @Test("A broken list leaves pages working, unblocked")
-    func brokenList() async {
-        let blocker = WebBlocker(store: store())
-        await blocker.prepare(encoded: "not a list", identifier: "list-b")
-        #expect(blocker.rules == nil)
+    @Test("A second launch compiles nothing, and saving power or heat puts the first compile off")
+    func compilesOnce() async throws {
+        try await withStore { store, _ in
+            let first = WebBlocker(store: store)
+            let model = WebModel(client: nil, blocker: first)
+            #expect(model.prepareBlockingAhead(isLowPower: true, heat: .nominal) == nil)
+            #expect(model.prepareBlockingAhead(isLowPower: false, heat: .serious) == nil)
+            #expect(first.compileCount == 0 && first.rules == nil)
+            await model.prepareBlockingAhead(isLowPower: false, heat: .nominal)?.value
+            #expect(first.rules != nil && first.compileCount == 1)
+
+            let second = WebBlocker(store: store)
+            await second.prepare()
+            #expect(second.rules != nil && second.compileCount == 0)
+        }
+    }
+
+    @Test("On a first run with no server, the first page waits for the list in the app")
+    func firstPageIsBlocked() async throws {
+        try await withStore { store, _ in
+            let site = try LocalSite(pages: ["/": ("text/html", "", "<html><head><title>Trams</title></head><body></body></html>")])
+            let blocker = WebBlocker(store: store, fetch: { throw URLError(.notConnectedToInternet) })
+            let model = WebModel(client: nil, blocker: blocker)
+            // Opened at once, before anything has had time to compile.
+            model.open(try await site.url("/"))
+            let page = try #require(model.current.page)
+            for _ in 0..<6_000 where !site.requested.contains("/") { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(site.requested.contains("/"))
+            #expect(blocker.listDate == WebBlocker.bundledDate)
+            #expect(page.blockingIsOn)
+
+            // An address that's on the shipped list, and that goes nowhere even if it weren't.
+            let listed = TotalityWeb.WebPage(configuration: TotalityWeb.WebPage.configuration(isPrivate: true, store: .nonPersistent()), isPrivate: true)
+            listed.rules = try #require(blocker.rules)
+            let delegate = RefusalRecorder()
+            let view = WKWebView(frame: .zero, configuration: listed.webView.configuration)
+            view.navigationDelegate = delegate
+            view.load(URLRequest(url: try #require(URL(string: "http://0.0.0.1/"))))
+            for _ in 0..<1_000 where delegate.error == nil { try await Task.sleep(for: .milliseconds(20)) }
+            let error = try #require(delegate.error as NSError?)
+            #expect(error.domain == "WebKitErrorDomain" && error.code == 104, "\(error.domain) \(error.code)")
+        }
+    }
+
+    @Test("A broken list leaves pages working, and keeps the list that was compiled before")
+    func brokenList() async throws {
+        try await withStore { store, _ in
+            let good = WebBlocker(store: store)
+            await good.prepare(encoded: Self.list("tracker"), identifier: "blocklist-old")
+            let blocker = WebBlocker(store: store)
+            await blocker.prepare(encoded: "not a list", identifier: "blocklist-new")
+            #expect(blocker.rules == nil)
+            let again = WebBlocker(store: store)
+            await again.prepare(encoded: "not a list", identifier: "blocklist-old")
+            #expect(again.rules != nil)
+        }
+    }
+
+    private static func list(_ host: String) -> String {
+        #"[{"trigger":{"url-filter":"^[^:]+://+([^:/]+\\.)?HOST[:/]"},"action":{"type":"block"}}]"#
+            .replacingOccurrences(of: "HOST", with: host)
+    }
+
+    private final class Server: @unchecked Sendable {
+        var answer: Data?
+        var time = Date(timeIntervalSince1970: 2_000_000_000)
+        var asked = 0
+    }
+
+    @Test("A newer list is asked for once a week, checked before it takes over, and kept after a relaunch")
+    func weekly() async throws {
+        try await withStore { store, folder in
+            let server = Server()
+            let made = Date(timeIntervalSince1970: 1_900_000_000)
+            @MainActor func blocker() -> WebBlocker {
+                WebBlocker(store: store, directory: folder.appendingPathComponent("list"), fetch: {
+                    server.asked += 1
+                    guard let answer = server.answer else { throw URLError(.notConnectedToInternet) }
+                    return (answer, made)
+                }, fewest: 1, now: { server.time })
+            }
+            let first = blocker()
+            await first.prepare()
+            #expect(first.listDate == WebBlocker.bundledDate)
+            let shipped = first.rules?.identifier
+            // Offline, an error page, and a rule that lets things through all leave the list alone.
+            #expect(await !first.refresh())
+            for bad in ["<html>Not found</html>", "[]", #"[{"trigger":{"url-filter":".*"},"action":{"type":"ignore-previous-rules"}}]"#] {
+                server.answer = Data(bad.utf8)
+                #expect(await !first.refresh())
+            }
+            #expect(first.rules?.identifier == shipped)
+            #expect(first.listDate == WebBlocker.bundledDate)
+
+            server.answer = Data(Self.list("ads.example").utf8)
+            #expect(await first.refresh())
+            #expect(first.rules?.identifier != shipped)
+            #expect(first.listDate == made)
+
+            let asked = server.asked
+            server.time += WebBlocker.week - 1
+            #expect(await !first.refresh())
+            #expect(server.asked == asked)
+            server.time += 1
+            #expect(await !first.refresh())  // The same list again changes nothing.
+            #expect(server.asked == asked + 1)
+
+            let second = blocker()
+            await second.prepare()
+            #expect(second.rules?.identifier == first.rules?.identifier)
+            #expect(second.listDate == made)
+        }
+    }
+
+    @Test("A page that already has a list gets the newer one")
+    func newerListReachesThePage() async throws {
+        try await withStore { store, _ in
+            let old = WebBlocker(store: store)
+            await old.prepare(encoded: Self.list("one.example"), identifier: "list-c")
+            let page = TotalityWeb.WebPage(configuration: TotalityWeb.WebPage.configuration(isPrivate: false, store: .nonPersistent()), isPrivate: false)
+            page.isUnblocked = { $0 == "lisbon.example" }
+            page.rules = try #require(old.rules)
+            #expect(page.blockingIsOn)
+            page.applyRules(for: URL(string: "https://www.lisbon.example"))
+            #expect(!page.blockingIsOn)
+            page.applyRules(for: URL(string: "https://porto.example"))
+            #expect(page.blockingIsOn)
+            let new = WebBlocker(store: store)
+            await new.prepare(encoded: Self.list("two.example"), identifier: "list-d")
+            page.rules = try #require(new.rules)
+            #expect(page.blockingIsOn)
+            page.rules = nil
+            #expect(!page.blockingIsOn)
+        }
     }
 
     @Test("Blocking turns off for one site and comes back, and the choice is sealed")
@@ -71,25 +205,10 @@ import WebKit
         }
     }
 
-    @Test("Rules come off a page only on a site that's turned off")
-    func rulesFollowTheSite() async throws {
-        let blocker = WebBlocker(store: store())
-        let rule = #"[{"trigger":{"url-filter":"tracker"},"action":{"type":"block"}}]"#
-        await blocker.prepare(encoded: rule, identifier: "list-c")
-        let rules = try #require(blocker.rules)
-        let page = TotalityWeb.WebPage(configuration: TotalityWeb.WebPage.configuration(isPrivate: false, store: .nonPersistent()), isPrivate: false)
-        page.isUnblocked = { $0 == "lisbon.example" }
-        page.rules = rules
-        #expect(page.blockingIsOn)
-        page.applyRules(for: URL(string: "https://www.lisbon.example"))
-        #expect(!page.blockingIsOn)
-        page.applyRules(for: URL(string: "https://porto.example"))
-        #expect(page.blockingIsOn)
-    }
 }
 
 @MainActor
-@Suite struct WebDownloadTests {
+@Suite(ScratchFolder()) struct WebDownloadTests {
     @Test("A site can't pick a name that reaches out of the folder", arguments: [
         ("../../secrets.txt", "secrets.txt"),
         ("..\\..\\boot.ini", "boot.ini"),
@@ -113,7 +232,7 @@ import WebKit
 
     @Test("A second file with the same name doesn't overwrite the first")
     func uniqueNames() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let folder = WebDownloadFolder(directory: directory)
         let first = try folder.destination(for: "tram.pdf")
@@ -124,7 +243,7 @@ import WebKit
 
     @Test("Each account has its own downloads")
     func perAccount() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = MemoryBlobStore()
         let key = try ContentRootKey.generate()
@@ -145,7 +264,7 @@ import WebKit
 
     @Test("Downloads stay out of the device's backups")
     func outOfBackups() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         _ = try WebDownloadFolder(directory: directory).destination(for: "tram.pdf")
         #expect(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
@@ -153,7 +272,7 @@ import WebKit
 
     @Test("Removing a download removes the file")
     func removal() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let vault = WebVault(store: MemoryBlobStore(), rootKey: try .generate())
         let mine = root.appendingPathComponent(WebVault.siteID(for: "user-1").uuidString, isDirectory: true)
@@ -361,8 +480,98 @@ private actor FakeReader: ContentReceiver {
 
 /// Through a real page and a real server, because a rule that looks applied can still load too late.
 @MainActor
-@Suite(.serialized) struct WebLiveTests {
-    private let store = WKContentRuleListStore(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true))!
+@Suite(.serialized, ScratchFolder()) final class WebLiveTests {
+    private let folder: URL
+    private let store: WKContentRuleListStore
+
+    init() {
+        folder = ScratchFolder.root.appendingPathComponent("web-blocking-test-\(UUID().uuidString)", isDirectory: true)
+        store = WKContentRuleListStore(url: folder)!
+    }
+
+    deinit { try? FileManager.default.removeItem(at: folder) }
+
+    @Test("A tapped link to another site is loaded by us, so it can't open that site's app, and still counts as followed")
+    func tappedLinkStays() async throws {
+        let there = try LocalSite(pages: ["/b": ("text/html", "", "<title>There</title>b")])
+        let port = try #require(try await there.url("/b").port)
+        let here = try LocalSite(pages: ["/": ("text/html", "", #"<title>Here</title><a href="http://localhost:\#(port)/b">go</a>"#)])
+        let page = TotalityWeb.WebPage(configuration: TotalityWeb.WebPage.configuration(isPrivate: true, store: .nonPersistent()), isPrivate: true)
+        var followed = 0
+        page.onFollow = { followed += 1 }
+        page.load(try await here.url("/"))
+        try await until { !page.isLoading && page.title == "Here" }
+        _ = try await page.webView.evaluateJavaScript("document.querySelector('a').click(); 1")
+        try await until { !page.isLoading && page.title == "There" }
+        #expect(followed == 1)
+        #expect(there.requested.filter { $0 == "/b" }.count == 1)
+        #expect(page.siteName == "localhost")
+        #expect(!page.isSecure)
+        #expect(page.canGoBack)
+    }
+
+    @Test("Nothing typed goes anywhere before Go: matches come from this device")
+    func typingStaysHere() async throws {
+        let (client, host) = FakeGateway.client { _ in (200, resultsJSON(["a"])) }
+        let site = try LocalSite(pages: ["/": ("text/html", "", "<title>Trams</title>")])
+        let model = WebModel(client: client, vault: WebVault(store: MemoryBlobStore(), rootKey: try .generate()))
+        await model.use(account: "user-1")
+        let url = try await site.url("/")
+        await model.addBookmark(title: "Lisbon trams", url: url)
+        for typed in ["l", "li", "lis", "lisbon", "lisbon.example/secret"] { _ = model.suggestions(for: typed) }
+        #expect(model.suggestions(for: "lisbon").map(\.url) == [url])
+        #expect(model.current.showing == .start)
+        #expect(FakeGateway.requests(to: host).isEmpty)
+        #expect(site.requested.isEmpty)
+    }
+
+    @Test("A link from another part of the app opens in a private tab that leaves nothing")
+    func fromALink() async throws {
+        let model = WebModel(client: nil, vault: WebVault(store: MemoryBlobStore(), rootKey: try .generate()))
+        await model.use(account: "user-1")
+        let first = model.currentID
+        for _ in 0..<2 {
+            let visit = model.openInPrivateTab(try #require(URL(string: "about:blank")))
+            #expect(model.isFromLink)
+            #expect(model.current.isPrivate)
+            #expect(model.savedTabs.tabs.isEmpty)
+            model.end(visit)
+            #expect(!model.isFromLink)
+            #expect(model.tabs.count == 1)
+            #expect(model.currentID == first)
+        }
+        #expect(model.history.isEmpty)
+    }
+
+    @Test("A tab's picture is sealed with the tab, older saves still open, and private tabs have none")
+    func previews() throws {
+        let old = #"{"tabs":[{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","url":"https://lisbon.example","title":"Trams"}]}"#
+        var saved = try JSONDecoder().decode(WebSavedTabs.self, from: Data(old.utf8))
+        #expect(saved.tabs.first?.preview == nil)
+        saved.tabs[0].preview = Data([1, 2])
+        #expect(try JSONDecoder().decode(WebSavedTabs.self, from: try JSONEncoder().encode(saved)) == saved)
+        let model = WebModel(client: nil)
+        model.newTab(isPrivate: true)
+        model.open(try #require(URL(string: "about:blank")))
+        #expect(model.current.page?.onPreview == nil)
+    }
+
+    @Test("Going to a tab from the start page drops the blank tab")
+    func resume() throws {
+        let model = WebModel(client: nil)
+        model.open(try #require(URL(string: "about:blank")))
+        let kept = model.current
+        model.newTab()
+        model.resume(kept)
+        #expect(model.tabs.count == 1)
+        #expect(model.currentID == kept.id)
+    }
+
+    @Test("An app's name in the leave card is ours, never the page's")
+    func appNames() throws {
+        #expect(TotalityWeb.WebPage.appName(for: try #require(URL(string: "tel:123"))) == "Phone")
+        #expect(TotalityWeb.WebPage.appName(for: try #require(URL(string: "yourbank:login"))) == "another app")
+    }
 
     private func blocked() async throws -> WKContentRuleList {
         let blocker = WebBlocker(store: store)
@@ -399,7 +608,7 @@ private actor FakeReader: ContentReceiver {
 
     @Test("A download asks first, then lands in the folder under a safe name")
     func download() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let site = try LocalSite(pages: ["/file": file])
         let model = try await downloadModel(root)
@@ -420,7 +629,7 @@ private actor FakeReader: ContentReceiver {
 
     @Test("Saying no to a download writes nothing")
     func refusedDownload() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let site = try LocalSite(pages: ["/file": file])
         let model = try await downloadModel(root)
@@ -506,7 +715,7 @@ private actor FakeReader: ContentReceiver {
 
     @Test("Open in Reader opens the document, and opening it again doesn't add a copy")
     func opensInReader() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let reader = FakeReader()
         let (model, download) = try await downloaded(root, receiver: reader)
@@ -528,7 +737,7 @@ private actor FakeReader: ContentReceiver {
 
     @Test("A file the Reader refuses says so and goes nowhere")
     func readerRefuses() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let reader = FakeReader()
         await reader.refuse()
@@ -542,7 +751,7 @@ private actor FakeReader: ContentReceiver {
 
     @Test("The marker shows while a file comes in, and stays until its ending has been seen")
     func downloadMarker() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let half: (type: String, extra: String, body: String) = ("application/octet-stream", "Content-Disposition: attachment; filename=\"tram.bin\"\r\n", String(repeating: "t", count: 4_000_000))
         let site = try LocalSite(pages: ["/half": half], partial: ["/half"])
@@ -572,7 +781,7 @@ private actor FakeReader: ContentReceiver {
 
     @Test("Cancelling a running download takes the marker away")
     func cancelledDownload() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let half: (type: String, extra: String, body: String) = ("application/octet-stream", "Content-Disposition: attachment; filename=\"tram.bin\"\r\n", String(repeating: "t", count: 4_000_000))
         let site = try LocalSite(pages: ["/half": half], partial: ["/half"])
@@ -589,7 +798,7 @@ private actor FakeReader: ContentReceiver {
 
     @Test("Downloads from an earlier launch don't raise the marker")
     func oldDownloadsAreQuiet() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let mine = root.appendingPathComponent(WebVault.siteID(for: "user-1").uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: mine, withIntermediateDirectories: true)
@@ -603,11 +812,20 @@ private actor FakeReader: ContentReceiver {
     func popups() async throws {
         let html = #"<html><head><title>Popup</title><script>window.open('/other')</script></head><body>Hi</body></html>"#
         let site = try LocalSite(pages: ["/": ("text/html", "", html)])
-        let model = try await downloadModel(FileManager.default.temporaryDirectory)
+        let model = try await downloadModel(ScratchFolder.root)
         model.open(try await site.url("/"))
         let page = try #require(model.current.page)
         try await until { !page.isLoading && page.title == "Popup" }
         #expect(model.tabs.count == 1)
         #expect(!page.isSecure)
+    }
+}
+
+/// Keeps why a page was refused.
+private final class RefusalRecorder: NSObject, WKNavigationDelegate {
+    var error: (any Error)?
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        self.error = error
     }
 }

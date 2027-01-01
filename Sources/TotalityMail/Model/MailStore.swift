@@ -47,7 +47,10 @@ public struct OutsideDownloadResult: Sendable {
     public let mailbox: Mailbox
     public let problems: [String]
 
-    public init(mailbox: Mailbox, problems: [String]) {
+    public let expiredGmail: [UUID: String]
+
+    public init(mailbox: Mailbox, problems: [String], expiredGmail: [UUID: String] = [:]) {
+        self.expiredGmail = expiredGmail
         self.mailbox = mailbox
         self.problems = problems
     }
@@ -96,6 +99,8 @@ public protocol MailStore: Sendable {
     func keepGmailWatching(_ plan: GmailPushPlan) async
     /// Stops any in-flight transport synchronously when this store's account/session is retired.
     nonisolated func retireSynchronously()
+    /// Authoritative server lookup for whether a Totality message ID still exists. Returns nil when unknown/offline.
+    func messageExists(_ id: UUID) async -> Bool?
 }
 
 extension MailStore {
@@ -104,6 +109,7 @@ extension MailStore {
     public func downloadOutside(progress: @escaping @Sendable (OutsideDownload) -> Void) async -> OutsideDownloadResult? { nil }
     public func searchOutside(_ query: String) async -> OutsideDownloadResult? { nil }
     public func keepGmailWatching(_ plan: GmailPushPlan) async {}
+    public func messageExists(_ id: UUID) async -> Bool? { nil }
     public nonisolated func retireSynchronously() {}
 }
 

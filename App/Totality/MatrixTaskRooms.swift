@@ -526,6 +526,22 @@ final class MatrixTaskRooms: SharedRooms {
         }
     }
 
+    func storeSealed(_ bytes: Data) async throws -> String {
+        let service = try await service()
+        do {
+            return try await service.client.uploadMedia(mimeType: "application/octet-stream", data: bytes, progressWatcher: nil)
+        } catch { throw Self.translate(error) }
+    }
+
+    func fetchSealed(_ location: String) async throws -> Data {
+        // Whoever wrote the post chose the address, so only this server's own media is ever fetched.
+        guard location.hasPrefix("mxc://\(MatrixMessagesService.serverName)/") else { throw SharedRoomError.notAllowed }
+        let service = try await service()
+        do {
+            return try await service.client.getMediaContent(mediaSource: try MediaSource.fromUrl(url: location))
+        } catch { throw Self.translate(error) }
+    }
+
     private static func hasUnreadable(_ items: [TimelineItem]) -> Bool {
         items.contains { item in
             guard case .msgLike(let like) = item.asEvent()?.content, case .unableToDecrypt = like.kind else { return false }

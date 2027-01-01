@@ -24,11 +24,7 @@ enum PDFExporter {
             kCGPDFContextAuthor: document.meta.author,
             kCGPDFContextCreator: "Totality",
         ]
-        var callbacks = CGDataConsumerCallbacks(putBytes: { info, bytes, count in
-            guard let info else { return 0 }
-            return Unmanaged<Output>.fromOpaque(info).takeUnretainedValue().append(bytes, count: count)
-        }, releaseConsumer: nil)
-        guard let consumer = CGDataConsumer(info: Unmanaged.passUnretained(output).toOpaque(), cbks: &callbacks),
+        guard let consumer = output.consumer(),
               let context = CGContext(consumer: consumer, mediaBox: &box, info as CFDictionary)
         else { return nil }
         var layout = PDFLayout(
@@ -41,12 +37,27 @@ enum PDFExporter {
     }
 
     /// Core Graphics writes directly to this consumer as it closes pages and the document.
-    private final class Output {
+    final class Output {
         let limit: Int
         var data = Data()
         var exceedsLimit = false
 
         init(limit: Int) { self.limit = limit }
+
+        func consumer() -> CGDataConsumer? {
+            var callbacks = CGDataConsumerCallbacks(putBytes: { info, bytes, count in
+                guard let info else { return 0 }
+                return Unmanaged<Output>.fromOpaque(info).takeUnretainedValue().append(bytes, count: count)
+            }, releaseConsumer: { info in
+                if let info { Unmanaged<Output>.fromOpaque(info).release() }
+            })
+            let retained = Unmanaged.passRetained(self)
+            guard let consumer = CGDataConsumer(info: retained.toOpaque(), cbks: &callbacks) else {
+                retained.release()
+                return nil
+            }
+            return consumer
+        }
 
         func append(_ bytes: UnsafeRawPointer, count: Int) -> Int {
             guard !exceedsLimit, count <= limit - data.count else {

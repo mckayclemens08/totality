@@ -233,6 +233,28 @@ public actor GroupSearchStore {
         }
     }
 
+    /// Every channel some saved rows came from.
+    func indexedRooms() -> Set<String> {
+        (try? channels())?.values.reduce(into: []) { $0.formUnion($1) } ?? []
+    }
+
+    /// Takes the saved rows of channels this person can't open any more, and stops a search in flight saving them back.
+    func forget(rooms lost: Set<String>) {
+        guard !closed, !lost.isEmpty, let map = try? channels() else { return }
+        for (group, rooms) in map where !rooms.isDisjoint(with: lost) && !departed.contains(group) {
+            revisions[group, default: 0] += 1
+            do {
+                var index = try load(group)
+                index.rows = index.rows.filter { !lost.contains($0.key.room) }
+                try write(index, to: directory.appendingPathComponent(name(group)))
+                var next = try channels()
+                next[group] = rooms.subtracting(lost)
+                try write(next, to: manifest)
+                routes = next
+            } catch { discard(group) }
+        }
+    }
+
     func retain(_ rooms: Set<String>) {
         guard !closed else { return }
         departed.subtract(rooms)

@@ -24,8 +24,7 @@ async function make({ rows = ROWS, signIn } = {}) {
     // Each sign-in reads only its own row, as the database's rules allow.
     readProfile: async (token, account) => (tokens[token] === account ? rows[account.id] ?? null : null),
     cards: new Cards(root),
-    photoBase: 'https://project.supabase.co/storage/v1/object/public/avatars',
-    photoOrigin: 'https://project.supabase.co',
+    readPhoto: async (key) => Buffer.from(`jpeg ${key}`),
   })
   return { profiles, root }
 }
@@ -42,7 +41,7 @@ test('a profile has no page until its owner shares it', async () => {
   assert.match(text(page), /McKay Clemens/)
   assert.match(text(page), /@mckay/)
   assert.match(text(page), /Building Totality in Utah\./)
-  assert.match(text(page), new RegExp(`avatars/${PHOTO}`))
+  assert.match(text(page), /src="\/@mckay\/photo"/)
   assert.match(text(page), /href="totality:\/\/profile\/mckay"/)
   assert.deepEqual(JSON.parse(text(await ask(profiles, 'GET', '/profile/mine', 'token-mckay'))), { published: true })
 })
@@ -144,8 +143,8 @@ test('pages run no scripts and load photos from one place', async () => {
   const policy = reply.headers['Content-Security-Policy']
   assert.match(policy, /default-src 'none'/)
   assert.doesNotMatch(policy, /script-src/)
-  assert.match(policy, /img-src https:\/\/project\.supabase\.co;/)
-  assert.deepEqual(reply.headers, pageHeaders('https://project.supabase.co'))
+  assert.match(policy, /img-src 'self';/)
+  assert.deepEqual(reply.headers, pageHeaders("'self'"))
 })
 
 test('odd usernames never touch the disk', async () => {
@@ -173,7 +172,7 @@ test('the homepage and privacy policy are fixed pages anyone can read', async ()
     assert.equal((await ask(profiles, 'POST', path)).status, 405)
   }
   assert.match(text(await ask(profiles, 'GET', '/')), /href="\/privacy"/)
-  const policy = privacyPage()
+  const policy = privacyPage(true)
   // What Google asks a Gmail app to say, and the promises the app's design keeps.
   assert.match(policy, /Limited Use requirements/)
   assert.match(policy, /isn't used for ads/)
@@ -182,6 +181,12 @@ test('the homepage and privacy policy are fixed pages anyone can read', async ()
   // and it has to say which posts are public and which are end-to-end encrypted.
   assert.doesNotMatch(policy, /<li>Your content is encrypted/)
   assert.match(policy, /Everyone posts are public/)
+  assert.match(policy, /You then have 7 days to cancel/)
+  assert.match(policy, /about a week later/)
+  assert.match(policy, /doesn't undo what was already sent/)
+  assert.match(policy, /it can see what isn't sealed as it passes/)
+  assert.match(policy, /iCloud Keychain/)
+  assert.doesNotMatch(policy, /can't delete a whole account/)
   assert.match(policy, /Friends and Close-friends posts, and the likes and comments on them, go through Totality's Matrix server in end-to-end encrypted rooms/)
   assert.match(policy, /Reports are stored readable on the server/)
   // Pushes, published pages and public forms are live, and the policy has to say what each one shares.
@@ -204,4 +209,81 @@ test('a password alone is refused once two-factor is on (docs/two-factor-securit
   assert.ok(accountFrom({ ...user, factors: [{ status: 'unverified' }] }, token({ aal: 'aal1' })), 'not finished setting up')
   assert.ok(accountFrom(on, token({ aal: 'aal2' })))
   for (const bad of [token({ aal: 'aal1' }), token({}), token(null), 'not-a-token', undefined]) assert.equal(accountFrom(on, bad), null, String(bad))
+})
+
+test('admin card deletion removes the published profile card and returns explicit ack (GAP-05)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'totality-profile-del-'))
+  const secret = 'p'.repeat(32)
+  const cards = new Cards(dir)
+  const profiles = new Profiles({
+    checkSignIn: async () => null,
+    readProfile: async () => null,
+    cards,
+    deletionSecret: secret,
+  })
+  try {
+    await cards.write('alice', { name: 'Alice', bio: 'Hiker' })
+    assert.equal((await profiles.respond('DELETE', '/profile/admin/cards/alice', 'Bearer wrong')).status, 401)
+    const ok = await profiles.respond('DELETE', '/profile/admin/cards/alice', `Bearer ${secret}`)
+    assert.equal(ok.status, 200)
+    assert.deepEqual(JSON.parse(ok.body.toString('utf8')), { deleted: true, store: 'profile', username: 'alice' })
+    assert.equal(await cards.read('alice'), null)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('after hiding, the very next read says not found, for the page and its photo, whatever was kept', async () => {
+  const { profiles } = await make()
+  const read = (path, etag) => profiles.respond('GET', path, undefined, etag)
+  await ask(profiles, 'POST', '/profile/publish', 'token-mckay')
+  const kept = {}
+  for (const path of ['/@mckay', '/@mckay/photo']) {
+    const first = await read(path)
+    assert.equal(first.status, 200)
+    assert.equal(first.cache, 'no-cache', 'kept only if it asks again each time')
+    kept[path] = first.headers.ETag
+    const again = await read(path, `W/${kept[path]}`)
+    assert.equal(again.status, 304)
+    assert.equal(again.body.length, 0)
+  }
+  await ask(profiles, 'POST', '/profile/unpublish', 'token-mckay')
+  for (const [path, etag] of Object.entries(kept)) {
+    for (const asked of [undefined, etag]) {
+      const gone = await read(path, asked)
+      assert.equal(gone.status, 404)
+      assert.equal(gone.cache, 'no-store')
+      assert.doesNotMatch(text(gone), /McKay|jpeg/)
+    }
+  }
+  await ask(profiles, 'POST', '/profile/publish', 'token-mckay')
+  assert.equal((await read('/@mckay', kept['/@mckay'])).status, 304, 'shared again, unchanged')
+})
+
+test('a photo that is gone or cannot be fetched is never kept', async () => {
+  const { profiles } = await make()
+  await ask(profiles, 'POST', '/profile/publish', 'token-mckay')
+  profiles.readPhoto = async () => null
+  assert.equal((await profiles.respond('GET', '/@mckay/photo')).status, 404)
+  profiles.readPhoto = async () => { throw new Error('away') }
+  const busy = await profiles.respond('GET', '/@mckay/photo')
+  assert.equal(busy.status, 503)
+  assert.equal(busy.cache, 'no-store')
+  assert.equal((await profiles.respond('GET', '/@nobody_here/photo')).status, 404)
+})
+
+test('the privacy policy does not speak for what Cloudflare records about mail', () => {
+  const policy = privacyPage()
+  assert.match(policy, /Totality keeps no log of it\. Cloudflare can keep its own record of who sent mail to whom and when\./)
+  assert.doesNotMatch(policy, /Neither step keeps a log/)
+})
+
+test('one switch releases public listings and deletion together', async () => {
+  const { profiles } = await make()
+  for (const phrase of ['Public groups', 'public group listings', '7 days to cancel', 'Deleting your account']) {
+    assert.ok(!text(await ask(profiles, 'GET', '/privacy')).includes(phrase))
+    assert.ok(privacyPage(true).includes(phrase))
+  }
+  profiles.live = true
+  assert.equal(text(await ask(profiles, 'GET', '/privacy')), privacyPage(true))
 })

@@ -232,7 +232,7 @@ private let zoteroExport = #"""
 #if os(macOS)
 /// Footnotes, citations and cross-references in the real page.
 @MainActor
-@Suite(.serialized) struct WritingScholarlyWebTests {
+@Suite(.serialized, ScratchFolder()) struct WritingScholarlyWebTests {
     private let essay = """
     ---
     csl: apa
@@ -252,7 +252,7 @@ private let zoteroExport = #"""
     }
 
     private func readyEditor(_ text: String) async throws -> WritingEditorController {
-        let rules = WritingRules(directory: FileManager.default.temporaryDirectory.appendingPathComponent("WritingRulesTests-\(UUID())"))
+        let rules = WritingRules(directory: ScratchFolder.root.appendingPathComponent("WritingRulesTests-\(UUID())"))
         let editor = WritingEditorController(rules: rules)
         await editor.start()
         try #require(editor.webView).frame = CGRect(x: 0, y: 0, width: 600, height: 900)

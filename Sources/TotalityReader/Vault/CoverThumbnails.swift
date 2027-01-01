@@ -4,6 +4,33 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+/// Only the current local book's thumbnail travels with the encrypted Home snapshot.
+public struct ReaderHomeCover: Codable, Equatable, Sendable {
+    let id: UUID
+    let updatedAt: Date
+    let png: Data
+
+    init?(_ image: CGImage, item: ReaderItem) {
+        guard item.isBook, !CoverThumbnails.isMostlyBlank(image),
+              let data = CoverThumbnails.png(image) else { return nil }
+        id = item.id
+        updatedAt = item.updatedAt
+        png = data
+    }
+
+    public var itemID: UUID { id }
+
+    func matches(_ item: ReaderItem?) -> Bool {
+        guard let item, item.isBook else { return false }
+        return item.id == id && item.updatedAt == updatedAt
+    }
+
+    public func image() -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(png as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+}
+
 /// Covers are generated from the local vault. The cache keeps only sealed PNGs and
 /// negative results, and uses a process-local key. No thumbnail files are written.
 actor CoverThumbnails {
@@ -15,11 +42,13 @@ actor CoverThumbnails {
     private final class Entry {
         weak var vault: ReaderVault?
         let id: UUID
+        let updatedAt: Date
         let sealed: Data?
 
-        init(vault: ReaderVault, id: UUID, sealed: Data?) {
+        init(vault: ReaderVault, item: ReaderItem, sealed: Data?) {
             self.vault = vault
-            self.id = id
+            id = item.id
+            updatedAt = item.updatedAt
             self.sealed = sealed
         }
     }
@@ -31,7 +60,7 @@ actor CoverThumbnails {
     func image(for item: ReaderItem, in vault: ReaderVault,
                fallback: (@MainActor @Sendable () async -> ReaderFile?)? = nil) async -> CGImage? {
         guard item.isBook, !Task.isCancelled else { return nil }
-        if let index = index(of: item.id, in: vault) {
+        if let index = index(of: item, in: vault) {
             let entry = entries.remove(at: index)
             entries.append(entry)
             guard let sealed = entry.sealed,
@@ -44,21 +73,27 @@ actor CoverThumbnails {
         var found = try? await vault.file(of: item.id)
         if found == nil, let fallback { found = await fallback() }
         guard let file = found, !Task.isCancelled else { return nil }
-        if index(of: item.id, in: vault) != nil {
+        if index(of: item, in: vault) != nil {
             return await image(for: item, in: vault)
         }
-        let image = autoreleasepool { Self.extract(from: file, mime: item.mime) }
+        let raw = autoreleasepool { Self.extract(from: file, mime: item.mime) }
+        // Mostly blank white pages (e.g. a text-heavy PDF cover) fall back to the drawn SceneArt card (Closing 14).
+        let image = raw.flatMap { Self.isMostlyBlank($0) ? nil : $0 }
         let sealed = image.flatMap(Self.png).flatMap { try? AES.GCM.seal($0, using: key).combined }
         if image == nil || sealed != nil {
             entries.removeAll { $0.vault == nil }
-            entries.append(Entry(vault: vault, id: item.id, sealed: sealed))
+            entries.append(Entry(vault: vault, item: item, sealed: sealed))
             if entries.count > Self.capacity { entries.removeFirst() }
         }
         return image
     }
 
-    private func index(of id: UUID, in vault: ReaderVault) -> Int? {
-        entries.firstIndex { $0.id == id && $0.vault === vault }
+    func homeCopy(_ image: CGImage, item: ReaderItem) -> ReaderHomeCover? {
+        ReaderHomeCover(image, item: item)
+    }
+
+    private func index(of item: ReaderItem, in vault: ReaderVault) -> Int? {
+        entries.firstIndex { $0.id == item.id && $0.updatedAt == item.updatedAt && $0.vault === vault }
     }
 
     static func extract(from source: any ByteSource, mime: String?) -> CGImage? {
@@ -94,7 +129,31 @@ actor CoverThumbnails {
         ] as CFDictionary)
     }
 
-    private static func png(_ image: CGImage) -> Data? {
+    /// Returns true when at least 90% of sampled pixels are near-white or transparent,
+    /// so blank document first pages fall back to a drawn cover scene instead of a white card.
+    static func isMostlyBlank(_ image: CGImage) -> Bool {
+        let side = 32
+        var pixels = [UInt8](repeating: 255, count: side * side * 4)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: &pixels, width: side, height: side,
+                  bitsPerComponent: 8, bytesPerRow: side * 4, space: space,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return false }
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        var blank = 0
+        let total = side * side
+        for i in 0..<total {
+            let offset = i * 4
+            let r = Int(pixels[offset]), g = Int(pixels[offset + 1]), b = Int(pixels[offset + 2])
+            if r >= 240 && g >= 240 && b >= 240 { blank += 1 }
+        }
+        return Double(blank) / Double(total) >= 0.90
+    }
+
+    static func png(_ image: CGImage) -> Data? {
         let data = NSMutableData()
         guard let output = CGImageDestinationCreateWithData(data as CFMutableData, UTType.png.identifier as CFString, 1, nil) else {
             return nil

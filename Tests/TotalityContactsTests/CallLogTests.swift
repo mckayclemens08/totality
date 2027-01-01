@@ -32,6 +32,62 @@ private final class WaitingKeys: KeyStore, @unchecked Sendable {
                    startedAt: Self.now.addingTimeInterval(-hoursAgo * 3600), duration: duration)
     }
 
+    #if DEBUG
+    @MainActor @Test func callsSampleShowsEveryKeptCallWithoutAConnection() throws {
+        let (model, _) = try makeModel()
+        model.calendar = Self.utc
+        model.applyDebugSample()
+        model.applyDebugCalls()
+        #expect(!model.canCall)
+        #expect(model.calls.map(\.room) == ["sample-dana", "sample-sam", "sample-priya", "sample-leo"])
+        let lines = model.calls.map { $0.historyDetail(now: model.now, calendar: model.calendar) }
+        #expect(lines.first == "Today, 12 min")
+        #expect(lines.last == "Dec 18, 41 min")
+        #expect(lines.contains { $0.hasPrefix("Missed, yesterday 6:12") })
+        #expect(lines.contains { $0.hasPrefix("Missed while on another call, Mon") })
+        #expect(model.calls.compactMap(\.chatRow).map(\.title) == ["Missed voice call", "Missed while on another call"])
+    }
+
+    @MainActor @Test func homeBirthdayIsSunday() throws {
+        let (model, _) = try makeModel()
+        model.applyDebugSample()
+        let birthday = try #require(model.upcoming.first)
+        #expect(birthday.card.givenName == "Leo")
+        #expect(model.calendar.component(.weekday, from: birthday.date) == 1)
+        #expect(birthday.daysAway == 2)
+    }
+    #endif
+
+    @MainActor @Test func homeFacesOpenTheirOwnCardOnce() throws {
+        let (model, _) = try makeModel()
+        let cards = ["Leo", "Dana", "Sam"].map { ContactCard(id: UUID(), givenName: $0) }
+        model.cards = cards
+        var opens = 0
+        let tile = ContactsHomeTile(model: model, size: .small) { opens += 1 }
+        for card in cards {
+            tile.open(card)
+            #expect(model.takeRequest()?.id == card.id)
+            #expect(model.takeRequest() == nil)
+        }
+        #expect(opens == cards.count)
+    }
+
+    @MainActor @Test func homeCallbackRequiresTheDisplayedCallAndAnAvailableRoom() async throws {
+        let (model, _) = try makeModel()
+        await model.load()
+        let missed = call(.missed, hoursAgo: 1)
+        await model.record(missed)
+        var dialled: String?
+        model.onCallBack = { dialled = $0.room }
+        #expect(model.homeCallback(in: [missed.room]) == nil)
+        model.canCall = true
+        #expect(model.homeCallback(in: ["!another:usetotality.com"]) == nil)
+        let target = try #require(model.homeCallback(in: [missed.room]))
+        #expect(target == missed)
+        model.onCallBack?(target)
+        #expect(dialled == missed.room)
+    }
+
     @Test func detailsReadAsOnTheMockup() {
         #expect(call(.outgoing, hoursAgo: 1, duration: 134).detail(now: Self.now, calendar: Self.utc) == "Outgoing · 2:14 · Today")
         #expect(call(.missed, hoursAgo: 24).detail(now: Self.now, calendar: Self.utc) == "Missed · Yesterday")
@@ -67,6 +123,18 @@ private final class WaitingKeys: KeyStore, @unchecked Sendable {
             #expect(call(direction, hoursAgo: 1, duration: 60).chatRow == nil)
         }
         #expect(CallRecord.minutes(42) == "42 sec" && CallRecord.minutes(3729) == "1 hr 2 min")
+    }
+
+    @Test func busyMissSurvivesSealedHistoryAndStillOffersCallback() async throws {
+        let log = CallLog(store: MemoryBlobStore(), rootKey: try ContentRootKey.generate())
+        let busy = CallRecord(id: UUID(), room: "!room:usetotality.com", name: "Sam Okafor",
+                              direction: .missed, startedAt: Self.now, duration: nil, missedWhileBusy: true)
+        try await log.add(busy)
+        let saved = await log.calls()
+        let restored = try #require(saved.first)
+        #expect(restored == busy)
+        #expect(restored.chatRow?.id == busy.id)
+        #expect(restored.chatRow?.title == "Missed while on another call")
     }
 
     @Test func callsKeptBeforeDroppedWasNotedStillOpen() throws {

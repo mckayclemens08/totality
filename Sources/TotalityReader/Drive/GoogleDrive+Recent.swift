@@ -43,7 +43,7 @@ extension GoogleDrive {
         guard !isClosed else { throw ReaderError.closed }
         let account = account.lowercased()
         var state = try loadState()
-        guard let link = state.links.first(where: { $0.account == account && $0.folderID == folderID }) else { return }
+        guard let link = state.links.first(where: { $0.account == account && $0.folderID == folderID && $0.file == nil }) else { return }
         state.recent.removeAll { $0.key == Self.key(account, folderID) }
         state.recent.insert(DriveRecent(id: folderID, account: account, title: link.name, mime: DriveEntry.folderMime, openedAt: now()), at: 0)
         try saveState(state)
@@ -57,14 +57,18 @@ extension GoogleDrive {
         let state = try loadState()
         let opened = Dictionary(state.recent.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         // Folders of accounts not connected here still show, as "Connect to see".
-        let folders = state.links.map { link in
+        let folders = state.links.filter { $0.file == nil }.map { link in
             opened[Self.key(link.account, link.folderID)].map { DriveRecent(id: link.folderID, account: link.account, title: link.name, mime: DriveEntry.folderMime, openedAt: $0.openedAt) }
                 ?? DriveRecent(id: link.folderID, account: link.account, title: link.name, mime: DriveEntry.folderMime, openedAt: link.linkedAt)
         }
         // A file stays on the tile even when this device holds no listing of its folder, such as one opened
         // from home search: the owner wants opened Drive files kept beside the folders (2026-11-16). Where it
         // is gets found again when it's tapped.
-        let files = state.recent.filter { !$0.isFolder }
+        var files = state.recent.filter { !$0.isFolder }
+        for link in state.links where opened[link.id] == nil {
+            guard let file = link.file else { continue }
+            files.append(DriveRecent(id: file.id, account: link.account, title: file.name, mime: file.mime, openedAt: link.linkedAt))
+        }
         return (folders + files).sorted { $0.openedAt > $1.openedAt }
     }
 
@@ -88,7 +92,13 @@ extension GoogleDrive {
     /// Every file in a kept listing inside a linked folder, or inside `roots`, by `"account/fileID"`.
     func listedFiles(in state: State, under roots: [String]? = nil) -> [String: (folderID: String, entry: DriveEntry)] {
         var found: [String: (folderID: String, entry: DriveEntry)] = [:]
-        for key in reachable(in: state, from: roots) {
+        let keys = reachable(in: state, from: roots)
+        for link in state.links where keys.contains(link.id) {
+            if let file = link.file, file.id == link.folderID, !file.isFolder {
+                found[link.id] = (file.id, file)
+            }
+        }
+        for key in keys {
             guard let id = state.listings[key], let plain = try? open(id),
                   let listing = try? JSONDecoder().decode(DriveListing.self, from: plain),
                   Self.key(listing.account, listing.folderID) == key

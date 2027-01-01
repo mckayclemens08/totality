@@ -10,6 +10,69 @@ import TotalityCore
         return (TasksModel(vault: vault, calendar: denver, now: { agreed }), vault)
     }
 
+    #if DEBUG
+    @Test func homeRowsMatchProgressAndOpenTheirOwnTasks() throws {
+        let (model, _) = try model()
+        model.applyDebugSample()
+        #expect(model.progress.count == "1 of 4")
+        #expect(model.homeTasks.map(\.title) == ["Print permit", "Fuel canister", "Charge lamp", "Call Leo"])
+        for row in model.homeTasks {
+            #expect(model.requestHomeTask(row.id))
+            #expect(model.takeRequestedTask()?.id == row.id)
+            #expect(model.takeRequestedTask() == nil)
+        }
+        let removed = model.tasks.removeLast()
+        #expect(!model.requestHomeTask(removed.id))
+        #expect(model.requestedTask == nil)
+    }
+    #endif
+
+    @Test func legacyHomeOpensTheStoredTaskBeforeRefresh() async throws {
+        let (writer, vault) = try model()
+        await writer.load()
+        let permit = try #require(await writer.addTask(title: "Print permit", scheduled: writer.today))
+        let restored = TasksModel(vault: vault, calendar: denver, now: { agreed })
+        await restored.restoreHomeTasks()
+        let row = try #require(restored.homeTasks.first)
+        #expect(restored.requestHomeTask(row.id))
+        #expect(restored.takeRequestedTask()?.id == permit.id)
+    }
+
+    @Test func lastHomeCompletionOpensItsOwnLogbookDetail() async throws {
+        let (model, _) = try model()
+        await model.load()
+        let task = try #require(await model.addTask(title: "Print permit", scheduled: model.today))
+        await model.toggle(task.id)
+        let row = try #require(model.homeTasks.first)
+        #expect(model.requestHomeTask(row.id))
+        let detail = try #require(model.takeRequestedTask())
+        #expect(detail.id == task.id)
+        #expect(TaskRules.bucket(of: detail, today: model.today) == .logbook)
+        #expect(model.logbook().flatMap(\.tasks).map(\.id) == [task.id])
+        #expect(model.takeRequestedTask() == nil)
+    }
+
+    @Test func homeIncludesOverdueAndDeadlineOnlyTasksUntilFinishedToday() async throws {
+        let (model, _) = try model()
+        await model.load()
+        let yesterday = model.today.adding(days: -1, in: denver)
+        let permit = try #require(await model.addTask(title: "Print permit", scheduled: yesterday))
+        let fuel = try #require(await model.addTask(title: "Buy fuel"))
+        await model.change(fuel.id) { $0.deadline = model.today }
+        #expect(Set(model.homeTasks.map(\.id)) == Set([permit.id, fuel.id]))
+        await model.toggle(fuel.id)
+        #expect(model.homeTasks.first?.id == fuel.id)
+        await model.toggle(permit.id)
+        #expect(model.progress.count == "2 of 2")
+        #expect(model.glance?.isQuiet == false)
+        let allHomeTasksCompleted = model.homeTasks.allSatisfy { $0.isCompleted }
+        #expect(allHomeTasksCompleted)
+        let previous = agreed.addingTimeInterval(-86400)
+        model.tasks[0].completedAt = previous
+        #expect(model.progress.count == "1 of 1")
+        #expect(model.homeTasks.map(\.id) == [model.tasks[1].id])
+    }
+
     @Test func askSavesLiteralTitleAndDayTogether() async throws {
         let (model, vault) = try model()
         await model.load()
@@ -163,5 +226,36 @@ import TotalityCore
         #expect(registry.refreshers.map(\.module) == [.tasks])
         // Step 4: timed tasks go on the Calendar through the registry.
         #expect(registry.agendas.map(\.module) == [.tasks])
+    }
+
+    @Test("Requested task stays pending across cache misses instead of reporting deleted (#6)")
+    func requestedTaskRetainedAcrossCacheMiss() async throws {
+        let blobs = MemoryBlobs()
+        let key = try ContentRootKey.generate()
+        let (model, vault) = try model(blobs, key: key)
+        await model.load()
+        let lateTask = TaskItem(title: "Arriving late", place: .anytime, createdAt: agreed)
+        model.requestedTask = lateTask.id
+
+        #expect(model.takeRequestedTask() == nil)
+        #expect(model.requestedTask == lateTask.id)
+        #expect(model.requestedTaskStillArriving == lateTask.id)
+        #expect(model.notice == nil)
+
+        // Task arrives on the next refresh and resolves immediately.
+        try await vault.save(lateTask)
+        await model.load()
+        let resolved = model.takeRequestedTask()
+        #expect(resolved?.id == lateTask.id)
+        #expect(model.requestedTask == nil)
+        #expect(model.requestedTaskStillArriving == nil)
+
+        // Closing "Still arriving" explicitly drops a missing request.
+        let missingID = UUID()
+        model.requestedTask = missingID
+        #expect(model.takeRequestedTask() == nil)
+        model.dismissRequestedTask()
+        #expect(model.requestedTask == nil)
+        #expect(model.requestedTaskStillArriving == nil)
     }
 }

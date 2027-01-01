@@ -4,6 +4,61 @@ public enum PushError: Error, Equatable, Sendable {
     case signedOut, refused, offline, unavailable
 }
 
+/// This phone's ordinary push token registration, bound to a random UUID (never a username or hash).
+/// Stored in Keychain readable after first unlock so the Notification Service Extension can verify
+/// incoming push payloads against the active account even while the phone is locked.
+public struct PushRegistration: Codable, Equatable, Sendable {
+    public enum Reading: Equatable, Sendable {
+        case locked, empty, kept(PushRegistration)
+    }
+
+    public let id: UUID
+    public let account: String
+    public let token: Data
+
+    public init(id: UUID = UUID(), account: String, token: Data) {
+        self.id = id
+        self.account = account
+        self.token = token
+    }
+
+    public func isFor(_ pushID: UUID, account: String?) -> Bool {
+        id == pushID && self.account == account
+    }
+
+    public static var keys: any KeyStore { KeychainKeyStore(service: "app.totality.push", afterFirstUnlock: true) }
+    static let item = "registration"
+
+    public static func read(_ keys: any KeyStore = PushRegistration.keys) -> Reading {
+        do {
+            guard let data = try keys.load(item), let kept = try? JSONDecoder().decode(PushRegistration.self, from: data) else { return .empty }
+            return .kept(kept)
+        } catch {
+            return .locked
+        }
+    }
+
+    public static func current(_ keys: any KeyStore = PushRegistration.keys) -> PushRegistration? {
+        if case .kept(let kept) = read(keys) { kept } else { nil }
+    }
+
+    /// Reuses the existing registration ID if it already matches `account` and `token`; otherwise creates a new random UUID.
+    public static func ensure(account: String, token: Data, keys: any KeyStore = PushRegistration.keys) -> PushRegistration {
+        if case .kept(let existing) = read(keys), existing.account == account, existing.token == token {
+            return existing
+        }
+        let fresh = PushRegistration(account: account, token: token)
+        try? fresh.save(keys)
+        return fresh
+    }
+
+    public func save(_ keys: any KeyStore = PushRegistration.keys) throws {
+        try keys.save(try JSONEncoder().encode(self), as: Self.item)
+    }
+
+    public static func clear(_ keys: any KeyStore = PushRegistration.keys) { try? keys.delete(item) }
+}
+
 /// Talks to Totality's push service (`server/push/`, issue 164). A phone registers its Apple push token
 /// there, and the server wakes it with an empty silent push. For instant Gmail sync the phone also links
 /// each Gmail address with Google's ID token for it, and the server keeps only a keyed hash.
@@ -33,8 +88,12 @@ public struct PushClient: Sendable {
     /// `visible`: this build has the notification extension, so Messages pushes can arrive as alerts
     /// (with only the Matrix room and event IDs) that the phone fills in, instead of silent wakes that
     /// iOS holds back and delivers in bunches.
-    public func register(device: Data, sandbox: Bool, visible: Bool = true) async throws {
-        try await post("push/device", ["token": Self.hex(device), "sandbox": sandbox, "visible": visible])
+    /// `registration`: a random UUID this phone made when registering for pushes (never a username or
+    /// hash). New push servers echo it back as `recipient` so raw pushes never open under another account.
+    public func register(device: Data, sandbox: Bool, visible: Bool = true, registration: UUID? = nil) async throws {
+        var fields: [String: Any] = ["token": Self.hex(device), "sandbox": sandbox, "visible": visible]
+        if let registration { fields["registration"] = registration.uuidString.lowercased() }
+        try await post("push/device", fields)
     }
 
     public func remove(device: Data) async throws {

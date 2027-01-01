@@ -12,21 +12,23 @@ public struct OutboxBanner: View {
         self.onOpen = onOpen
     }
 
+    /// OUT-01: show the banner ONLY for items that need attention (failed or needs review).
+    /// Ordinary offline waiting shows a small clock on the item itself, never a banner.
     public static func shows(_ outbox: Outbox = .shared) -> Bool {
-        outbox.isOffline || !outbox.items.isEmpty
+        outbox.needsAttentionCount > 0
     }
 
     public var body: some View {
         let theme = Theme.current
-        let items = outbox.items
-        let waiting = outbox.waitingCount
-        let review = items.count - waiting
+        let failed = outbox.items.filter { $0.state == .failed }.count
+        let review = outbox.items.filter { $0.state == .needsReview }.count
         Button(action: onOpen) {
             HStack(spacing: Space.s3) {
-                Image(systemName: outbox.isOffline ? "wifi.slash" : "tray.and.arrow.up")
+                Image(systemName: failed > 0 ? "exclamationmark.triangle" : "tray.and.arrow.up")
                     .font(Typeface.callout)
+                    .foregroundStyle((failed > 0 ? theme.clay : theme.textPrimary).color)
                     .accessibilityHidden(true)
-                Text(Self.line(offline: outbox.isOffline, waiting: waiting, review: review))
+                Text(Self.line(offline: false, waiting: failed, review: review))
                     .font(Typeface.callout)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: Space.s2)
@@ -44,7 +46,7 @@ public struct OutboxBanner: View {
 
     static func line(offline: Bool, waiting: Int, review: Int) -> String {
         var parts: [String] = offline ? ["Offline"] : []
-        if waiting > 0 { parts.append("\(waiting) waiting to send") }
+        if waiting > 0 { parts.append(waiting == 1 ? "1 didn’t send" : "\(waiting) didn’t send") }
         if review > 0 { parts.append(review == 1 ? "1 to review" : "\(review) to review") }
         return parts.isEmpty ? "Outbox" : parts.joined(separator: " · ")
     }
@@ -97,7 +99,7 @@ public struct OutboxView: View {
                 cancelling = nil
                 run(item) { await outbox.cancel(item) }
             }
-            Button("Keep queued", role: .cancel) { cancelling = nil }
+            Button("Back", role: .cancel) { cancelling = nil }
         } message: { item in
             Text(Self.cancelLine(item))
         }
@@ -107,14 +109,23 @@ public struct OutboxView: View {
         let theme = Theme.current
         let working = busy.contains(item.id)
         return HStack(spacing: Space.s3) {
-            VStack(alignment: .leading, spacing: Space.s1) {
-                Text(item.title)
-                    .font(Typeface.body)
-                    .lineLimit(2)
-                Text(item.detail + " · " + Self.stateName(item.state))
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
+            Button {
+                _ = outbox.review(item)
+            } label: {
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(item.title)
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(2)
+                    Text(item.detail + " · " + Self.stateName(item.state))
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens draft")
             Spacer(minLength: Space.s2)
             if working {
                 ProgressView().accessibilityLabel("Working")

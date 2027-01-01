@@ -76,6 +76,7 @@ public struct ContactSearchSheet: View {
                 .font(Typeface.micro)
                 .foregroundStyle(Theme.current.textSecondary.color)
         }
+        .fullSheet()
     }
 }
 
@@ -141,15 +142,30 @@ struct RecentlyDeletedSheet: View {
 
 struct ContactsSettingsSheet: View {
     @Bindable var model: ContactsModel
+    let onImport: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
     let onDone: () -> Void
     @State private var updates: [ContactUpdate]?
     @State private var chosen: Set<UUID> = []
     @State private var isChecking = false
 
+    var syncToggle: some View {
+        let theme = Theme.current
+        return Toggle(isOn: $model.settingsSync) {
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text("Keep both the same").font(Typeface.callout.weight(.semibold))
+                Text("Changes go both ways").font(Typeface.homeMusicArtist)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+        }
+        .toggleStyle(GlassToggleStyle())
+        .accessibilityHint("Edits sync both ways for cards copied from this iPhone. Notes, labels and username links stay in Totality.")
+    }
+
     var body: some View {
         let theme = Theme.current
-        ContactsSheet(title: "Contacts settings", cancel: "Done", onCancel: onDone) {
-            if let updates, !updates.isEmpty {
+        ContactsSheet(title: "iPhone Contacts", cancel: "Close", onCancel: onDone) {
+            if model.offersManualCheck, let updates, !updates.isEmpty {
                 HeaderPill("Save \(chosen.count)", isProminent: true) {
                     Task {
                         await model.apply(updates.filter { chosen.contains($0.id) })
@@ -159,16 +175,29 @@ struct ContactsSettingsSheet: View {
                 .disabled(chosen.isEmpty)
             }
         } content: {
-            Text("iPhone Contacts")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-                .accessibilityAddTraits(.isHeader)
-            if model.device == nil || model.deviceAccess == .denied || model.deviceAccess == .notAsked {
+            syncToggle
+                .itemCard()
+                .onChange(of: model.settingsSync) { _, _ in updates = nil; chosen = [] }
+                .disabled(!model.canConfigureSync && !model.settingsSync)
+
+            Button(action: onImport) {
+                HStack {
+                    Text("Bring in people").font(Typeface.callout.weight(.semibold))
+                    Spacer()
+                    Text("All or chosen").font(Typeface.homeMusicArtist).foregroundStyle(theme.textSecondary.color)
+                }
+                .frame(minHeight: Space.s6)
+                .itemCard()
+            }
+            .buttonStyle(SoftPress())
+            .disabled(!model.canOfferImport)
+
+            if !model.canConfigureSync {
                 Text("Totality can’t see your iPhone contacts.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                 if model.deviceAccess == .denied { OpenSettingsButton() }
-            } else if let updates {
+            } else if model.offersManualCheck, let updates {
                 if updates.isEmpty {
                     Text("Nothing changed in iPhone Contacts since you copied your cards.")
                         .font(Typeface.caption)
@@ -205,37 +234,51 @@ struct ContactsSettingsSheet: View {
                         }
                     }
                 }
-            } else {
+            } else if model.offersManualCheck {
                 TileButton(isChecking ? "Checking…" : "Check iPhone Contacts", systemImage: "arrow.triangle.2.circlepath", isProminent: true) {
                     Task {
                         isChecking = true
                         let found = await model.pendingUpdates()
+                        defer { isChecking = false }
+                        guard model.offersManualCheck else { return }
                         chosen = Set(found.map(\.id))
                         updates = found
-                        isChecking = false
                     }
                 }
                 .disabled(isChecking)
             }
-            Toggle(isOn: $model.twoWaySync) {
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    Text("Two-way sync")
-                        .font(Typeface.body.weight(.semibold))
-                        .foregroundStyle(theme.textPrimary.color)
-                    Text("Edits here also change iPhone Contacts, and changes there come in here, for cards copied from this iPhone.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-            }
-            .tint(theme.accent.color)
-            .itemCard()
-            .disabled(model.device == nil || model.deviceAccess == .denied || model.deviceAccess == .notAsked)
-            Text("Your Totality notes, labels and @username links are never written to the iPhone. Contacts you didn't share with Totality stay unseen.")
-                .font(Typeface.micro)
+            Text("Saved encrypted. Totality can’t read your address book.")
+                .font(Typeface.homeMusicArtist)
                 .foregroundStyle(theme.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        #if os(iOS)
+        .presentationDetents(typeSize.isAccessibilitySize || updates != nil ? [.large] :
+            model.settingsSync && model.canConfigureSync ? [.height(Space.s8 * 4 + Space.s5), .large] : [.medium, .large])
+        .presentationDragIndicator(.visible)
+        #endif
     }
 }
+
+#if DEBUG
+extension ContactsModel {
+    public static func sampleShareCard(close: @escaping () -> Void) -> some View {
+        let sample = ContactsModel(vault: nil, device: nil)
+        sample.applyDebugSample()
+        return sample.sampleCardContent(close: close)
+    }
+
+    @ViewBuilder private func sampleCardContent(close: @escaping () -> Void) -> some View {
+        if let leo = cards.first(where: { $0.username == "leo_marsh" }) {
+            ShareCardSheet(model: self, card: leo, onDone: close)
+        }
+    }
+
+    public func sampleSettings(close: @escaping () -> Void) -> some View {
+        ContactsSettingsSheet(model: self, onImport: close, onDone: close)
+    }
+}
+#endif
 
 // MARK: Import
 
@@ -300,6 +343,75 @@ struct ImportSheet: View {
     }
 }
 
+/// What a contact file would add, before any of it is.
+struct ContactFileSheet: View {
+    let model: ContactsModel
+    @State private var left: Set<UUID> = []
+    @State private var adding = false
+
+    var body: some View {
+        let theme = Theme.current
+        let picked = Set(model.fileCards.map(\.id)).subtracting(left)
+        ContactsSheet(title: model.fileCards.count == 1 ? "Add contact" : "Add contacts", cancel: "Cancel", onCancel: model.dropFileCards) {
+            HeaderPill(model.fileCards.count == 1 ? "Add" : "Add \(picked.count)", isProminent: true) {
+                adding = true
+                Task {
+                    await model.addFileCards(picked)
+                    adding = false
+                }
+            }
+            .disabled(picked.isEmpty || adding)
+        } content: {
+            if let notice = model.notice { NoticeLine(text: notice) { model.notice = nil } }
+            RowsCard {
+                ForEach(model.fileCards) { card in
+                    Button {
+                        if left.contains(card.id) { left.remove(card.id) } else { left.insert(card.id) }
+                    } label: {
+                        HStack(alignment: .top, spacing: Space.s3) {
+                            Image(systemName: left.contains(card.id) ? "circle" : "checkmark.circle.fill")
+                                .foregroundStyle((left.contains(card.id) ? theme.textSecondary : theme.accent).color)
+                            VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                                Text(card.name)
+                                    .font(Typeface.body.weight(.semibold))
+                                    .foregroundStyle(theme.textPrimary.color)
+                                ForEach(card.fileLines, id: \.self) { line in
+                                    Text(line)
+                                        .font(Typeface.caption)
+                                        .foregroundStyle(theme.textSecondary.color)
+                                }
+                            }
+                            .multilineTextAlignment(.leading)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, Space.s2)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(SoftPress())
+                    .accessibilityAddTraits(left.contains(card.id) ? [] : .isSelected)
+                }
+            }
+        }
+        .interactiveDismissDisabled(adding)
+    }
+}
+
+extension ContactCard {
+    /// Everything a file says about someone, one line each.
+    var fileLines: [String] {
+        var lines = company.isEmpty || company == name ? [] : [company]
+        lines += phones.map { "\($0.label) · \($0.value)" } + emails.map { "\($0.label) · \($0.value)" }
+        lines += addresses.map { "\($0.label) · \($0.oneLine)" }
+        if let birthday {
+            let day = DateComponents(calendar: .current, year: birthday.year ?? 2000, month: birthday.month, day: birthday.day).date
+            let style = Date.FormatStyle.dateTime.month(.wide).day()
+            if let day { lines.append("Birthday · " + day.formatted(birthday.year == nil ? style : style.year())) }
+        }
+        if !notes.isEmpty { lines.append(notes) }
+        return lines
+    }
+}
+
 // MARK: Merge
 
 struct MergeSheet: View {
@@ -309,6 +421,14 @@ struct MergeSheet: View {
     @State private var query = ""
     @State private var other: ContactCard?
     @State private var keepsMine = true
+    @State private var merging = false
+
+    init(model: ContactsModel, keep: ContactCard, suggested: ContactCard? = nil, onDone: @escaping () -> Void) {
+        self.model = model
+        self.keep = keep
+        self.onDone = onDone
+        _other = State(initialValue: suggested)
+    }
 
     var body: some View {
         let theme = Theme.current
@@ -316,13 +436,20 @@ struct MergeSheet: View {
             if let other {
                 HeaderPill("Merge", isProminent: true) {
                     Task {
-                        if keepsMine { await model.merge(keep: keep, other: other) } else { await model.merge(keep: other, other: keep) }
-                        onDone()
+                        guard !merging else { return }
+                        merging = true
+                        defer { merging = false }
+                        let saved = await model.merge(keep: keepsMine ? keep : other, other: keepsMine ? other : keep)
+                        if saved != nil { onDone() }
                     }
                 }
+                .disabled(merging)
             }
         } content: {
             if let other {
+                if let notice = model.notice {
+                    NoticeLine(text: notice) { model.notice = nil }
+                }
                 Text("Everything from both is kept. Where both have a name, pick one.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
@@ -382,6 +509,7 @@ struct MergeSheet: View {
 // MARK: Link to @username
 
 struct LinkSheet: View {
+    var onDraft: ((ContactCard) -> Void)? = nil
     let model: ContactsModel
     let card: ContactCard
     let onDone: () -> Void
@@ -405,22 +533,33 @@ struct LinkSheet: View {
                 #endif
                 .onSubmit { Task { await link() } }
                 .raisedField()
+            if !typed.isEmpty {
+                MentionPicker(query: String(typed.drop(while: { $0 == "@" })), peopleOnly: true) { mention in
+                    if case .person(let handle) = mention { typed = handle }
+                }
+            }
             if let problem {
                 Text(problem)
                     .font(Typeface.caption)
                     .foregroundStyle(theme.danger.color)
             }
-            Text("Totality's server learns only that you looked up this profile, as when anyone opens one. The link itself stays inside the encrypted card.")
+            Text("Totality looks up the name you type for suggestions. The link itself stays inside the encrypted card.")
                 .font(Typeface.micro)
                 .foregroundStyle(theme.textSecondary.color)
         }
+        .fullSheet()
     }
 
     private func link() async {
         isChecking = true
         defer { isChecking = false }
-        switch await model.link(card, to: typed) {
-        case .linked: onDone()
+        let result: ContactsModel.LinkResult
+        if onDraft != nil { result = await model.linkedDraft(card, to: typed) }
+        else { result = await model.link(card, to: typed) }
+        switch result {
+        case .linked(let changed):
+            onDraft?(changed)
+            onDone()
         case .notAHandle: problem = "A username is 3 to 24 letters, numbers or underscores."
         case .noProfile: problem = "There's no profile you can see at that username."
         case .unavailable: problem = "Profiles couldn't be checked. You may be offline. Try again."
@@ -433,7 +572,9 @@ struct LinkSheet: View {
 struct ShareCardSheet: View {
     let model: ContactsModel
     let onDone: () -> Void
-    private let share: ContactShare
+    @State private var next = false
+    // Keep field IDs paired with the selection when the presenting view recreates its sample.
+    @State private var share: ContactShare
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @State private var selected: Set<ContactShareField>
     @State private var messagesDraft: ShareRequest?
@@ -445,29 +586,57 @@ struct ShareCardSheet: View {
     init(model: ContactsModel, card: ContactCard, onDone: @escaping () -> Void) {
         self.model = model
         self.onDone = onDone
-        let copy = ContactShare(card)
-        share = copy
+        let copy = Self.sharingCopy(card)
+        _share = State(initialValue: copy)
         _selected = State(initialValue: copy.defaults)
     }
 
+    static func sharingCopy(_ card: ContactCard) -> ContactShare {
+        var copy = card
+        copy.notes = ""
+        return ContactShare(copy)
+    }
+
     var body: some View {
-        ContactsSheet(title: "Share card", cancel: "Done", onCancel: onDone, action: { EmptyView() }) {
-            RowsCard {
-                ForEach(share.rows) { row in field(row) }
+        VStack(alignment: .leading, spacing: Space.s4) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    if next {
+                        GlassGroup {
+                            ForEach(share.rows.filter { $0.id == .name || $0.id == .labels }) { row in field(row) }
+                        }
+                        Text(text).font(Typeface.body)
+                        if text.isEmpty { Text("Choose at least one field.").font(Typeface.caption) }
+                        destinations
+                        ExportWarning("vCard")
+                        if saving { ProgressView("Saving to Reader…") }
+                        if saved { Label("Saved to Reader", systemImage: "checkmark").font(Typeface.caption) }
+                        if let problem { Text(problem).font(Typeface.caption).foregroundStyle(Theme.current.danger.color) }
+                    } else {
+                        GlassGroup {
+                            ForEach(share.mainRows) { row in
+                                if row.id != share.mainRows.first?.id { RowLine() }
+                                SwitchRow(share.switchTitle(row), isOn: Binding(get: { selected.contains(row.id) }, set: { value in
+                                    if value { selected.insert(row.id) } else { selected.remove(row.id) }
+                                    saved = false
+                                }))
+                            }
+                        }
+                        Text("Your notes are never included.")
+                            .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            destinations
-            ExportWarning("vCard")
-            if text.isEmpty {
-                Text("Choose at least one field.").font(Typeface.caption)
-            }
-            if saving { ProgressView("Saving to Reader…") }
-            if saved {
-                Label("Saved to Reader", systemImage: "checkmark").font(Typeface.caption)
-            }
-            if let problem {
-                Text(problem).font(Typeface.caption).foregroundStyle(Theme.current.danger.color)
+            if !next {
+                HeaderPill("Next", isProminent: true, expands: true) { next = true }
             }
         }
+        .padding(Space.s4)
+        .sheetHeader("Share \(share.card.shortName)’s card", onClose: {
+            if next { next = false } else { onDone() }
+        })
+        .presentationDetents([.fraction(0.53), .large])
+        .presentationDragIndicator(.visible)
         .chatShareSheet(item: $messagesDraft, asDraft: true)
         .savesFile(isPresented: $exporting, exporting ? SavedFile(share.vCard(selected: selected)) : nil,
                    named: share.filename(selected: selected), type: .vCard)
@@ -502,7 +671,6 @@ struct ShareCardSheet: View {
     private func field(_ row: ContactShare.Row) -> some View {
         let checked = selected.contains(row.id)
         let detail = if row.id == .labels, !checked { "Off by default" }
-            else if row.id == .notes, !checked { "Private · off by default" }
             else { row.value }
         return Button {
             withMotion(Motion.snappy) {

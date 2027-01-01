@@ -8,11 +8,7 @@ struct JournalRow: View {
     var body: some View {
         let theme = Theme.current
         HStack(spacing: Space.s3) {
-            Image(systemName: "text.book.closed")
-                .foregroundStyle(theme.accent.color)
-                .font(Typeface.body).fixedIcon()
-                .frame(width: Space.s5)
-                .accessibilityHidden(true)
+            TileIconSquare("square.and.pencil", color: theme.plum.color)
             VStack(alignment: .leading, spacing: Space.s1) {
                 // The lock sits by the name, so the line under it has the whole width.
                 HStack(spacing: Space.s1) {
@@ -30,19 +26,19 @@ struct JournalRow: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.vertical, Space.s1)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 
     private var detail: String {
+        if let sample = model.sampleDetail(of: ReaderModel.sampleJournalID) { return sample }
         switch model.journalLoaded {
         case nil: return "Opening"
         case false?: return "Your journal didn't open. Pull down to try again."
         case true?:
             let words = model.journalTodayWords == 1 ? "1 word" : "\(model.journalTodayWords) words"
             let streak = model.journalStreak
-            return streak > 1 ? "\(words) today · \(streak) days running" : "\(words) today"
+            return streak > 1 ? "Today, \(words) · \(streak) days running" : "Today, \(words)"
         }
     }
 }
@@ -63,6 +59,14 @@ struct JournalView: View {
     @State private var unreadable: Set<UUID> = []
     @State private var noteFor: NoteDraft?
     @State private var showsMonth = false
+    @State private var showsMenu = false
+    /// How tall today's notes are, up to the cap.
+    @State private var asideHeight: CGFloat = 0
+    @State private var loadingTexts = false
+    @State private var readGeneration = UUID()
+    @State private var pendingListen = false
+    @State private var pendingExport = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showsExport = false
     @State private var place = JournalPlace()
     @State private var query = ""
@@ -76,47 +80,62 @@ struct JournalView: View {
 
     private var todayDay: String? { today?.journal?.day }
 
-    /// Days with something in them, other than today.
-    private var pastDays: Set<String> {
-        model.journal.days.union(model.journal.notes.keys).subtracting([todayDay].compactMap { $0 })
+    private var written: Set<String> {
+        var days = model.journal.days.union(model.journal.notes.compactMap { day, notes in
+            notes.contains { $0.byteCount > 0 } ? day : nil
+        })
+        if let todayDay, !editor.text.isEmpty { days.insert(todayDay) }
+        return days
+    }
+
+    private var footer: String {
+        var words = editor.stats.words
+        #if DEBUG
+        if let sample = model.journalSample, sample.state != "empty", editor.revision <= 1 { words = 214 }
+        #endif
+        let count = todayDay.map { JournalClock.streak(days: written, today: $0) } ?? 0
+        let total = words == 1 ? "1 word" : "\(words) words"
+        return count == 0 ? total : total + (count == 1 ? " · 1 day" : " · \(count) days")
     }
 
     var body: some View {
         Group {
             if failed {
-                ReaderMessage(
-                    systemImage: "lock.slash", title: "Your journal didn't open",
-                    detail: "This device's copy couldn't be read. Go back and try again."
-                )
+                ProblemCard("Your journal didn’t open", systemImage: "lock.slash",
+                            detail: "This device’s copy couldn’t be read.") {
+                    HeaderPill("Try again") { Task { await open(retry: true) } }
+                }.statePage()
             } else if let today {
                 ZStack {
                     // Today's page stays put underneath, so its writing page doesn't start over.
                     todayPage(today)
-                        .opacity(place.isToday ? 1 : 0)
-                        .allowsHitTesting(place.isToday)
-                        .accessibilityHidden(!place.isToday)
-                    if let day = place.day {
+                        .opacity(place.isToday && !showsMonth ? 1 : 0)
+                        .allowsHitTesting(place.isToday && !showsMonth)
+                        .accessibilityHidden(!place.isToday || showsMonth)
+                    if showsMonth {
+                        JournalMonthSheet(days: written, today: todayDay, showing: place.day,
+                                          onSearch: { showsMonth = false; place.search() }) { day in
+                            showsMonth = false
+                            place.goToToday()
+                            place.open(day, today: todayDay)
+                        }
+                    } else if let day = place.day {
                         dayPage(day)
                     } else if place.searching {
                         searchPage
                     }
                 }
             } else {
-                ProgressView("Opening your journal")
-                    .font(Typeface.callout)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                PageShape(.detail).statePage()
             }
         }
         .background(Backdrop())
-        // Outside the scrolling page, so it rides above the keyboard instead of hiding under it.
-        .safeAreaInset(edge: .bottom) {
-            if today != nil, place.isToday {
-                WritingBar(controller: editor)
-            } else if let entryID = visibleDayEntryID {
-                HeaderButton("Listen", systemImage: "play.fill") {
-                    Task { await model.openListenPlayer(for: entryID) }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if today != nil, place.isToday, !showsMonth {
+                VStack(spacing: Space.s2) {
+                    Text(footer).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                    WritingBar(controller: editor)
                 }
-                .padding(.bottom, Space.s2)
             }
         }
         .navigationTitle("Journal")
@@ -126,23 +145,38 @@ struct JournalView: View {
         .toolbar(.hidden, for: .navigationBar)
         #endif
         .safeAreaInset(edge: .top, spacing: 0) {
-            JournalHeader(
-                place: place, streak: model.journalStreak,
-                onBack: back,
-                onToday: { withMotion(Motion.smooth) { place.goToToday() } },
-                onSearch: { withMotion(Motion.smooth) { place.search() } },
-                onCalendar: { showsMonth = true },
-                onExport: { showsExport = true }
-            )
+            JournalHeader(place: place, day: place.day ?? todayDay, month: showsMonth,
+                          onBack: back, onToday: { showsMonth = false; place.goToToday() },
+                          onCalendar: { editor.run("blur"); showsMonth = true },
+                          onMenu: { editor.run("blur"); showsMenu = true })
         }
         .edgeSwipeBack { back() }
-        .sheet(isPresented: $showsMonth) {
-            JournalMonthSheet(days: model.journal.days.union(model.journal.notes.keys), today: todayDay,
-                              showing: place.day) { day in
-                showsMonth = false
-                withMotion(Motion.smooth) {
-                    place.goToToday()
-                    place.open(day, today: todayDay)
+        .overlay {
+            if showsMenu {
+                ZStack {
+                    Theme.current.bg.color.opacity(0.001).ignoresSafeArea().onTapGesture { showsMenu = false }
+                    GlassGroup {
+                        VStack(spacing: 0) {
+                            ForEach(JournalAction.allCases, id: \.self) { action in
+                                if action != .search { Divider() }
+                                Button { perform(action) } label: {
+                                    HStack {
+                                        Text(action.rawValue)
+                                        Spacer()
+                                        Image(systemName: action.icon)
+                                    }
+                                    .frame(minHeight: Metric.headerButton)
+                                    .contentShape(Rectangle())
+                                }.buttonStyle(SoftPress())
+                            }
+                        }
+                    }
+                    .font(Typeface.body)
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : Space.s8 * 4 + Space.s2)
+                    .padding(.horizontal, Space.s4)
+                    .accessibilityAddTraits(.isModal)
+                    .accessibilityAction(.escape) { showsMenu = false }
                 }
             }
         }
@@ -154,7 +188,7 @@ struct JournalView: View {
                         await editor.exportDocument(text, title: "Journal")
                     },
                     currentText: { await manuscript() },
-                    journalDays: model.journal.days.union(model.journal.notes.keys).sorted(),
+                    journalDays: written.sorted(),
                     journalText: { first, last in await manuscript(from: first, to: last) }
                 )
             }
@@ -163,6 +197,11 @@ struct JournalView: View {
             JournalNoteSheet(draft: draft.item, model: model)
         }
         .task { await open() }
+        .onChange(of: editor.phase) {
+            guard editor.phase == .ready else { return }
+            if pendingListen { pendingListen = false; perform(.listen) }
+            if pendingExport { pendingExport = false; showsExport = true }
+        }
         .onChange(of: model.journal) { Task { await loadTexts() } }
         .onChange(of: visibleDayEntryID, initial: true) { _, id in
             model.beginReading(id, token: readingFocusID)
@@ -170,6 +209,8 @@ struct JournalView: View {
         .onChange(of: model.requestedJournalDay, initial: true) { _, day in
             guard let day, today != nil else { return }
             model.requestedJournalDay = nil
+            showsMenu = false
+            showsMonth = false
             withMotion(Motion.smooth) { place.open(day, today: todayDay) }
         }
         .onDisappear { model.endReading(token: readingFocusID) }
@@ -184,36 +225,74 @@ struct JournalView: View {
     }
 
     private func back() {
-        if place.isToday {
+        if showsMenu { showsMenu = false }
+        else if showsMonth { showsMonth = false }
+        else if place.isToday {
             dismiss()
         } else {
             withMotion(Motion.smooth) { place.back() }
         }
     }
 
-    private func todayPage(_ today: ReaderItem) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.s4) {
-                if pastDays.isEmpty {
-                    Text("Your journal starts today")
-                        .font(Typeface.title)
-                        .foregroundStyle(Theme.current.textPrimary.color)
-                        .padding(.top, Space.s4)
-                }
-                VStack(alignment: .leading, spacing: Space.s2) {
-                    JournalTodayHeading(day: todayDay, notes: model.journal.notes[todayDay ?? ""] ?? [], texts: texts) { note in
-                        noteFor = NoteDraft(item: note)
+    private func perform(_ action: JournalAction) {
+        showsMenu = false
+        switch action {
+        case .search:
+            editor.run("blur")
+            place.search()
+        case .export:
+            if editor.phase == .starting { pendingExport = true }
+            else { showsExport = true }
+        case .listen:
+            guard !model.isJournalSample else { return }
+            if editor.phase == .starting { pendingListen = true; return }
+            Task {
+                if place.isToday {
+                    await editor.flush()
+                    if editor.text.isEmpty { model.notice = "Nothing written today."; return }
+                    if let today {
+                        model.listenToJournal(today, text: editor.text)
                     }
-                    JournalEditor(
-                        draft: today, model: model, editor: editor, placeholder: "What happened today?", focusOnOpen: showing == nil,
-                        onDayEnd: { Task { await nextDay() } }, showsBar: false
-                    )
-                        // The page's own gutter lines the writing up with the headings above it.
-                        .padding(.horizontal, -Space.s4)
-                        .containerRelativeFrame(.vertical) { height, _ in height * 0.85 }
+                } else if let id = visibleDayEntryID {
+                    await model.openListenPlayer(for: id)
                 }
             }
-            .padding(.horizontal, Space.s4)
+        }
+    }
+
+
+    private func todayPage(_ today: ReaderItem) -> some View {
+        let unsaved = model.journalDrafts.values.filter { $0.item.id != today.id }
+        let notes = model.journal.notes[todayDay ?? ""] ?? []
+        return VStack(spacing: Space.s2) {
+            // Capped and scrolling, so long notes never push today's page off the screen.
+            if !unsaved.isEmpty || !notes.isEmpty {
+                ScrollView {
+                    VStack(spacing: Space.s2) {
+                        ForEach(unsaved.map(\.item)) { item in
+                            if let pending = model.journalDrafts[item.id] {
+                                ProblemCard("Writing hasn’t saved", systemImage: "lock.slash",
+                                            detail: item.displayTitle) {
+                                    HeaderPill("Try again") {
+                                        Task { _ = await model.saveJournal(item, text: pending.text, basedOn: item.updatedAt, baseText: pending.base) }
+                                    }
+                                }
+                            }
+                        }
+                        ForEach(notes) { note in
+                            JournalNoteBlock(note: note, text: texts[note.id] ?? "") { noteFor = NoteDraft(item: note) }
+                        }
+                    }
+                    .padding(.horizontal, Space.s4)
+                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { asideHeight = $0 }
+                }
+                .frame(height: min(asideHeight, Space.s8 * 4))
+            }
+            JournalEditor(
+                draft: today, model: model, editor: editor, placeholder: "What happened today?",
+                focusOnOpen: showing == nil && place.isToday && !showsMonth && !showsMenu && !model.isJournalSample,
+                onDayEnd: { Task { await nextDay() } }, showsBar: false
+            ).id(today.id)
         }
     }
 
@@ -227,7 +306,7 @@ struct JournalView: View {
                 onRetry: { Task { await loadTexts() } },
                 onAddNote: { addNote(under: day) },
                 onEditNote: { note in noteFor = NoteDraft(item: note) },
-                onToday: { withMotion(Motion.smooth) { place.goToToday() } }
+                canAppend: day < (todayDay ?? "")
             )
             .padding(.horizontal, Space.s4)
             .padding(.top, Space.s2)
@@ -238,10 +317,14 @@ struct JournalView: View {
 
     private var searchPage: some View {
         var all = texts
-        if let today { all[today.id] = editor.text }
-        let hits = JournalSearch.hits(query, entries: model.journal.entries, notes: model.journal.notes, texts: all)
+        var entries = model.journal.entries
+        if let today, editor.phase == .ready {
+            all[today.id] = editor.text
+            if !entries.contains(where: { $0.id == today.id }) { entries.append(today) }
+        }
+        let hits = JournalSearch.hits(query, entries: entries, notes: model.journal.notes, texts: all)
         return JournalSearchPage(
-            query: $query, hits: hits, today: todayDay, missesSome: !unreadable.isEmpty,
+            model: model, query: $query, hits: hits, today: todayDay, loading: loadingTexts, missesSome: !unreadable.isEmpty,
             onRetry: { Task { await loadTexts() } }
         ) { day in
             withMotion(Motion.smooth) { place.open(day, today: todayDay) }
@@ -250,22 +333,43 @@ struct JournalView: View {
     }
 
     private var visibleDayEntryID: UUID? {
-        place.day.flatMap { entry(on: $0)?.id }
+        if showsMonth { return nil }
+        if place.isToday { return today?.id }
+        return place.day.flatMap { entry(on: $0)?.id ?? model.journal.notes[$0]?.first?.id }
     }
 
     private func entry(on day: String) -> ReaderItem? {
         model.journal.entries.first { $0.journal?.day == day }
     }
 
-    private func open() async {
+    private func open(retry: Bool = false) async {
+        failed = false
+        #if DEBUG
+        if let sample = model.journalSample, !retry {
+            if sample.state == "loading" { return }
+            if sample.state == "failed" { failed = true; return }
+            switch sample.route {
+            case "jsearch": query = "snow"; place.search()
+            case "jday": place.open("2026-12-22", today: nil)
+            case "jmonth": showsMonth = true
+            case "m-jrn": showsMenu = true
+            default: break
+            }
+        }
+        #endif
         do {
             await model.loadJournal()
+            guard model.journalLoaded == true else { failed = true; return }
             today = try await model.journalToday()
             if let requested = model.requestedJournalDay {
                 model.requestedJournalDay = nil
                 place.open(requested, today: todayDay)
             } else if let showing {
                 place.open(showing, today: todayDay)
+            }
+            if let action = model.journalAction {
+                model.journalAction = nil
+                perform(action)
             }
             await loadTexts()
         } catch {
@@ -276,7 +380,12 @@ struct JournalView: View {
     /// Earlier days' words, for opening a day and for the search. A closed day's can't change, so it's
     /// read once. Notes and open days are read again.
     private func loadTexts() async {
+        let generation = UUID()
+        readGeneration = generation
+        loadingTexts = true
+        defer { if generation == readGeneration { loadingTexts = false } }
         for item in model.journal.entries + model.journal.notes.values.joined() where item.id != today?.id {
+            guard readGeneration == generation else { return }
             let closed = item.journal?.isClosed(at: Date()) == true
             if closed, texts[item.id] != nil, item.journal?.about == nil { continue }
             do {
@@ -293,7 +402,9 @@ struct JournalView: View {
     /// At 4 a.m. today locks and a fresh entry opens.
     private func nextDay() async {
         await model.loadJournal()
+        editor = WritingEditorController()
         today = try? await model.journalToday()
+        failed = today == nil
         await loadTexts()
     }
 
@@ -308,94 +419,74 @@ struct JournalView: View {
     }
 }
 
-/// The journal's header: back, the streak or a way to today, Search, Calendar and Export, then the title.
-struct JournalHeader: View {
-    let place: JournalPlace
-    let streak: Int
-    let onBack: () -> Void
-    let onToday: () -> Void
-    let onSearch: () -> Void
-    let onCalendar: () -> Void
-    let onExport: () -> Void
+struct JournalActions: View {
+    let perform: (JournalAction) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.s3) {
-            // At large text the streak or Today takes a row of its own instead of squeezing the buttons.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Space.s2) {
-                    back
-                    Spacer(minLength: 0)
-                    status
-                    buttons
-                }
-                VStack(alignment: .leading, spacing: Space.s2) {
-                    HStack(spacing: Space.s2) {
-                        back
-                        Spacer(minLength: 0)
-                        buttons
-                    }
-                    status
-                }
-            }
-            .frame(minHeight: Metric.headerButton)
-            ScreenTitle("Journal")
-        }
-        .padding(.horizontal, Space.s4)
-        .padding(.top, Space.s2)
-        .padding(.bottom, Space.s2)
-        .background(Backdrop())
-    }
-
-    private var back: some View {
-        HeaderButton(place.backLabel, systemImage: "chevron.left", action: onBack)
-    }
-
-    @ViewBuilder private var status: some View {
-        let theme = Theme.current
-        if !place.isToday {
-            HeaderPill("Today", action: onToday)
-        } else if streak > 1 {
-            Text("\(streak)-day streak")
-                .font(Typeface.caption.weight(.semibold))
-                .foregroundStyle(theme.accent.color)
-                .fixedSize()
-                .padding(.horizontal, Space.s3)
-                .padding(.vertical, Space.s2)
-                .background(theme.highlight.color, in: Capsule())
-        }
-    }
-
-    private var buttons: some View {
-        HStack(spacing: Space.s2) {
-            if !place.searching || place.day != nil {
-                HeaderButton("Search your journal", systemImage: "magnifyingglass", action: onSearch)
-            }
-            HeaderButton("Calendar", systemImage: "calendar", action: onCalendar)
-            HeaderButton("Export", systemImage: "square.and.arrow.up", action: onExport)
+        ForEach(JournalAction.allCases, id: \.self) { action in
+            Button { perform(action) } label: { Label(action.rawValue, systemImage: action.icon) }
         }
     }
 }
 
-/// Today's date, the seal, and any notes added today, above today's writing page.
-struct JournalTodayHeading: View {
+private struct JournalHeader: View {
+    let place: JournalPlace
     let day: String?
-    let notes: [ReaderItem]
-    let texts: [UUID: String]
-    let onEditNote: (ReaderItem) -> Void
+    let month: Bool
+    let onBack: () -> Void
+    let onToday: () -> Void
+    let onCalendar: () -> Void
+    let onMenu: () -> Void
 
     var body: some View {
-        let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s2) {
-            Text(day.map { "Today · \(JournalClock.heading($0))" } ?? "Today")
-                .font(Typeface.callout.weight(.semibold))
-                .foregroundStyle(theme.accent.color)
-            // Literally true: every journal entry is sealed with ContentCipher before it's written or synced.
-            Label("Encrypted on this device before it syncs", systemImage: "lock.fill")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-            ForEach(notes) { note in
-                JournalNoteBlock(note: note, text: texts[note.id] ?? "") { onEditNote(note) }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.s2) { back; Spacer(minLength: 0); title.fixedSize(); Spacer(minLength: 0); buttons }
+            VStack {
+                HStack { back; Spacer(); buttons }
+                title
             }
+        }
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s2)
+        .foregroundStyle(Theme.current.textPrimary.color)
+    }
+
+    private var back: some View {
+        HeaderButton(month ? "Back" : place.backLabel, systemImage: "chevron.left", action: onBack)
+    }
+
+    @ViewBuilder private var title: some View {
+        if month || day == nil { Text("Journal").font(Typeface.screenTitle) }
+        else if place.searching && place.day == nil { Text("Search journal").font(Typeface.callout.bold()) }
+        else if let day {
+            VStack(spacing: 0) {
+                Text(JournalClock.label(day, weekday: true)).font(Typeface.callout.bold())
+                Button { showsPrivacy = true } label: {
+                    Text(place.isToday ? "Locks at 4 AM" : "Locked")
+                        .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                }
+                .accessibilityHint("How your journal is protected")
+                .alert("Private journal", isPresented: $showsPrivacy) {
+                    Button("OK") {}
+                } message: { Text("Your journal is sealed on this device before it syncs. Each day locks at 4 AM. You can add dated notes afterward.") }
+            }
+        }
+    }
+
+    @State private var showsPrivacy = false
+
+    @ViewBuilder private var buttons: some View {
+        if place.isToday && !month && day != nil {
+            HeaderButton("Calendar", systemImage: "calendar", action: onCalendar)
+            HeaderButton("More", systemImage: "ellipsis", action: onMenu)
+        } else if place.day != nil && !month {
+            HeaderMenu("More", systemImage: "ellipsis") {
+                Button("Today", action: onToday)
+                Button("Calendar", action: onCalendar)
+                Button("Journal menu", action: onMenu)
+            }
+        } else {
+            back.hidden()
         }
     }
 }
@@ -411,7 +502,7 @@ struct JournalDayPage: View {
     var onRetry: () -> Void = {}
     let onAddNote: () -> Void
     let onEditNote: (ReaderItem) -> Void
-    let onToday: () -> Void
+    let canAppend: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s4) {
@@ -419,22 +510,16 @@ struct JournalDayPage: View {
                 ReaderMessage(
                     systemImage: "calendar", title: "Nothing written that day"
                 )
+                if canAppend {
+                    HeaderPill("Add a note", action: onAddNote)
+                }
             } else {
                 if unreadable { JournalUnreadable(onRetry: onRetry) }
                 JournalPastDay(
                     day: day, entry: entry, notes: notes, texts: texts,
                     onAddNote: onAddNote, onEditNote: onEditNote
                 )
-                .itemCard()
             }
-            Button(action: onToday) {
-                Label("Back to today", systemImage: "arrow.uturn.backward")
-                    .font(Typeface.callout.weight(.semibold))
-                    .foregroundStyle(Theme.current.accent.color)
-                    .frame(minHeight: Metric.headerButton)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(SoftPress())
         }
     }
 }
@@ -452,9 +537,11 @@ struct JournalUnreadable: View {
 
 /// The journal's own search: a box, then each day that matches with its date and the words around it.
 struct JournalSearchPage: View {
+    let model: ReaderModel
     @Binding var query: String
     let hits: [JournalHit]
     let today: String?
+    let loading: Bool
     /// Some writing didn't open, so it wasn't searched.
     var missesSome = false
     var onRetry: () -> Void = {}
@@ -468,13 +555,26 @@ struct JournalSearchPage: View {
                 .focused($focused)
             PageScroll {
                 if missesSome { JournalUnreadable(onRetry: onRetry).padding(.bottom, Space.s4) }
-                JournalSearchResults(query: query, hits: hits, today: today, onOpen: onOpen)
-                    .padding(.bottom, Space.s4)
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    if loading && hits.isEmpty {
+                        PageShape(.list)
+                    } else {
+                        JournalSearchResults(query: query, hits: hits, today: today, onOpen: onOpen)
+                    }
+                    GlassGroup {
+                        Toggle("Show in the main search", isOn: Binding(
+                            get: { model.journalInHome },
+                            set: { value in Task { await model.setJournalInHome(value) } }
+                        )).font(Typeface.callout).padding(.vertical, Space.s1)
+                    }
+                    Text("Search stays on this device. Your journal is sealed here before it syncs.")
+                        .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                }.padding(.bottom, Space.s4)
             }
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
-        .onAppear { focused = true }
+        .onAppear { focused = !model.isJournalSample }
     }
 }
 
@@ -487,33 +587,33 @@ struct JournalSearchResults: View {
 
     var body: some View {
         let theme = Theme.current
-        LazyVStack(alignment: .leading, spacing: Space.s3) {
-            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                EmptyView()
-            } else if hits.isEmpty {
-                ReaderMessage(
-                    systemImage: "magnifyingglass", title: "Nothing matches"
-                )
-            } else {
-                ForEach(hits) { hit in
-                    Button { onOpen(hit.day) } label: {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && hits.isEmpty {
+                ReaderMessage(systemImage: "magnifyingglass", title: "Nothing matches")
+            }
+            ForEach(hits) { hit in
+                Button { onOpen(hit.day) } label: {
+                    HStack {
                         VStack(alignment: .leading, spacing: Space.s1) {
-                            Text(hit.day == today ? "Today · \(JournalClock.heading(hit.day))" : JournalClock.heading(hit.day))
-                                .font(Typeface.headline)
-                                .foregroundStyle(theme.textPrimary.color)
-                            Text(hit.snippet)
-                                .font(Typeface.callout)
-                                .foregroundStyle(theme.textSecondary.color)
-                                .lineLimit(3)
-                                .multilineTextAlignment(.leading)
+                            Text(JournalClock.label(hit.day)).font(Typeface.callout)
+                            Text(hit.snippet).font(Typeface.caption)
+                                .foregroundStyle(theme.textSecondary.color).lineLimit(2)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .itemCard()
+                        Spacer()
+                        Image(systemName: "chevron.right").font(Typeface.caption)
                     }
-                    .buttonStyle(SoftPress())
+                    .multilineTextAlignment(.leading)
+                    .padding(.vertical, Space.s3)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(SoftPress())
+                .foregroundStyle(theme.textPrimary.color)
+                .overlay(alignment: .bottom) { if hit.id != hits.last?.id { Divider() } }
+                .padding(.horizontal, Space.s4)
+
             }
         }
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 }
 
@@ -528,27 +628,20 @@ struct JournalPastDay: View {
 
     var body: some View {
         let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s2) {
-            HStack(spacing: Space.s2) {
-                Text(JournalClock.heading(day))
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textSecondary.color)
-                Image(systemName: "lock")
-                    .font(Typeface.micro)
-                    .foregroundStyle(theme.textTertiary.color)
-                    .accessibilityLabel("Locked")
+        VStack(alignment: .leading, spacing: Space.s4) {
+            if let entry {
+                JournalWords(text: texts[entry.id] ?? "").padding(.bottom, Space.s4)
             }
-            if let entry { JournalWords(text: texts[entry.id] ?? "") }
             ForEach(notes) { note in
                 JournalNoteBlock(note: note, text: texts[note.id] ?? "") { onEditNote(note) }
             }
             Button(action: onAddNote) {
-                Text("Add a note")
-                    .font(Typeface.caption)
+                Label("Add a note", systemImage: "plus")
+                    .font(Typeface.callout.bold())
                     .foregroundStyle(theme.accent.color)
-                    .touchTarget()
-            }
-            .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, minHeight: Space.s7)
+                    .neumorphic(.raised, in: Capsule())
+            }.buttonStyle(SoftPress())
         }
     }
 }
@@ -561,34 +654,29 @@ struct JournalNoteBlock: View {
 
     var body: some View {
         let theme = Theme.current
-        let open = note.journal?.isClosed(at: Date()) == false
-        VStack(alignment: .leading, spacing: Space.s1) {
-            HStack(spacing: Space.s2) {
-                Text(label)
-                    .font(Typeface.micro)
-                    .foregroundStyle(theme.textTertiary.color)
-                if open {
-                    Button(action: onEdit) {
-                        Text("Edit")
-                            .font(Typeface.micro)
-                            .foregroundStyle(theme.accent.color)
-                            .touchTarget()
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    Image(systemName: "lock")
-                        .font(Typeface.micro)
-                        .foregroundStyle(theme.textTertiary.color)
-                        .accessibilityLabel("Locked")
+        GlassGroup {
+            HStack(spacing: Space.s3) {
+                Image(systemName: "note.text").foregroundStyle(theme.plum.color)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(label).font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
+                    Text(text).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                        .contextMenu { Button("Copy") { Clipboard.copy(text) } }
                 }
-            }
-            JournalWords(text: text)
-        }
-        .padding(.leading, Space.s5)
+                Spacer()
+                if note.journal?.isClosed(at: Date()) == false {
+                    HeaderPill("Edit", action: onEdit)
+                }
+            }.padding(.vertical, Space.s2)
+        }.accessibilityHint(note.journal.map { JournalClock.heading($0.day) } ?? "")
     }
 
     private var label: String {
-        let added = note.journal.map { JournalClock.short($0.day) } ?? ""
+        let added = note.journal.map { stamp in
+            guard let about = stamp.about, let week = JournalClock.day(about, adding: 7),
+                  stamp.day < week, let date = JournalClock.noon(of: stamp.day, zone: .current)
+            else { return JournalClock.heading(stamp.day) }
+            return date.formatted(.dateTime.weekday(.wide))
+        } ?? ""
         return note.title == "Conflict copy" ? "Kept from another device, \(added)" : "Added \(added)"
     }
 }
@@ -605,7 +693,7 @@ private struct JournalWords: View {
                 case .heading(_, let words):
                     Text(words).font(Typeface.headline)
                 case .paragraph(let words):
-                    Text(words).font(Typeface.body)
+                    Text(words).font(Typeface.title).lineSpacing(Space.s1)
                 case .item(let words):
                     Text("• \(words)").font(Typeface.body)
                 case .code(let words):
@@ -613,8 +701,8 @@ private struct JournalWords: View {
                 }
             }
         }
-        .foregroundStyle(theme.textSecondary.color)
-        .textSelection(.enabled)
+        .foregroundStyle(theme.textPrimary.color)
+        .contextMenu { Button("Copy") { Clipboard.copy(text) } }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -639,25 +727,32 @@ struct JournalEditor: View {
     /// The words at `savedRevision`, so a merge knows what was typed since.
     @State private var savedText = ""
     @State private var isSaving = false
+    @State private var saveFailed = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var failed = false
 
     var body: some View {
         VStack(spacing: 0) {
             if failed {
-                ReaderMessage(systemImage: "lock.slash", title: "Today's entry didn't open", detail: "Go back and try again.")
+                JournalUnreadable { Task { await open() } }
             } else if case .failed(let reason) = editor.phase {
-                ReaderMessage(systemImage: "exclamationmark.triangle", title: "The writing page didn't start", detail: reason)
+                ProblemCard("The writing page didn’t start", systemImage: "exclamationmark.triangle", detail: reason) {
+                    HeaderPill("Try again") { Task { await editor.retry() } }
+                }
             } else {
-                WritingEditorView(controller: editor, webView: editor.webView)
-                    .overlay {
-                        if savedRevision == nil || editor.phase == .starting {
-                            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                    }
+                if saveFailed {
+                    ProblemCard("Writing hasn’t saved", systemImage: "lock.slash", detail: "Your draft is still here.") {
+                        HeaderPill("Try again") { Task { await editor.flush(); await save() } }
+                    }.padding(.horizontal, Space.s4)
+                }
+                WritingSurface(editor: editor, words: savedRevision == nil ? nil : DocWords(text: editor.text))
                 if showsBar { WritingBar(controller: editor) }
             }
         }
         .task(id: draft.id) { await open() }
+        .onChange(of: scenePhase) {
+            if scenePhase != .active { Task { await editor.flush(); await save() } }
+        }
         .task(id: current?.journal?.locksAt) { await waitForDayEnd() }
         .onChange(of: editor.phase) { if editor.phase == .ready, focusOnOpen { editor.focus() } }
         .task(id: editor.revision) {
@@ -688,15 +783,24 @@ struct JournalEditor: View {
     }
 
     private func open() async {
+        failed = false
+        editor.privateJournal = true
         await editor.start()
         do {
-            let text = try await model.journalText(of: draft.id)
-            current = model.journalItem(draft.id) ?? draft
+            let before = editor.revision
+            let pending = model.journalDrafts[draft.id]
+            let item = pending?.item ?? model.journalItem(draft.id) ?? draft
+            let text: String
+            if let pending { text = pending.text }
+            else { text = try await model.journalText(of: draft.id) }
+            guard editor.revision == before, !editor.hasPendingTyping else { return }
+            current = item
             // The cursor waits at the end, where today's writing goes on.
             editor.startPlace = (cursor: text.utf16.count, scroll: 1)
-            editor.load(text, placeholder: placeholder)
-            savedRevision = editor.revision
-            savedText = text
+            editor.load(text, placeholder: placeholder, settings: WritingSettings(serif: true))
+            savedRevision = editor.revision - (pending == nil ? 0 : 1)
+            savedText = pending?.base ?? text
+            saveFailed = pending != nil
         } catch {
             failed = true
         }
@@ -704,7 +808,7 @@ struct JournalEditor: View {
 
     /// Saves what's there a moment before the day locks, then hands over.
     private func waitForDayEnd() async {
-        guard let locksAt = current?.journal?.locksAt else { return }
+        guard !model.isJournalSample, let locksAt = current?.journal?.locksAt else { return }
         let wait = locksAt.timeIntervalSinceNow - 2
         if wait > 0 {
             try? await Task.sleep(for: .seconds(wait))
@@ -737,6 +841,7 @@ struct JournalEditor: View {
         while let saved = savedRevision, let item = current, editor.revision != saved {
             let revision = editor.revision
             let text = editor.text
+            saveFailed = false
             switch await model.saveJournal(item, text: text, basedOn: item.updatedAt, baseText: savedText) {
             case .saved(let kept):
                 current = kept
@@ -760,6 +865,7 @@ struct JournalEditor: View {
                 await open()
                 return true
             case nil:
+                saveFailed = true
                 return false
             }
         }
@@ -795,76 +901,77 @@ private struct JournalMonthSheet: View {
     let today: String?
     /// The day open when the sheet was asked for, so a November entry opens on November.
     var showing: String? = nil
+
+    @State private var month = JournalMonth(day: nil)
+    let onSearch: () -> Void
     let onPick: (String) -> Void
 
-    @State private var month: (year: Int, month: Int) = (0, 0)
-    @Environment(\.dismiss) private var dismiss
-
-    private static let calendar = JournalClock.calendar(.current)
 
     var body: some View {
         let theme = Theme.current
-        NavigationStack {
+        PageScroll {
             VStack(spacing: Space.s4) {
-                HStack(spacing: Space.s2) {
-                    ToolbarIcon("Earlier month", systemImage: "chevron.left") { step(-1) }
-                    Spacer()
-                    Text(title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
-                    Spacer()
-                    ToolbarIcon("Later month", systemImage: "chevron.right") { step(1) }
-                }
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s1), count: 7), spacing: Space.s2) {
-                    // One ForEach with distinct ids: separate ForEach blocks reusing 0…6 made the lazy grid
-                    // drop the 1st to the 6th (walkthrough 2026-12-13).
-                    ForEach(cells, id: \.self) { cell in
-                        switch cell {
-                        case .weekday(let index):
-                            Text(weekdays[index]).font(Typeface.micro).foregroundStyle(theme.textTertiary.color)
-                        case .blank:
-                            Color.clear.frame(height: Space.s6)
-                        case .day(let number):
-                            dayCell(number)
+                SearchBoxButton("Search your journal", action: onSearch)
+                GlassGroup {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s1), count: 7), spacing: Space.s1) {
+                        // One ForEach with distinct ids: separate ForEach blocks reusing 0…6 made the lazy grid
+                        // drop the 1st to the 6th (walkthrough 2026-12-13).
+                        ForEach(cells, id: \.self) { cell in
+                            switch cell {
+                            case .weekday(let index):
+                                Text(month.weekdays[index]).font(Typeface.micro).foregroundStyle(theme.textTertiary.color)
+                            case .blank:
+                                Color.clear.frame(height: Space.s6)
+                            case .day(let number):
+                                dayCell(number)
+                            }
                         }
                     }
                 }
-                Spacer()
+                HStack(spacing: Space.s2) {
+                    HeaderButton("Earlier month", systemImage: "chevron.left") { month.step(-1) }
+                    Menu {
+                        Button("Earlier year") { month.step(-12) }
+                        Button("Later year") { month.step(12) }
+                    } label: { Text(month.first.formatted(.dateTime.month(.wide).year())).font(Typeface.callout) }
+                    Spacer(minLength: 0)
+                    if let today { HeaderPill("Today") { onPick(today) } }
+                    HeaderButton("Later month", systemImage: "chevron.right") { month.step(1) }
+                }.foregroundStyle(theme.textPrimary.color)
             }
-            .padding(Space.s4)
-            .background(Backdrop())
-            .sheetHeader("Your journal", onClose: { dismiss() })
+            .padding(.horizontal, Space.s4)
+            .padding(.vertical, Space.s2)
         }
-        .halfSheet()
         .onAppear {
             #if os(iOS)
             // The day's page keeps its keyboard up behind the sheet otherwise, covering the month.
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             #endif
-            if let parts = (showing ?? today).flatMap(JournalClock.components) {
-                month = (parts.year, parts.month)
-            } else {
-                let now = Self.calendar.dateComponents([.year, .month], from: Date())
-                month = (now.year ?? 2026, now.month ?? 1)
-            }
+            month = JournalMonth(day: showing ?? today)
         }
     }
 
     private func dayCell(_ number: Int) -> some View {
         let theme = Theme.current
-        let key = JournalClock.key(DateComponents(year: month.year, month: month.month, day: number))
+        let key = month.key(number)
         let written = days.contains(key)
-        return Button { if written || key == today { onPick(key) } } label: {
+        return Button { onPick(key) } label: {
             VStack(spacing: Space.s1) {
                 Text("\(number)")
-                    .font(Typeface.caption)
-                    .foregroundStyle(key == today ? theme.accent.color : written ? theme.textPrimary.color : theme.textTertiary.color)
+                    .font(Typeface.body)
+                    .minimumScaleFactor(0.5).lineLimit(1)
+                    .foregroundStyle(key == today ? theme.accentOn.color : theme.textPrimary.color)
                 Circle()
-                    .fill(written ? theme.accent.color : Color.clear)
+                    .fill(key == today ? theme.accentOn.color : theme.gold.color)
+                    .opacity(written ? 1 : 0)
                     .frame(width: Space.s1, height: Space.s1)
             }
-            .frame(maxWidth: .infinity, minHeight: Space.s6)
+            .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
+            .background(theme.accent.color.opacity(key == today ? 1 : 0), in: Capsule())
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!written && key != today)
+        .accessibilityAddTraits(key == today ? .isSelected : [])
         .accessibilityLabel(written ? "\(JournalClock.heading(key)), written" : JournalClock.heading(key))
     }
 
@@ -875,35 +982,7 @@ private struct JournalMonthSheet: View {
     }
 
     private var cells: [Cell] {
-        (0..<7).map(Cell.weekday) + (0..<leadingBlanks).map(Cell.blank) + (1...dayCount).map(Cell.day)
+        (0..<7).map(Cell.weekday) + (0..<month.leadingBlanks).map(Cell.blank) + (1...month.dayCount).map(Cell.day)
     }
 
-    /// The weekday letters, starting on the day the week starts on, as the blanks before the 1st do.
-    private var weekdays: [String] {
-        let symbols = Self.calendar.veryShortWeekdaySymbols
-        let start = (Self.calendar.firstWeekday - 1) % symbols.count
-        return Array(symbols[start...] + symbols[..<start])
-    }
-
-    private var first: Date {
-        Self.calendar.date(from: DateComponents(year: month.year, month: month.month, day: 1, hour: 12)) ?? Date()
-    }
-
-    private var dayCount: Int {
-        Self.calendar.range(of: .day, in: .month, for: first)?.count ?? 30
-    }
-
-    private var leadingBlanks: Int {
-        (Self.calendar.component(.weekday, from: first) - Self.calendar.firstWeekday + 7) % 7
-    }
-
-    private var title: String {
-        first.formatted(.dateTime.month(.wide).year())
-    }
-
-    private func step(_ offset: Int) {
-        guard let moved = Self.calendar.date(byAdding: .month, value: offset, to: first) else { return }
-        let parts = Self.calendar.dateComponents([.year, .month], from: moved)
-        month = (parts.year ?? month.year, parts.month ?? month.month)
-    }
 }

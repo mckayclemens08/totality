@@ -41,6 +41,9 @@ public final class Refresher {
     public private(set) var isRefreshing = false
     /// A problem worth showing, or nil.
     public private(set) var problem: String?
+    /// What went wrong the last time, even the first time. For a page with nothing saved to show, which
+    /// would otherwise look like it's still loading.
+    public private(set) var lastProblem: String?
     public private(set) var lastFinished: Date?
 
     @ObservationIgnored private var steps: [(name: String, limit: Duration?, onlyWhenPulled: Bool, run: Step)] = []
@@ -107,9 +110,11 @@ public final class Refresher {
         guard let found = Self.problem(in: outcomes) else {
             failuresInARow = 0
             problem = nil
+            lastProblem = nil
             return
         }
         failuresInARow += 1
+        lastProblem = found
         if trigger == .pulled || failuresInARow >= 2 { problem = found }
     }
 

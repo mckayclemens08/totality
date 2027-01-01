@@ -2,7 +2,7 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// "This document changed while you were offline": both versions side by side, and the choice (screen 15).
+/// "Two versions": each side, what it says when opened, and the choice (conflict mockup).
 struct ConflictReviewSheet: View {
     let model: ReaderModel
     let copy: ReaderItem
@@ -11,6 +11,7 @@ struct ConflictReviewSheet: View {
     @State private var originalText: String?
     @State private var working = false
     @State private var failed = false
+    @State private var opened: String?
 
     private var conflict: ReaderConflict? { copy.conflict }
     private var original: ReaderItem? { model.items.first { $0.id == conflict?.original } }
@@ -18,47 +19,46 @@ struct ConflictReviewSheet: View {
     var body: some View {
         let theme = Theme.current
         VStack(spacing: Space.s3) {
-            ModuleHeader(model.conflictTitle(copy), backTitle: "Close", onBack: onDone) { EmptyView() }
+            ModuleHeader("Two versions", backTitle: "Back", onBack: onDone) { EmptyView() }
             .padding(.bottom, Space.s1)
             PageScroll {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    Text("This document changed while you were offline.")
+                VStack(spacing: Space.s4) {
+                    Text(Self.summary(title: model.conflictTitle(copy), conflict: conflict))
                         .font(Typeface.callout)
                         .foregroundStyle(theme.textSecondary.color)
-                    ForEach(versions, id: \.label) { version in
-                        VStack(alignment: .leading, spacing: Space.s1) {
-                            Text(version.label).font(Typeface.headline)
-                            Text(version.date.formatted(date: .omitted, time: .shortened))
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
-                            Text(version.text ?? "Opening…")
-                                .font(Typeface.body)
-                                .lineLimit(8)
-                                .padding(.top, Space.s1)
+                        .multilineTextAlignment(.center)
+                    GlassGroup {
+                        VStack(spacing: 0) {
+                            ForEach(Array(versions.enumerated()), id: \.element.label) { index, version in
+                                if index > 0 { RowLine() }
+                                versionRow(version)
+                            }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .itemCard()
                     }
                     if failed {
                         StateBanner("That choice couldn't be saved. Both versions are still here. Try again.", systemImage: "exclamationmark.circle")
                     }
-                    HeaderPill("Keep both", isProminent: true, expands: true) { choose(.keepBoth) }
-                    if let conflict {
-                        let offlineIsCopy = conflict.copyIsOfflineEdit
-                        if offlineIsCopy ? model.canKeepCopy(copy) : true {
-                            HeaderPill("Use the offline version", expands: true) { choose(offlineIsCopy ? .keepCopy : .keepOriginal) }
-                        }
-                        if offlineIsCopy ? true : model.canKeepCopy(copy) {
-                            HeaderPill("Use the synced version", expands: true) { choose(offlineIsCopy ? .keepOriginal : .keepCopy) }
-                        }
-                    }
-                    Text("The version you don’t keep moves to Trash.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
                 }
-                .disabled(working)
             }
             .topScrollFade()
+            VStack(spacing: Space.s3) {
+                HeaderPill("Keep both", isProminent: true, expands: true) { choose(.keepBoth) }
+                if let conflict {
+                    let offlineIsCopy = conflict.copyIsOfflineEdit
+                    HStack(spacing: Space.s3) {
+                        if offlineIsCopy ? model.canKeepCopy(copy) : true {
+                            HeaderPill(Self.button(Self.names(conflict).offline), expands: true) { choose(offlineIsCopy ? .keepCopy : .keepOriginal) }
+                        }
+                        if offlineIsCopy ? true : model.canKeepCopy(copy) {
+                            HeaderPill(Self.button(Self.names(conflict).synced), expands: true) { choose(offlineIsCopy ? .keepOriginal : .keepCopy) }
+                        }
+                    }
+                }
+                Text("The other one goes to Recently Deleted.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+            .disabled(working)
         }
         .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
@@ -72,11 +72,54 @@ struct ConflictReviewSheet: View {
 
     private struct Version { let label: String; let date: Date; let text: String? }
 
+    /// What each side is called. The offline one may have been made here or on another device.
+    static func names(_ conflict: ReaderConflict) -> (offline: String, synced: String) {
+        conflict.offlineDevice == ReaderConflict.thisDevice ? ("This iPhone", "Synced copy") : ("Other device", "Synced copy")
+    }
+
+    static func button(_ name: String) -> String {
+        switch name {
+        case "This iPhone": "This iPhone’s"
+        case "Other device": "The other device’s"
+        default: "The synced one"
+        }
+    }
+
+    static func summary(title: String, conflict: ReaderConflict?) -> String {
+        let here = conflict?.offlineDevice == ReaderConflict.thisDevice
+        return "\(title) changed on \(here ? "this iPhone" : "one device") and on another."
+    }
+
+    private func versionRow(_ version: Version) -> some View {
+        let theme = Theme.current
+        let isOpen = opened == version.label
+        return Button { opened = isOpen ? nil : version.label } label: {
+            VStack(alignment: .leading, spacing: Space.s1) {
+                HStack {
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        Text(version.label).font(Typeface.headline)
+                        Text(version.date.formatted(date: .abbreviated, time: .shortened))
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                    Spacer(minLength: 0)
+                    Chevron()
+                }
+                if isOpen { Text(version.text ?? "Opening…").font(Typeface.body).padding(.top, Space.s2) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, Space.s3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+    }
+
     private var versions: [Version] {
         guard let conflict else { return [] }
-        let copyVersion = Version(label: conflict.copyIsOfflineEdit ? conflict.offlineLabel : "Synced version",
+        let names = Self.names(conflict)
+        let copyVersion = Version(label: conflict.copyIsOfflineEdit ? names.offline : names.synced,
                                   date: conflict.copyEditedAt, text: copyText)
-        let originalVersion = Version(label: conflict.copyIsOfflineEdit ? "Synced version" : conflict.offlineLabel,
+        let originalVersion = Version(label: conflict.copyIsOfflineEdit ? names.synced : names.offline,
                                       date: conflict.originalEditedAt, text: originalText)
         return conflict.copyIsOfflineEdit ? [copyVersion, originalVersion] : [originalVersion, copyVersion]
     }

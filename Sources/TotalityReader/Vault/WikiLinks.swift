@@ -95,9 +95,12 @@ public enum WikiLinks {
     public static func candidates(for target: String, in items: [ReaderItem], near folder: UUID?) -> [ReaderItem] {
         let key = titleKey(target)
         guard !key.isEmpty else { return [] }
-        return items
-            .filter { $0.kind == .note && !$0.title.isEmpty && titleKey($0.title) == key }
-            .sorted { a, b in
+        var found = items.filter { $0.kind == .note && !$0.title.isEmpty && titleKey($0.title) == key }
+        // A doc that has the name now wins. Only when none does is it looked for among old names.
+        if found.isEmpty {
+            found = items.filter { item in item.kind == .note && (item.formerTitles ?? []).contains { titleKey($0) == key } }
+        }
+        return found.sorted { a, b in
                 let near = (a.folderID == folder, b.folderID == folder)
                 if near.0 != near.1 { return near.0 }
                 return a.updatedAt > b.updatedAt

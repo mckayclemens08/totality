@@ -11,12 +11,39 @@ public final class AIModel {
         case idle, loading, ready, thinking
     }
 
-    public private(set) var phase = Phase.idle
-    public private(set) var grants: [ModuleID: AIAccessGrant] = AIAccessGrant.emptyGrants
+    public private(set) var alertRevision = 0
+    public private(set) var phase = Phase.idle {
+        didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
+    }
+    public private(set) var grants: [ModuleID: AIAccessGrant] = AIAccessGrant.emptyGrants {
+        didSet { if Self.reaches(oldValue, grants) { forgetReady() } }
+    }
     private(set) var activityRevision = 0
-    public private(set) var messages: [AIMessage] = []
-    public private(set) var localModelStatus: LocalModelStatus
+    public internal(set) var messages: [AIMessage] = [] {
+        didSet {
+            // A check adds a card before it's saved and takes it back if saving fails, so it counts once, at its end.
+            if !checkingSchedules, Self.pendingOccurrences(messages) != Self.pendingOccurrences(oldValue) { alertRevision += 1 }
+        }
+    }
+    /// The answer being written, as far as it's safe to show. The finished one takes its place and its id.
+    public private(set) var partial: AIMessage?
+    @ObservationIgnored private var turnEphemeral = false
+    static let stoppedNote = "Stopped here."
+    @ObservationIgnored var draftTask: Task<Void, Never>?
+    @ObservationIgnored var draftQuestion: String?
+    /// Tests replace how the phone is doing.
+    @ObservationIgnored var phone: @MainActor () -> AskPhone = { AskPhone.current() }
+    func now() -> Date { clock() }
+    public private(set) var localModelStatus: LocalModelStatus {
+        didSet { reportDownload() }
+    }
+    /// Where the model's download shows once Ask is left.
+    @ObservationIgnored var jobs = ProgressJobs.shared
+    @ObservationIgnored var downloadPercent: Int?
     public var notice: String?
+    #if DEBUG
+    public var debugOpenModel = false
+    #endif
     public private(set) var isSavingAccess = false
     public private(set) var accessSaveFailed = false
     private var pendingGrantChange: AIGrantChange?
@@ -26,6 +53,13 @@ public final class AIModel {
         return request.module
     }
     private var failedRead: PermissionRequest?
+    /// The thread last deleted, while it can still be put back.
+    var deletedThread: AskDeletedThread?
+    /// The conversation being answered, so deleting it stops the answer.
+    @ObservationIgnored var turnConversation: UUID?
+    @ObservationIgnored private var turnSources: [AIContextItem] = []
+    @ObservationIgnored private var searching: UUID?
+    @ObservationIgnored var suggestedReads: Set<ModuleID> = []
     private var checkingSchedules = false
     private var permissionRequest: PermissionRequest?
 
@@ -36,11 +70,13 @@ public final class AIModel {
         let about: AIAskContext?
         let summaryOnly: Bool
         let conversationID: UUID?
+        /// A second try is about the same things, never about more.
+        var attached: [AskAttachment] = []
     }
 
     @ObservationIgnored public var bridge: (any AISourceBridge)?
     @ObservationIgnored private let vault: AIVault
-    @ObservationIgnored private let engine: any AIInferenceEngine
+    @ObservationIgnored let engine: any AIInferenceEngine
     /// Tests replace the model's free-text reply for answers from sources.
     @ObservationIgnored var passageGenerator: (@Sendable (String, String) async throws -> String?)?
 
@@ -59,9 +95,11 @@ public final class AIModel {
     @ObservationIgnored private var approving: Set<UUID> = []
     @ObservationIgnored private let reminders: (any AIReminderScheduling)?
     /// Scheduled reviews and follow-up watches, sealed in the vault.
-    public private(set) var schedules = AISchedules()
+    public private(set) var schedules = AISchedules() {
+        didSet { if schedules != oldValue { alertRevision += 1 } }
+    }
     @ObservationIgnored private var undoTasks: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var closed = false
+    @ObservationIgnored private(set) var closed = false
 
     public init(
         vault: AIVault,
@@ -86,6 +124,7 @@ public final class AIModel {
     }
 
     public var outsideMailboxes: [AIOutsideMailbox] { bridge?.outsideMailboxes ?? [] }
+    var scoringStore: LocalOpenModelStore { modelStore }
     public var preferredModel: LocalOpenModel { modelStore.preferredModel }
     public var installedModel: LocalOpenModel? {
         // Download status invalidates the view after an install, a pause or a removal.
@@ -98,12 +137,15 @@ public final class AIModel {
     }
 
     /// Module grants or any group that gets free/busy without asking, for Turn everything off.
-    public var hasAnyAccess: Bool { hasAnyGrant || !groupSharing.isEmpty }
+    public var hasAnyAccess: Bool {
+        hasAnyGrant || !groupSharing.isEmpty || !schedules.reviews.isEmpty || !schedules.followUps.isEmpty
+    }
 
     /// Groups that get free/busy from this phone without asking each time.
     public var groupSharing: [AIGroupSharing] { bridge?.groupSharing ?? [] }
 
     public func revokeGroupSharing(_ id: String) {
+        forgetReady()
         bridge?.revokeGroupSharing(id)
     }
 
@@ -117,7 +159,7 @@ public final class AIModel {
         return Set(grants.values.filter { $0.read && $0.supportsPropose && $0.propose }.map(\.module))
     }
 
-    private var accessIsPending: Bool {
+    var accessIsPending: Bool {
         isSavingAccess || accessSaveFailed || pendingGrantChange != nil
     }
 
@@ -150,9 +192,19 @@ public final class AIModel {
         }
         let savedMessages = await vault.messages()
         guard !closed, phase == .loading else { return }
+        var unanswered: [UUID] = []
         messages = (savedMessages ?? []).map { saved in
             var message = saved
             message = message.redactingSecrets()
+            // The app closed before the answer came: it may have gone, so it is never offered again.
+            if let proposal = message.proposal, proposal.isSending, let check = proposal.kind.checkAfterSending {
+                message.proposal?.metadata["sending"] = nil
+                message.proposal?.metadata["result"] = AskSendReport.maybeSent
+                message.proposal?.metadata["note"] = check.words
+                message.proposal?.metadata["opens"] = check.module.rawValue
+                message.proposal?.status = .approved
+                unanswered.append(proposal.id)
+            }
             if let proposal = message.proposal, !proposal.isValid(body: proposal.body) { message.proposal = nil }
             message.choices = message.choices?.filter { $0.status == .pending && $0.isValid(body: $0.body) }
             if message.choices?.isEmpty == true { message.choices = nil }
@@ -166,6 +218,7 @@ public final class AIModel {
         }
         // History saved before secrets were hidden is rewritten without them.
         if messages != (savedMessages ?? []) { await persistMessages() }
+        for id in unanswered { await updateActivity(id: id, result: AskSendReport.maybeSent, outcome: .info) }
         schedules = await vault.schedules() ?? AISchedules()
         localModelStatus = modelStore.status()
         phase = .ready
@@ -174,6 +227,19 @@ public final class AIModel {
         await modelStore.tidyReplacedModel()
         if !closed, downloadTask == nil { localModelStatus = modelStore.status() }
         if await modelStore.hasActiveDownload(), !closed { startDownload() }
+    }
+
+    /// A change in what Ask may reach; when something was last read doesn't count.
+    static func reaches(_ old: [ModuleID: AIAccessGrant], _ new: [ModuleID: AIAccessGrant]) -> Bool {
+        func bare(_ grants: [ModuleID: AIAccessGrant]) -> [ModuleID: AIAccessGrant] {
+            grants.mapValues { var grant = $0; grant.lastUsed = nil; return grant }
+        }
+        return bare(old) != bare(new)
+    }
+
+    private func forgetReady() {
+        dropDraft()
+        (engine as? LocalOpenModelEngine)?.forget()
     }
 
     private func restoreGrants(_ saved: [AIAccessGrant]) {
@@ -190,8 +256,15 @@ public final class AIModel {
         grants = merged
     }
 
+    /// Gets the model ready when Ask opens.
+    public func prepare() async {
+        guard !closed, let local = engine as? LocalOpenModelEngine else { return }
+        await local.prepare()
+    }
+
     public func close() async {
         closed = true
+        dropDraft()
         stopThinking()
         discardEphemeralAnswers()
         cancelModelDownload()
@@ -292,12 +365,52 @@ public final class AIModel {
         }
     }
 
+    /// What happened with a group's free/busy or updates, kept in the same sealed log.
+    public func noteGroupActivity(_ what: String, sent: Bool, at date: Date = Date()) async {
+        await appendActivity(AIActivityEntry(date: date, moduleName: "Groups", kind: .grant, what: what,
+                                             outcome: .ok, sent: sent))
+    }
+
     public func turnEverythingOff() async {
         guard !closed, phase == .ready || phase == .thinking, !isSavingAccess, pendingGrantChange == nil else { return }
         stopThinking()
         for sharing in groupSharing { bridge?.revokeGroupSharing(sharing.id) }
         for key in grants.keys { grants[key]?.setMode(.off) }
+        await endEverythingWaiting()
         await saveGrantChange(nil, what: "Turned everything off", revokesAccess: true)
+    }
+
+    /// Scheduled reviews, watches, their reminders and every card still waiting for a yes end with access, so
+    /// nothing comes back when a part of the app is allowed again.
+    private func endEverythingWaiting() async {
+        requestedReminder = nil
+        var ended: [UUID] = []
+        var next = messages
+        for index in next.indices {
+            if let proposal = next[index].proposal, proposal.status == .pending, !proposal.isSending {
+                next[index].proposal?.status = .declined
+                ended.append(proposal.id)
+            }
+            if let plan = next[index].plan, plan.status == .pending {
+                next[index].plan?.status = .declined
+                ended += plan.steps.map(\.id)
+            }
+            next[index].plan?.followUps = []
+            next[index].choices = nil
+            next[index].choicePrompt = nil
+            next[index].pendingSteps = nil
+            if next[index].webSearch?.status == .pending { next[index].webSearch?.status = .cancelled }
+        }
+        messages = next
+        await persistMessages()
+        schedules = AISchedules()
+        do {
+            try await saveSchedules()
+        } catch {
+            await reminders?.replace(with: [])
+            notice = "Couldn’t save that everything scheduled is off."
+        }
+        for id in ended { await updateActivity(id: id, result: "Turned off", outcome: .declined) }
     }
 
     // MARK: Local model setup
@@ -346,6 +459,7 @@ public final class AIModel {
     public func removeLocalModel() async {
         stopThinking()
         cancelModelDownload()
+        endDownloadReport()
         if let localEngine = engine as? LocalOpenModelEngine {
             await localEngine.unload()
         }
@@ -362,6 +476,13 @@ public final class AIModel {
 
     public func ask(_ question: String, about: AIAskContext? = nil, conversationID: UUID? = nil) async {
         await ask(question, about: about, summaryOnly: false, conversationID: conversationID)
+    }
+
+    /// A question about what the person attached. Nothing else is read for it, and nothing can be done from it.
+    func ask(_ question: String, attached: [AskAttachment], about: AIAskContext? = nil,
+             conversationID: UUID? = nil) async {
+        await ask(question, about: about, summaryOnly: false, conversationID: conversationID,
+                  attached: attached.filter { $0.problem == nil })
     }
 
     public func summarize(_ about: AIAskContext?, conversationID: UUID? = nil) async {
@@ -402,11 +523,12 @@ public final class AIModel {
     func retryRead(in conversation: UUID?) async {
         guard let request = failedRead, request.conversationID == conversation else { return }
         await ask(request.question, about: request.about, summaryOnly: request.summaryOnly,
-                  conversationID: conversation, retrying: true)
+                  conversationID: conversation, retrying: true, attached: request.attached)
     }
 
     private func ask(_ rawQuestion: String, about: AIAskContext?, summaryOnly: Bool,
-                     conversationID: UUID?, readOnce: Bool = false, retrying: Bool = false) async {
+                     conversationID: UUID?, readOnce: Bool = false, retrying: Bool = false,
+                     attached: [AskAttachment] = []) async {
         let question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !Task.isCancelled, !question.isEmpty,
               about?.isEphemeral != true || conversationID != nil else { return }
@@ -417,9 +539,14 @@ public final class AIModel {
             return
         }
         stopThinking()
+        // A head start on other words would only be in the way.
+        if draftQuestion != question { dropDraft() }
+        draftTask?.cancel()
         failedRead = nil
         let id = UUID()
         turnID = id
+        turnConversation = conversationID
+        turnSources = []
         let now = clock()
         let selected = about.flatMap { $0.isItem ? $0 : nil }
         var granted = grantedReadModules
@@ -428,9 +555,19 @@ public final class AIModel {
         // A one-time read never leads to an action. With an item selected, Ask can act on it.
         let proposeSet = summaryOnly || (readOnce && selected != nil) ? [] : grantedProposeModules
         phase = .thinking
+        let privateTurn = about?.isEphemeral == true || attached.contains(where: \.isEphemeral)
+        turnEphemeral = privateTurn
+        let answerID = UUID()
+        let listener: @Sendable (String) -> Void = { [weak self] text in
+            Task { @MainActor in
+                self?.show(AIMessage(id: answerID, role: .assistant, text: text, date: now,
+                                     conversationID: conversationID), turn: id)
+            }
+        }
         if !retrying {
-            await appendMessage(AIMessage(role: .user, text: question, date: now, conversationID: conversationID),
-                                ephemeral: about?.isEphemeral == true)
+            let label = attached.isEmpty ? nil : attached.map(\.title).joined(separator: ", ")
+            await appendMessage(AIMessage(role: .user, text: question, date: now, aboutLabel: label,
+                                          conversationID: conversationID), ephemeral: privateTurn)
         }
         guard turnID == id else { return }
         guard !Task.isCancelled else { finishThinking(); return }
@@ -438,9 +575,16 @@ public final class AIModel {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { if self.turnID == id { self.finishThinking() } }
-            await self.runTurn(question: question, about: about, selected: selected, summaryOnly: summaryOnly,
-                               scope: scope, proposeSet: proposeSet, readOnce: readOnce, id: id,
-                               now: now, conversationID: conversationID)
+            await AskStream.$listener.withValue(listener) {
+                guard attached.isEmpty else {
+                    await self.answerAttached(attached, question: question, about: about, id: id, now: now,
+                                              conversationID: conversationID)
+                    return
+                }
+                await self.runTurn(question: question, about: about, selected: selected, summaryOnly: summaryOnly,
+                                   scope: scope, proposeSet: proposeSet, readOnce: readOnce, id: id,
+                                   now: now, conversationID: conversationID)
+            }
         }
         currentTask = task
         await withTaskCancellationHandler {
@@ -450,13 +594,49 @@ public final class AIModel {
         }
     }
 
+    /// Only ever more of the same answer, so nothing shown is taken away.
+    private func show(_ message: AIMessage, turn: UUID) {
+        guard turnID == turn, !message.text.isEmpty, message.text.count > (partial?.text.count ?? 0),
+              message.text.hasPrefix(partial?.text ?? "") else { return }
+        partial = message
+    }
+
+    /// An answer cut short stays as it was shown, and says it was.
+    private func keepPartial() {
+        guard !closed, var message = partial else { return }
+        partial = nil
+        message.claims = AskClaims.match(message.text, items: turnSources)
+        message.text += "\n\n" + Self.stoppedNote
+        if turnEphemeral { ephemeralMessageIDs.insert(message.id) }
+        messages.append(message)
+        if !turnEphemeral {
+            Task { [weak self] in
+                guard let self, !self.closed else { return }
+                await self.persistMessages()
+            }
+        }
+    }
+
     public func stopThinking() {
+        keepPartial()
         finishThinking()
         permissionRequest = nil
     }
 
     private func finishThinking() {
+        partial = nil
         turnID = nil
+        // A search cut short is offered again.
+        if let searching {
+            self.searching = nil
+            if let index = messages.firstIndex(where: { $0.id == searching }) {
+                messages[index].webSearch?.status = .pending
+                Task { [weak self] in
+                    guard let self, !self.closed else { return }
+                    await self.persistMessages()
+                }
+            }
+        }
         currentTask?.cancel()
         currentTask = nil
         if phase == .thinking { phase = .ready }
@@ -538,6 +718,8 @@ public final class AIModel {
                             sources += items
                             context[module] = items
                             ephemeral = ephemeral || items.contains { $0.isEphemeral == true }
+                            turnEphemeral = ephemeral
+                            turnSources = sources
                             await recordRead(for: module, items: items, at: now)
                         }
                     }
@@ -561,6 +743,17 @@ public final class AIModel {
                 }
             }
             guard turnID == id, !Task.isCancelled else { return }
+            turnEphemeral = ephemeral
+            if reply.answer == Self.tooSlow {
+                // Offers the same question again.
+                failedRead = PermissionRequest(module: about?.module ?? .tasks, question: question, about: about,
+                                               summaryOnly: summaryOnly, conversationID: conversationID)
+            }
+            // Out of time with words already shown: they stay.
+            if reply.answer == Self.tooSlow, partial != nil {
+                keepPartial()
+                return
+            }
             func allowed(_ proposal: AIProposedAction) -> Bool {
                 let reachable = scope.modules.contains(proposal.module)
                     || (selected != nil && !readOnce && AIProposedActionKind.creating.contains(proposal.kind))
@@ -606,12 +799,18 @@ public final class AIModel {
                                                       summaryOnly: summaryOnly, conversationID: conversationID)
             }
             var message = AIMessage(
-                role: .assistant, text: reply.answer, date: now, conversationID: conversationID,
+                id: partial?.id ?? UUID(), role: .assistant, text: reply.answer, date: now, conversationID: conversationID,
                 sourcesRead: reply.readSummary, proposal: allowedProposal,
                 choices: allowedChoices.isEmpty ? nil : allowedChoices,
                 choicePrompt: allowedChoices.isEmpty ? nil : reply.choicePrompt,
                 plan: plan, brief: reply.brief
             )
+            let plain = allowedProposal == nil && plan == nil && allowedChoices.isEmpty && reply.brief == nil
+            // A claim names the thing it came from; with none, the words are Ask's own.
+            if plain, reply.answer != Self.tooSlow, !sources.isEmpty || (scope.modules.isEmpty && scope.denial == nil
+                && selected == nil && reply.missingPermission == nil) {
+                message.claims = AskClaims.match(AIAnswerCleaner.clean(reply.answer), items: sources)
+            }
             if !allowedChoices.isEmpty {
                 let safe = pending.map { $0.filter(allowed).map(reviewed) }
                 guard !safe.contains(where: \.isEmpty) else {
@@ -628,6 +827,60 @@ public final class AIModel {
             }
         } catch {
             guard turnID == id, !Task.isCancelled else { return }
+            keepPartial()
+            notice = "Ask Totality couldn't finish answering on this iPhone. Nothing was sent or changed."
+        }
+    }
+
+    /// The attached words are material and no more: no module is read for them, no search is offered, and
+    /// whatever the model says back is only words, never a card that does something.
+    private func answerAttached(_ attached: [AskAttachment], question: String, about: AIAskContext?, id: UUID,
+                                now: Date, conversationID: UUID?) async {
+        var material = attached
+        // What the sheet was opened about, only if Ask may already read that part of the app.
+        if let about, about.isItem, let grant = grants[about.module], grant.read, let bridge {
+            let access = AIReadAccess(grant: grant, mailGrant: grants[.mail], question: question)
+            if let item = try? await bridge.fetchItem(about, access: access), item.id == about.id {
+                material.append(.make(module: about.module, title: item.title, text: item.body,
+                                      isEphemeral: item.isEphemeral == true || about.isEphemeral))
+            }
+        }
+        guard turnID == id, !Task.isCancelled else { return }
+        let (item, cut) = AskAttachment.material(material.filter { $0.problem == nil })
+        let ephemeral = about?.isEphemeral == true || item.isEphemeral == true
+        turnEphemeral = ephemeral
+        await appendActivity(AIActivityEntry(
+            date: now, moduleName: grants[item.module]?.name ?? item.module.rawValue.capitalized, module: item.module,
+            kind: .read, what: "Read what you attached", result: "This question only"
+        ))
+        guard turnID == id, !Task.isCancelled else { return }
+        do {
+            let engine = self.engine
+            let reply = try await Self.withinTimeLimit {
+                if let local = engine as? LocalOpenModelEngine {
+                    return try await local.answerInScope(question: question, about: item, grantedRead: [item.module],
+                                                         grantedPropose: [], context: [:], now: now)
+                }
+                return try await engine.answer(question: question, about: item, grantedRead: [item.module],
+                                               grantedPropose: [], context: [:], now: now)
+            }
+            guard turnID == id, !Task.isCancelled else { return }
+            var answer = reply?.answer ?? Self.tooSlow
+            if reply == nil {
+                failedRead = PermissionRequest(module: item.module, question: question, about: about,
+                                               summaryOnly: false, conversationID: conversationID, attached: attached)
+                if partial != nil {
+                    keepPartial()
+                    return
+                }
+            } else if cut, !answer.contains("only use part") {
+                answer += "\n\nI could only use part of the available material."
+            }
+            await appendMessage(AIMessage(id: partial?.id ?? UUID(), role: .assistant, text: answer, date: now,
+                                          conversationID: conversationID), ephemeral: ephemeral)
+        } catch {
+            guard turnID == id, !Task.isCancelled else { return }
+            keepPartial()
             notice = "Ask Totality couldn't finish answering on this iPhone. Nothing was sent or changed."
         }
     }
@@ -693,24 +946,50 @@ public final class AIModel {
             return
         }
         proposal.body = body
+        proposal.metadata["failed"] = nil
         approving.insert(proposal.id)
         defer { approving.remove(proposal.id) }
+        // Saved before it starts, so that closing the app part way never offers to send it again.
+        if proposal.kind.checkAfterSending != nil {
+            proposal.metadata["sending"] = "1"
+            messages[index].proposal = proposal
+            do { try await vault.saveMessages(messages.filter { !ephemeralMessageIDs.contains($0.id) }) }
+            catch {
+                proposal.metadata["sending"] = nil
+                proposal.metadata["failed"] = "Couldn’t save, so nothing was sent."
+                notice = proposal.metadata["failed"]
+                if let current = messages.firstIndex(where: { $0.id == messageID }) { messages[current].proposal = proposal }
+                return
+            }
+        }
         do {
             let execution = try await perform(proposal, editedBody: body, bridge: bridge)
+            proposal.metadata["sending"] = nil
             if proposal.kind.isReversible {
                 let applied = AIPlan.Applied(stepID: proposal.id, result: execution.result, undo: execution.undo)
-                await complete(AIPlan(steps: [proposal], followUps: []), applied: [applied], messageID: messageID)
+                var plan = AIPlan(steps: [proposal], followUps: [])
+                plan.applied = [applied]
+                await complete(plan, messageID: messageID)
                 return
             }
             let resultText = execution.result
             proposal.status = .approved
+            proposal.metadata["result"] = resultText
+            proposal.metadata["note"] = execution.note
+            proposal.metadata["opens"] = execution.opens?.rawValue
             if let currentIndex = messages.firstIndex(where: { $0.id == messageID }) {
                 messages[currentIndex].proposal = proposal
                 await persistMessages()
             }
-            await updateActivity(id: proposal.id, result: resultText, outcome: .ok)
+            await updateActivity(id: proposal.id, result: [resultText, execution.note].compactMap { $0 }.joined(separator: ". "), outcome: .ok)
         } catch {
             notice = error.localizedDescription
+            proposal.metadata["sending"] = nil
+            proposal.metadata["failed"] = error.localizedDescription
+            if let currentIndex = messages.firstIndex(where: { $0.id == messageID }), messages[currentIndex].proposal != nil {
+                messages[currentIndex].proposal = proposal
+                await persistMessages()
+            }
         }
     }
 
@@ -772,9 +1051,14 @@ public final class AIModel {
     /// Removes a scheduled review or follow-up, from Undo or from the Upcoming list.
     public func cancelSchedule(_ id: UUID?) async throws {
         guard let id else { throw AISourceBridgeError.notSupported }
+        let before = schedules
         schedules.reviews.removeAll { $0.id == id }
         schedules.followUps.removeAll { $0.id == id }
-        try await saveSchedules()
+        // One that couldn't be saved as cancelled stays listed, rather than coming back at the next start.
+        do { try await saveSchedules() } catch {
+            schedules = before
+            throw error
+        }
     }
 
     private func saveSchedules() async throws {
@@ -782,13 +1066,24 @@ public final class AIModel {
         await reminders?.replace(with: AIReminderPlanner.plan(schedules, now: clock()))
     }
 
-    var requestedReminder: String?
+    public var requestedReminder: String?
+    /// The reply watch a tapped alert was about, marked in Upcoming.
+    public var highlightedFollowUp: UUID?
+    /// Opens Tasks' Upcoming, the one list of what's planned. Set by the app.
+    @ObservationIgnored public var onShowUpcoming: (@MainActor () -> Void)?
 
-    var needsReview: [AIMessage] {
-        messages.filter { $0.proposal?.status == .pending && $0.proposal?.metadata["occurrence"] != nil }
+    private static func pendingOccurrences(_ messages: [AIMessage]) -> Set<String> {
+        Set(messages.compactMap { message in
+            guard message.proposal?.status == .pending else { return nil }
+            return message.proposal?.metadata["occurrence"]
+        })
     }
 
-    var requestedFollowUp: UUID? {
+    var needsReview: [AIMessage] {
+        messages.filter { $0.proposal?.status == .pending && $0.proposal?.isSending == false && $0.proposal?.metadata["occurrence"] != nil }
+    }
+
+    public var requestedFollowUp: UUID? {
         let prefix = AIReminderPlanner.prefix + "followup."
         guard let requestedReminder, requestedReminder.hasPrefix(prefix) else { return nil }
         return UUID(uuidString: String(requestedReminder.dropFirst(prefix.count)))
@@ -829,7 +1124,11 @@ public final class AIModel {
         var changed = false
         guard !checkingSchedules else { return }
         checkingSchedules = true
-        defer { checkingSchedules = false }
+        let waiting = Self.pendingOccurrences(messages)
+        defer {
+            checkingSchedules = false
+            if Self.pendingOccurrences(messages) != waiting { alertRevision += 1 }
+        }
         for id in schedules.reviews.map(\.id) {
             while !closed, let index = schedules.reviews.firstIndex(where: { $0.id == id }),
                   let due = schedules.reviews[index].dueOccurrence(at: now) {
@@ -905,7 +1204,8 @@ public final class AIModel {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !query.isEmpty, query.count <= 300,
               let index = messages.firstIndex(where: { $0.id == messageID }),
-              var search = messages[index].webSearch, search.status == .pending else { return }
+              var search = messages[index].webSearch,
+              search.status == .pending || (search.status == .failed && search.problem?.canRetry == true) else { return }
         guard grants[.web]?.read == true, let bridge else {
             notice = "Allow Ask Totality to use Web before searching."
             return
@@ -921,7 +1221,9 @@ public final class AIModel {
         phase = .thinking
         search.query = query
         search.status = .searched
+        search.problem = nil
         messages[index].webSearch = search
+        searching = messageID
         let question = search.question
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -951,6 +1253,7 @@ public final class AIModel {
             ))
             guard active() else { return }
             guard !results.isEmpty else {
+                searching = nil
                 await appendMessage(AIMessage(role: .assistant, text: "The search found nothing for “\(query)”.", date: now,
                                               conversationID: conversation), ephemeral: false)
                 return
@@ -959,17 +1262,34 @@ public final class AIModel {
             let reply = try await engine.answer(question: question, about: nil, grantedRead: [.web], grantedPropose: [],
                                                 context: [.web: results], now: now)
             guard active() else { return }
-            await appendMessage(AIMessage(role: .assistant, text: reply.answer, date: now, conversationID: conversation,
-                                          sourcesRead: reply.readSummary), ephemeral: false)
+            searching = nil
+            var answer = AIMessage(role: .assistant, text: reply.answer, date: now, conversationID: conversation,
+                                   sourcesRead: reply.readSummary)
+            answer.claims = AskClaims.match(AIAnswerCleaner.clean(reply.answer), items: results)
+            await appendMessage(answer, ephemeral: false)
+        } catch is CancellationError {
+            // Never left as searched with nothing to show.
+            if turnID == id { finishThinking() }
+            return
         } catch {
             guard active() else { return }
+            searching = nil
             if let current = messages.firstIndex(where: { $0.id == messageID }) {
                 messages[current].webSearch?.status = .failed
+                messages[current].webSearch?.problem = error as? AIWebSearchProblem
                 await persistMessages()
                 guard active() else { return }
             }
             notice = error.localizedDescription
         }
+    }
+
+    /// After No, the words can be looked at again. Nothing is sent until Search.
+    func offerWebSearch(messageID: UUID) async {
+        guard let index = messages.firstIndex(where: { $0.id == messageID }),
+              messages[index].webSearch?.status == .cancelled else { return }
+        messages[index].webSearch?.status = .pending
+        await persistMessages()
     }
 
     public func cancelWebSearch(messageID: UUID) async {
@@ -983,12 +1303,17 @@ public final class AIModel {
 
     /// Applies every reversible step of a plan together. If one fails, the ones already applied are
     /// put back, so a plan changes everything or nothing.
+    /// Runs the steps that can be undone, or, after some failed, only those again. One that fails leaves
+    /// the others done and says which it was.
     public func approvePlan(messageID: UUID) async {
         guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
-              var plan = messages[index].plan, plan.status == .pending, plan.isValid,
-              !approving.contains(messageID) else { return }
-        guard plan.steps.allSatisfy({ mayApprove($0) }) else {
-            notice = plan.steps.allSatisfy({ grantedProposeModules.contains($0.module) })
+              var plan = messages[index].plan, plan.isValid, !approving.contains(messageID) else { return }
+        let failedIDs = Set((plan.failed ?? []).map(\.stepID))
+        let retrying = !failedIDs.isEmpty && (plan.status == .applied || plan.status == .failed)
+        guard plan.status == .pending || retrying else { return }
+        let steps = retrying ? plan.steps.filter { failedIDs.contains($0.id) } : plan.steps
+        guard steps.allSatisfy({ mayApprove($0) }) else {
+            notice = steps.allSatisfy({ grantedProposeModules.contains($0.module) })
                 ? "Ask can’t read something this came from anymore. Turn it back on in Access, or ask again."
                 : "Allow proposals for each module in this plan before approving it."
             return
@@ -999,37 +1324,69 @@ public final class AIModel {
         }
         approving.insert(messageID)
         defer { approving.remove(messageID) }
+        undoTasks[messageID]?.cancel()
+        undoTasks[messageID] = nil
         var applied: [AIPlan.Applied] = []
-        for step in plan.steps {
+        var failed: [AIPlan.Applied] = []
+        for step in steps {
+            guard !closed, !Task.isCancelled, steps.allSatisfy({ mayApprove($0) }) else {
+                // Access taken back part way: this yes no longer stands, so what it did goes back.
+                let failures = await reverse(applied, in: plan, bridge: bridge)
+                plan.status = plan.applied.isEmpty ? .failed : .applied
+                plan.undoUntil = nil
+                plan.failed = nil
+                plan.followUps = []
+                plan.receipt = failures.isEmpty
+                    ? "\(plan.applied.isEmpty ? "Nothing was changed." : "Nothing more was changed.") Access changed during the plan."
+                    : "Couldn’t undo: \(names(failures, in: plan)). Access changed during the plan."
+                await save(plan, messageID: messageID)
+                for step in steps { await updateActivity(id: step.id, result: failures.contains(step.id) ? "Couldn’t undo" : "Not applied", outcome: failures.contains(step.id) ? .info : .declined) }
+                return
+            }
             do {
-                guard !closed, !Task.isCancelled, plan.steps.allSatisfy({ mayApprove($0) }) else {
-                    throw AISourceBridgeError.failed("Access changed during the plan.")
-                }
                 let execution = try await perform(step, editedBody: nil, bridge: bridge)
                 applied.append(AIPlan.Applied(stepID: step.id, result: execution.result, undo: execution.undo))
             } catch {
-                let failures = await reverse(applied, in: plan, bridge: bridge)
-                plan.status = .failed
-                plan.followUps = []
-                plan.receipt = failures.isEmpty
-                    ? "Nothing was changed. \(error.localizedDescription)"
-                    : "Couldn’t undo: \(plan.steps.filter { failures.contains($0.id) }.map(\.body).joined(separator: ", ")). \(error.localizedDescription)"
-                await save(plan, messageID: messageID)
-                for step in plan.steps { await updateActivity(id: step.id, result: failures.contains(step.id) ? "Couldn’t undo" : "Not applied", outcome: failures.contains(step.id) ? .info : .declined) }
-                return
+                failed.append(AIPlan.Applied(stepID: step.id, result: error.localizedDescription, undo: nil))
             }
         }
-        await complete(plan, applied: applied, messageID: messageID)
+        let stillOpen = plan.undoUntil.map { clock() <= $0 } ?? false
+        if !stillOpen { for i in plan.applied.indices { plan.applied[i].settled = true } }
+        plan.applied += applied
+        plan.failed = failed.isEmpty ? nil : failed
+        for item in failed { await updateActivity(id: item.stepID, result: "Not applied", outcome: .declined) }
+        if applied.isEmpty, !(stillOpen && plan.canUndo) {
+            plan.status = plan.applied.isEmpty ? .failed : .applied
+            plan.undoUntil = nil
+            plan.receipt = receipt(for: plan)
+            await save(plan, messageID: messageID)
+            if plan.status == .applied { await offerFollowUps(messageID: messageID) }
+        } else {
+            await complete(plan, messageID: messageID, new: applied)
+        }
     }
 
-    private func complete(_ original: AIPlan, applied: [AIPlan.Applied], messageID: UUID) async {
+    private func names(_ ids: Set<UUID>, in plan: AIPlan) -> String {
+        plan.steps.filter { ids.contains($0.id) }.map(\.body).joined(separator: ", ")
+    }
+
+    private func receipt(for plan: AIPlan) -> String {
+        let done = plan.applied.count
+        let lead = done == 0 ? "Nothing was changed." : done == 1 ? "1 change applied" : "\(done) changes applied"
+        let problems = (plan.failed ?? []).compactMap { item in
+            plan.steps.first { $0.id == item.stepID }.map { "Couldn’t do “\($0.body)”: \(item.result)" }
+        }
+        guard !problems.isEmpty else { return lead }
+        return ([done == 0 ? lead : lead + "."] + problems).joined(separator: " ")
+    }
+
+    private func complete(_ original: AIPlan, messageID: UUID, new: [AIPlan.Applied]? = nil) async {
         var plan = original
-        plan.applied = applied
         plan.status = .applied
         plan.undoUntil = clock().addingTimeInterval(AIPlan.undoWindow)
-        plan.receipt = applied.count == 1 ? "1 change applied" : "\(applied.count) changes applied"
+        plan.receipt = receipt(for: plan)
         await save(plan, messageID: messageID)
-        for item in applied { await updateActivity(id: item.stepID, result: item.result, outcome: .ok) }
+        for item in new ?? plan.applied { await updateActivity(id: item.stepID, result: item.result, outcome: .ok) }
         undoTasks[messageID]?.cancel()
         undoTasks[messageID] = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(AIPlan.undoWindow))
@@ -1048,15 +1405,42 @@ public final class AIModel {
         defer { approving.remove(messageID) }
         undoTasks[messageID]?.cancel()
         undoTasks[messageID] = nil
-        let failures = await reverse(plan.applied, in: plan, bridge: bridge)
+        let settled = plan.applied.contains { $0.settled == true }
+        let failures = await reverse(plan.applied.filter { $0.settled != true && $0.undone != true }, in: plan, bridge: bridge)
         plan.status = .undone
+        plan.failed = nil
         plan.undoUntil = nil
         let dropped = plan.followUps.count
         plan.followUps = []
-        plan.receipt = (failures.isEmpty ? "Undone. Nothing from this plan is left." : "Couldn’t undo: \(plan.steps.filter { failures.contains($0.id) }.map(\.body).joined(separator: ", ")).")
+        plan.receipt = (!failures.isEmpty ? "Couldn’t undo: \(names(failures, in: plan))."
+                        : settled ? "Undone. Earlier changes stay." : "Undone. Nothing from this plan is left.")
             + (dropped > 0 ? " The \(dropped == 1 ? "message wasn't" : "messages weren't") drafted." : "")
         await save(plan, messageID: messageID)
         for step in plan.steps { await updateActivity(id: step.id, result: failures.contains(step.id) ? "Couldn’t undo" : "Undone", outcome: failures.contains(step.id) ? .info : .declined) }
+    }
+
+    /// Undo on one receipt row. The rest stay, and a send the plan held back is no longer offered.
+    public func undoStep(messageID: UUID, stepID: UUID) async {
+        guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
+              let plan = messages[index].plan, plan.status == .applied, let until = plan.undoUntil, clock() <= until,
+              let item = plan.applied.first(where: { $0.stepID == stepID }), plan.canUndo(item),
+              let bridge, !approving.contains(messageID) else { return }
+        // The last one is the whole plan undone.
+        guard plan.applied.filter({ plan.canUndo($0) }).count > 1 || plan.applied.contains(where: { $0.settled == true }) else {
+            return await undoPlan(messageID: messageID)
+        }
+        approving.insert(messageID)
+        defer { approving.remove(messageID) }
+        let failed = await !reverse([item], in: plan, bridge: bridge).isEmpty
+        guard let current = messages.firstIndex(where: { $0.id == messageID }), var updated = messages[current].plan else { return }
+        if failed {
+            notice = "Couldn’t undo: \(names([stepID], in: updated))."
+        } else {
+            for i in updated.applied.indices where updated.applied[i].stepID == stepID { updated.applied[i].undone = true }
+            updated.followUps = []
+        }
+        await save(updated, messageID: messageID)
+        await updateActivity(id: stepID, result: failed ? "Couldn’t undo" : "Undone", outcome: failed ? .info : .declined)
     }
 
     public func declinePlan(messageID: UUID) async {
@@ -1072,7 +1456,13 @@ public final class AIModel {
     func finishUndoWindow(messageID: UUID) async {
         undoTasks[messageID] = nil
         guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
-              var plan = messages[index].plan, plan.status == .applied, plan.undoUntil != nil else { return }
+              let waiting = messages[index].plan, waiting.status == .applied, waiting.undoUntil != nil else { return }
+        await offerFollowUps(messageID: messageID)
+    }
+
+    private func offerFollowUps(messageID: UUID) async {
+        guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
+              var plan = messages[index].plan else { return }
         let followUps = plan.followUps.filter { mayApprove($0) && $0.isValid(body: $0.body) }
         let conversation = messages[index].conversationID
         plan.undoUntil = nil
@@ -1105,6 +1495,13 @@ public final class AIModel {
             } catch { failures.insert(item.stepID) }
         }
         return failures
+    }
+
+    /// What a new time for an event runs into, when Ask may read the calendar.
+    public func overlapNote(for action: AIProposedAction) -> String? {
+        guard action.status == .pending, [.moveCalendarEvent, .createCalendarEvent].contains(action.kind),
+              grants[.calendar]?.read == true, let grant = grants[.calendar] else { return nil }
+        return bridge?.overlapping(action, access: AIReadAccess(grant: grant, mailGrant: grants[.mail]))
     }
 
     private func save(_ plan: AIPlan, messageID: UUID) async {
@@ -1181,7 +1578,7 @@ public final class AIModel {
     public func decline(messageID: UUID) async {
         guard let index = messages.firstIndex(where: { $0.id == messageID }),
               var proposal = messages[index].proposal,
-              proposal.status == .pending, !approving.contains(proposal.id) else { return }
+              proposal.status == .pending, !proposal.isSending, !approving.contains(proposal.id) else { return }
         proposal.status = .declined
         messages[index].proposal = proposal
         await persistMessages()
@@ -1263,11 +1660,21 @@ public final class AIModel {
         message = message.redactingSecrets()
         if ephemeral { ephemeralMessageIDs.insert(message.id) }
         messages.append(message)
+        if partial?.id == message.id { partial = nil }
         if !ephemeral { await persistMessages() }
     }
 
-    private func persistMessages() async {
+    func persistMessages() async {
         try? await vault.saveMessages(messages.filter { !ephemeralMessageIDs.contains($0.id) })
+    }
+
+    /// Whether a source under an answer can still be opened. When it can't, says why and opens nothing.
+    func mayOpenSource(_ hit: SearchHit) -> Bool {
+        if canOpen(hit) { return true }
+        notice = grantedReadModules.contains(hit.module)
+            ? "That isn’t there anymore."
+            : "Ask can’t read that anymore, so it wasn’t opened."
+        return false
     }
 
     func canOpen(_ hit: SearchHit) -> Bool {
@@ -1275,7 +1682,7 @@ public final class AIModel {
         return bridge?.canOpen(hit, access: AIReadAccess(grant: grant, mailGrant: grants[.mail])) == true
     }
 
-    private func recordRead(for module: ModuleID, items: [AIContextItem], at date: Date) async {
+    func recordRead(for module: ModuleID, items: [AIContextItem], at date: Date) async {
         grants[module]?.lastUsed = date
         let name = grants[module]?.name ?? module.rawValue.capitalized
         let auditableItems = items.filter { $0.isEphemeral != true }

@@ -1,7 +1,7 @@
 import Foundation
 
 /// A selectable library item. For a note, byteCount is the source size, since its PDF is made on selection.
-public struct ReaderAttachment: Identifiable, Equatable, Sendable {
+public struct ReaderAttachment: Codable, Identifiable, Equatable, Sendable {
     public let ref: ContentRef
     public let filename: String
     public let mimeType: String
@@ -30,7 +30,7 @@ public struct ReaderAttachment: Identifiable, Equatable, Sendable {
 }
 
 /// A folder of the Reader's library, linked Google Drive ones included.
-public struct ReaderPlace: Identifiable, Hashable, Sendable {
+public struct ReaderPlace: Identifiable, Hashable, Codable, Sendable {
     public let id: UUID
     public let title: String
     public let detail: String?
@@ -73,9 +73,21 @@ public protocol ReaderAttachmentSource: ContentHandler {
     /// Writes a plain copy into `ReaderCopies`, a piece at a time, so a big book never fills the memory.
     /// Whoever asked removes it.
     func copy(_ item: ReaderAttachment) async throws -> URL
+    /// Your own writing as words and photos, to start a group doc with. Nil for anything else.
+    func writing(_ item: ReaderAttachment) async throws -> GroupDocText?
+    /// One thing as it is now, or nil when it's no longer there.
+    func original(_ id: UUID) async throws -> ReaderAttachment?
+    /// A cheap mark of each, from its listing: no file's contents are read.
+    func stamps(of items: [ReaderAttachment]) async throws -> [UUID: String]
 }
 
 extension ReaderAttachmentSource {
+    public func writing(_ item: ReaderAttachment) async throws -> GroupDocText? { nil }
+    public func original(_ id: UUID) async throws -> ReaderAttachment? { try await mailAttachments().first { $0.id == id } }
+    public func stamps(of items: [ReaderAttachment]) async throws -> [UUID: String] {
+        Dictionary(items.map { ($0.id, "\($0.byteCount)/\($0.revision ?? "")") }, uniquingKeysWith: { first, _ in first })
+    }
+
     public func page(in folder: ReaderPlace?) async throws -> ReaderPage { ReaderPage(files: try await mailAttachments()) }
     public func wholePage(in folder: ReaderPlace) async throws -> ReaderPage { try await page(in: folder) }
 

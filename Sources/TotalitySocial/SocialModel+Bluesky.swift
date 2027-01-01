@@ -17,11 +17,17 @@ extension SocialModel {
     public func setShowBluesky(_ on: Bool) {
         showBluesky = on
         remembered.set(on, forKey: Self.showBlueskyKey)
-        if on { Task { await loadBluesky() } } else { clearBluesky() }
+        if on {
+            savedFromBluesky = []
+            Task { await loadBluesky() }
+        } else {
+            clearBluesky()
+        }
     }
 
     /// For you with Bluesky mixed in, or Following with your Bluesky follows, when Bluesky is on.
     var mixedForYou: [SocialPost] {
+        // The saved copy kept these as shown, so they're here from the first frame.
         guard blueskyOn, tag == nil else { return forYou }
         return BlueskyRules.mix(forYou, blueskyPosts.filter { !blueskyHiddenSet.contains($0.bluesky?.did ?? "") })
     }
@@ -30,6 +36,12 @@ extension SocialModel {
         guard blueskyOn, !blueskyFollowing.isEmpty else { return following }
         return (following + blueskyFollowing.filter { !blueskyHiddenSet.contains($0.bluesky?.did ?? "") })
             .sorted { $0.feedDate > $1.feedDate }
+    }
+
+    /// The Following and Friends pills. What you've posted that hasn't gone yet sits on top.
+    func followingPosts(friendsOnly: Bool) -> [SocialPost] {
+        waitingPosts.filter { !friendsOnly || $0.audience != .everyone }
+            + (friendsOnly ? following.filter { $0.audience != .everyone } : mixedFollowing)
     }
 
     func loadBluesky() async {
@@ -47,7 +59,12 @@ extension SocialModel {
             let page = try await blueskyClient.discover(hidden: blueskyHiddenSet)
             let posts = await withBlueskyViewer(page.posts, turn: turn)
             try requireBluesky(turn)
-            blueskyPosts = posts
+            if holdsNewPosts {
+                noteWaiting(posts, beyond: blueskyPosts)
+                blueskyPosts = held(blueskyPosts, fresh: posts) { _ in true }
+            } else {
+                blueskyPosts = posts
+            }
             blueskyProblem = nil
         } catch is CancellationError {
             return
@@ -58,7 +75,14 @@ extension SocialModel {
         if let account = blueskyAccount, account.session != nil, isCurrentBluesky(turn),
            let timeline = try? await account.timeline(), isCurrentBluesky(turn) {
             let posts = await withBlueskyViewer(timeline, turn: turn)
-            if isCurrentBluesky(turn), account.session != nil { blueskyFollowing = posts }
+            if isCurrentBluesky(turn), account.session != nil {
+                if holdsNewPosts {
+                    noteWaiting(posts, beyond: blueskyFollowing)
+                    blueskyFollowing = held(blueskyFollowing, fresh: posts) { _ in true }
+                } else {
+                    blueskyFollowing = posts
+                }
+            }
         }
         await loadBlueskyAvatars(blueskyPosts + blueskyFollowing, turn: turn)
     }
@@ -151,6 +175,7 @@ extension SocialModel {
         clearBluesky()
         blueskyAccount = nil
         blueskyHiddenSet = []
+        savedFromBluesky = []
     }
 
     /// Marks the posts you already liked or reposted on Bluesky, when you're connected.
@@ -341,6 +366,20 @@ extension SocialModel {
             return posts.sorted { (order[$0.bluesky?.uri ?? ""] ?? 0) < (order[$1.bluesky?.uri ?? ""] ?? 0) }
         } catch {
             return []
+        }
+    }
+
+    /// The switch is off, so Bluesky is asked nothing: the list comes from your own sealed rows. A failure
+    /// keeps what was there.
+    func loadSavedBlueskyLinks() async {
+        guard !showBluesky else { return savedFromBluesky = [] }
+        guard let me, let blueskyActivity, let activity = try? await blueskyActivity(me),
+              let rows = try? await server.blueskyActivity(.saves, owner: activity.owner),
+              self.me == me, !showBluesky else { return }
+        savedFromBluesky = rows.compactMap { try? activity.open($0, in: .saves) }.compactMap { uri in
+            let parts = uri.split(separator: "/")
+            guard parts.count == 4, parts[0] == "at:", parts[2] == "app.bsky.feed.post" else { return nil }
+            return URL(string: "https://bsky.app/profile/\(parts[1])/post/\(parts[3])")
         }
     }
 

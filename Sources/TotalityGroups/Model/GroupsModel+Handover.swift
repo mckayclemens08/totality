@@ -8,6 +8,22 @@ import TotalityCore
 extension GroupsModel {
     // MARK: Asking and answering
 
+    public func accountDeletionBlockers(for username: String) -> [OwnedGroupBlocker]? {
+        guard phase == .ready, !isIncomplete, ownUsername?.lowercased() == username.lowercased(),
+              groups.allSatisfy({ !stale.contains($0.room) && !$0.listingIncomplete && $0.owner != nil }) else {
+            return nil
+        }
+        return groups.filter { ownRole(in: $0) == .owner }
+            .map { OwnedGroupBlocker(id: $0.room, name: $0.name) }
+    }
+
+    func takeHandoverRequest(for group: Group) -> Bool {
+        guard requestedHandover == group.room else { return false }
+        requestedHandover = nil
+        guard let current = self.group(group.room) else { return false }
+        return canHandOver(current)
+    }
+
     func canHandOver(_ group: Group) -> Bool {
         guard ownRole(in: group) == .owner, !group.listingIncomplete, !stale.contains(group.room), group.handover?.lent == nil, lending[group.room] == nil else { return false }
         return switch group.handover?.phase {
@@ -58,7 +74,12 @@ extension GroupsModel {
     func answerHandover(_ accepts: Bool, in shown: Group) async -> Bool {
         guard let group = group(shown.room), let handover = group.handover, let id = handover.id, handover.phase == .asked,
               handover.heir == ownUsername?.lowercased(), !handover.hasExpired(at: .now) else { return false }
-        return await say(accepts ? .accept(id) : .decline(id), in: group)
+        guard await say(accepts ? .accept(id) : .decline(id), in: group),
+              let now = try? await handoverNow(of: group.room) else { return false }
+        // It may have been called off a moment before this arrived.
+        let took = now.id == id && (accepts ? now.phase == .moving || now.phase == .finished : now.phase == .declined)
+        if !took { notice = "@\(handover.owner) called this off." }
+        return took
     }
 
     /// Until the last step the group is still the old owner's, so they can always stop.
@@ -66,7 +87,13 @@ extension GroupsModel {
     func cancelHandover(in shown: Group) async -> Bool {
         guard let group = group(shown.room), let handover = group.handover, let id = handover.id,
               handover.phase == .asked || handover.phase == .moving, ownRole(in: group) == .owner else { return false }
-        return await say(.cancel(id), in: group)
+        guard await say(.cancel(id), in: group), let now = try? await handoverNow(of: group.room) else { return false }
+        // Too late once it has finished.
+        guard now.phase != .finished, now.id != id else {
+            notice = "\(group.name) has already moved to its new owner."
+            return false
+        }
+        return true
     }
 
     func retryHandover(in shown: Group) async {

@@ -179,7 +179,7 @@ private struct Device {
     }
 }
 
-@Suite struct SyncEngineTests {
+@Suite(ScratchFolder()) struct SyncEngineTests {
     private let server = Server()
 
     @Test func aNewItemUploads() async throws {
@@ -210,6 +210,21 @@ private struct Device {
         let fresh = Device(server: server)
         #expect(try await fresh.engine.sync().downloaded == 5)
         #expect(await fresh.area.objects.count == 5)
+    }
+
+    @Test("A new device hears how far it has got, up to all of it and never back")
+    func progressReachesTheEnd() async throws {
+        actor Heard { var shares: [Double] = []; func add(_ share: Double) { shares.append(share) } }
+        let phone = Device(server: server), heard = Heard()
+        for index in 0..<4 { await phone.area.put(note("item \(index)")) }
+        _ = try await phone.engine.sync()
+        let fresh = Device(server: server)
+        await fresh.area.put(note("written here first"))
+        _ = try await fresh.engine.sync { await heard.add($0) }
+        let shares = await heard.shares
+        #expect(shares.count == 5)
+        #expect(shares == shares.sorted())
+        #expect(shares.last == 1)
     }
 
     @Test("Two devices with different content end up with all of it")
@@ -675,7 +690,7 @@ private struct Device {
 
     @Test("State survives being saved to a real file")
     func fileStateRoundTrips() throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         let state = FileSyncState(file: file)
         #expect(try state.load().isEmpty)
         let id = UUID()

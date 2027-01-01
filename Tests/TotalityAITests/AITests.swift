@@ -27,7 +27,7 @@ final class AIMemoryStore: BlobStore, @unchecked Sendable {
 }
 
 @MainActor
-private final class FakeAIBridge: AISourceBridge {
+final class FakeAIBridge: AISourceBridge {
     var itemsByModule: [ModuleID: [AIContextItem]] = [:]
     var sensitiveSourceByItem: [String: AISensitiveSource] = [:]
     var mailOriginsByTask: [String: Set<TaskMailOrigin>] = [:]
@@ -41,6 +41,10 @@ private final class FakeAIBridge: AISourceBridge {
     var beforeSelection: (@MainActor () async -> Void)?
     var beforeExecution: (@MainActor () async -> Void)?
     var executionError: AISourceBridgeError?
+    /// Stands in for how a send came out.
+    var sendReport: (@MainActor () throws -> AIExecution)?
+    var duringPerform: (@MainActor () async -> Void)?
+    var searchError: (any Error)?
     private(set) var executedActions: [(AIProposedAction, String?)] = []
 
     func fetchItems(for module: ModuleID, limit: Int, access: AIReadAccess) async throws -> [AIContextItem] {
@@ -76,6 +80,8 @@ private final class FakeAIBridge: AISourceBridge {
             throw AISourceBridgeError.failed("That event changed.")
         }
         let result = try await execute(action, editedBody: editedBody)
+        await duringPerform?()
+        if let sendReport { return try sendReport() }
         return AIExecution(result: result, undo: action.kind.isReversible ? ["id": action.id.uuidString] : nil)
     }
 
@@ -98,6 +104,7 @@ private final class FakeAIBridge: AISourceBridge {
     var searchResults: [AIContextItem] = []
 
     func webSearch(_ query: String) async throws -> [AIContextItem] {
+        if let searchError { throw searchError }
         searchedQueries.append(query)
         await beforeSearch?()
         return searchResults
@@ -111,7 +118,7 @@ private final class FakeAIBridge: AISourceBridge {
     }
 }
 
-private actor RecordingAIEngine: AIInferenceEngine {
+actor RecordingAIEngine: AIInferenceEngine {
     private(set) var answerCount = 0
     private(set) var selected: [AIContextItem] = []
     private(set) var broadReads: [ModuleID] = []
@@ -131,7 +138,7 @@ private actor RecordingAIEngine: AIInferenceEngine {
 }
 
 @MainActor
-@Suite("Ask Totality AI")
+@Suite("Ask Totality AI", ScratchFolder())
 struct AITests {
     private func makeModel(
         store: AIMemoryStore = AIMemoryStore(),
@@ -374,7 +381,7 @@ struct AITests {
         #expect((try await model.activityPage().entries).count == 1)
         #expect((try await model.activityPage().entries).first?.module == .reader)
 
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ai-model-\(UUID().uuidString)")
+        let tempDir = ScratchFolder.root.appendingPathComponent("ai-model-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let weights = Data("GGUF model test".utf8)
         let localStore = LocalOpenModelStore(directory: tempDir,
@@ -389,6 +396,31 @@ struct AITests {
         #expect(localStore.readyModelURL != nil)
         await localModel.removeLocalModel()
         #expect(!localModel.localModelStatus.isReady)
+    }
+
+    @Test func theModelDownloadShowsInTheProgressBoxAndCarriesOnAfterAPause() async throws {
+        let tempDir = ScratchFolder.root.appendingPathComponent("ai-model-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let weights = Data("GGUF model test".utf8)
+        let store = LocalOpenModelStore(directory: tempDir,
+                                        requirements: [.qwen1_5B: modelRequirement(weights)]) { _, destination, _ in
+            try await Task.sleep(for: .milliseconds(200))
+            try weights.write(to: destination)
+        }
+        let model = AIModel(vault: AIVault(store: AIMemoryStore(), rootKey: try ContentRootKey.generate()), modelStore: store)
+        let jobs = ProgressJobs(showsAfter: .zero, lingers: .seconds(60))
+        model.jobs = jobs
+        await model.load()
+        let download = Task { await model.downloadLocalModel() }
+        for _ in 0..<400 where jobs.jobs.first?.isDue != true { try await Task.sleep(for: .milliseconds(5)) }
+        let job = try #require(jobs.jobs.first).id
+        jobs.pause(job)
+        await download.value
+        #expect(jobs.job(job)?.state == .paused)
+        jobs.resume(job)
+        for _ in 0..<800 where jobs.job(job)?.state != .finished { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(jobs.job(job)?.state == .finished)
+        #expect(jobs.jobs.count == 1)
     }
 
     @Test func summaryCanRetryTheSameItemAfterReadIsGranted() async throws {
@@ -950,7 +982,7 @@ struct AITests {
             #expect(sealed.range(of: Data("Read document".utf8)) == nil)
         }
 
-        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let output = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: output) }
         try await reopened.exportActivity(to: output)
         let lines = try String(contentsOf: output, encoding: .utf8).split(separator: "\n")
@@ -1125,11 +1157,11 @@ struct AITests {
     }
 }
 
-@Suite("Local model download")
+@Suite("Local model download", ScratchFolder())
 struct ModelDownloadHashTests {
     @Test("A downloaded file's hash is read in pieces and matches SHA-256")
     func hashMatches() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
         // Bigger than one 4 MB piece, so the loop runs more than once.
         try Data(repeating: 0x61, count: 5 * 1024 * 1024).write(to: url)
@@ -1149,7 +1181,7 @@ struct ModelDownloadHashTests {
     }
 
     @Test func theTrainedModelReplacesTheLargerOneOnceItIsReady() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let larger = directory.appendingPathComponent(LocalOpenModel.qwen3B.filename)
@@ -1179,7 +1211,7 @@ struct ModelDownloadHashTests {
     }
 
     @Test func inferenceUsesOnlyVerifiedWeightsAndPrefersTheTrainedModel() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let small = Data("GGUF authentic 1.5B".utf8)
@@ -1232,11 +1264,11 @@ private func sealFixture<T: Encodable>(_ value: T, label: String, suffix: String
     return name
 }
 
-@Suite("Model check across launches")
+@Suite("Model check across launches", ScratchFolder())
 struct RememberedModelCheckTests {
     @Test("A passed model check is remembered on disk, and any write to the file makes it check again")
     func rememberedUntilWritten() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let weights = Data("GGUF remembered fixture".utf8)
@@ -1298,7 +1330,8 @@ struct AIPlanTests {
     func failedReversalNamesOnlyTheRemainingChange(_ rollback: Bool) async throws {
         let (model, bridge) = try await makeModel([Self.move, Self.task])
         bridge.failedUndo = Self.move.id
-        if rollback { bridge.failingKind = .createTask }
+        // Taken back by access going part way through, or by Undo.
+        if rollback { bridge.beforeExecution = { await model.setAccessMode(.tasks, to: .off) } }
         await model.ask("Move my 3pm to tomorrow and add a task to send the slides")
         let card = try #require(model.messages.last)
         await model.approvePlan(messageID: card.id)
@@ -1429,17 +1462,118 @@ struct AIPlanTests {
         #expect(model.messages.first { $0.id == id }?.plan?.status == .applied)
     }
 
-    @Test func aFailingStepPutsTheOthersBack() async throws {
+    @Test func aFailingStepLeavesTheOthersDoneAndCanBeTriedAgain() async throws {
         let (model, bridge) = try await makeModel([Self.task, Self.move, Self.send])
         bridge.failingKind = .moveCalendarEvent
         await model.ask("Add a task, move my 3pm and tell Jules")
         let id = try #require(model.messages.last?.id)
         await model.approvePlan(messageID: id)
+        var plan = try #require(model.messages.first { $0.id == id }?.plan)
+        #expect(plan.status == .applied)
+        #expect(plan.failed?.map(\.stepID) == [Self.move.id])
+        #expect(plan.receipt?.contains("1 change applied.") == true)
+        #expect(plan.receipt?.contains(Self.move.body) == true)
+        #expect(bridge.undoneActions.isEmpty)
+        let entries = try await model.activityPage().entries
+        #expect(entries.first { $0.id == Self.move.id }?.result == "Not applied")
+
+        bridge.failingKind = nil
+        await model.approvePlan(messageID: id)
+        await model.approvePlan(messageID: id)
+        // Only the failed one ran again, and once.
+        #expect(bridge.executedActions.map(\.0.kind) == [.createTask, .moveCalendarEvent])
+        plan = try #require(model.messages.first { $0.id == id }?.plan)
+        #expect(plan.failed == nil && plan.applied.count == 2)
+        await model.undoPlan(messageID: id)
+        #expect(bridge.undoneActions.map(\.kind) == [.moveCalendarEvent, .createTask])
+    }
+
+    @Test func nothingDoneSaysSoAndATryAfterAccessIsGoneDoesNothing() async throws {
+        let (model, bridge) = try await makeModel([Self.task, Self.move])
+        bridge.executionError = .unreadable
+        await model.ask("Add a task and move my 3pm")
+        let id = try #require(model.messages.last?.id)
+        await model.approvePlan(messageID: id)
         let plan = try #require(model.messages.first { $0.id == id }?.plan)
-        #expect(plan.status == .failed)
+        #expect(plan.status == .failed && plan.failed?.count == 2)
         #expect(plan.receipt?.hasPrefix("Nothing was changed.") == true)
-        #expect(plan.followUps.isEmpty)
-        #expect(bridge.undoneActions.map(\.kind) == [.createTask])
+        bridge.executionError = nil
+        await model.setAccessMode(.tasks, to: .off)
+        await model.approvePlan(messageID: id)
+        // The two that failed, and nothing after access went.
+        #expect(bridge.executedActions.count == 2)
+    }
+
+    @Test func tryAgainAfterUndoRanOutLeavesTheEarlierChange() async throws {
+        let clock = TestClock()
+        let (model, bridge) = try await makeModel([Self.task, Self.move], clock: clock)
+        bridge.failingKind = .moveCalendarEvent
+        await model.ask("Add a task and move my 3pm")
+        let id = try #require(model.messages.last?.id)
+        await model.approvePlan(messageID: id)
+        clock.advance(AIPlan.undoWindow + 2)
+        await model.finishUndoWindow(messageID: id)
+        bridge.failingKind = nil
+        await model.approvePlan(messageID: id)
+        await model.undoPlan(messageID: id)
+        #expect(bridge.undoneActions.map(\.kind) == [.moveCalendarEvent])
+        #expect(model.messages.first { $0.id == id }?.plan?.receipt == "Undone. Earlier changes stay.")
+    }
+
+    @Test func aSendThatFailedSaysSoOnItsCardAndSentOnlyAfterTheModuleTookIt() async throws {
+        let (model, bridge) = try await makeModel([Self.send])
+        bridge.executionError = .failed("Messages couldn’t send it.")
+        await model.ask("Tell Jules")
+        let id = try #require(model.messages.last?.id)
+        await model.approve(messageID: id)
+        var card = try #require(model.messages.last?.proposal)
+        #expect(card.failure == "Messages couldn’t send it." && card.outcome == nil)
+        #expect(card.status == .pending && bridge.executedActions.count == 1)
+        bridge.executionError = nil
+        async let first: Void = model.approve(messageID: id)
+        async let second: Void = model.approve(messageID: id)
+        _ = await (first, second)
+        #expect(bridge.executedActions.count == 2)
+        card = try #require(model.messages.last?.proposal)
+        #expect(card.failure == nil && card.outcome != nil)
+    }
+
+    @Test(arguments: AIProposedActionKind.allCases)
+    func whatReachesOthersIsNeverPartOfDoAll(_ kind: AIProposedActionKind) {
+        let reaches: Set<AIProposedActionKind> = [.replyEmail, .newEmail, .sendMessage, .draftPost, .replyPost, .deleteCalendarEvent,
+                                                  .shareDoc, .sendPhotos, .callPerson]
+        if reaches.contains(kind) { #expect(!kind.isReversible && kind.isOutward && !kind.approveLabel.isEmpty) }
+        let action = AIProposedAction(kind: kind, module: kind.module, title: "Do it?", body: "Body")
+        if !kind.isReversible { #expect(!AIPlan(steps: [action], followUps: []).isValid) }
+    }
+
+    @Test func aCardNamesWhoItReachesAndSaysWhenGuestsWontBeTold() {
+        #expect(Self.send.heading == "Message to Jules Reyes")
+        let delete = AIProposedAction(kind: .deleteCalendarEvent, module: .calendar, title: "Delete this event?", body: "Dinner",
+                                      metadata: ["itemID": "a", "guests": "1"])
+        #expect(delete.heading == "Delete this event")
+        #expect(delete.consequence?.hasPrefix("Guests won't be told.") == true)
+        var alone = delete
+        alone.metadata["guests"] = nil
+        #expect(alone.consequence?.contains("Guests") == false)
+    }
+
+    /// Ask's activity and memory can hold what it read from Apple Health, so they stay on the phone.
+    @Test func noAIRecordEntersSync() throws {
+        let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let folder = root.appending(path: "Sources/TotalityAI")
+        let files = try #require(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil))
+        var checked = 0
+        for case let file as URL in files where file.pathExtension == "swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            #expect(!text.contains("import Supabase") && !text.contains("BlobSync") && !text.contains("SyncSource"), "\(file.lastPathComponent)")
+            checked += 1
+        }
+        #expect(checked > 10)
+        // The app hands Ask's store to the key area and to Ask, and to nothing that uploads.
+        let setup = try String(contentsOf: root.appending(path: "App/Totality/ContentSetup.swift"), encoding: .utf8)
+        let uses = setup.split(separator: "\n").filter { $0.contains("stores.ai") }
+        #expect(uses.count == 2 && uses.allSatisfy { $0.contains("SealedArea(") || $0.contains("AIVault(") })
     }
 
     @Test func stepsWithoutActAccessAreLeftOut() async throws {
@@ -1621,7 +1755,7 @@ private actor ReminderRecorder: AIReminderScheduling {
 }
 
 @MainActor
-@Suite("Ask scheduled reviews and follow-ups")
+@Suite("Ask scheduled reviews and follow-ups", ScratchFolder())
 struct AIScheduleTests {
     static let schedule = AIProposedAction(
         kind: .scheduleReview, module: .messages, title: "Schedule weekly review?", recipientOrTarget: "Jules Reyes",
@@ -1660,7 +1794,10 @@ struct AIScheduleTests {
         await model.approve(messageID: id)
         clock.advance(90_000)
         store.failWrites(endingIn: [AIVault.memorySuffix])
+        let revision = model.alertRevision
         await model.checkSchedules()
+        // A waiting alert asks again whenever this rises, so a failed save must leave it alone.
+        #expect(model.alertRevision == revision)
         #expect(model.schedules.reviews.first?.dueOccurrence(at: clock.now) != nil)
         #expect(model.messages.last?.proposal == nil)
         store.failWrites(endingIn: [])
@@ -1952,7 +2089,7 @@ struct AIScheduleTests {
         let prefix = AIReminderPlanner.prefix
         let defaults = UserDefaults(suiteName: "ai.rem.race." + UUID().uuidString)!
         let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: nil, clearDelivered: {})
-        hub.activity = ActivityLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("activity-" + UUID().uuidString))
+        hub.activity = ActivityLog(directory: ScratchFolder.root.appendingPathComponent("activity-" + UUID().uuidString))
 
         let b1 = FakeBackend()
         b1.seed(prefix + "b", owner: "account-b", session: "s-b")

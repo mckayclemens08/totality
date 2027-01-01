@@ -60,6 +60,14 @@ public enum PhotoImport {
         /// Degrees, north and east positive.
         public var latitude: Double?
         public var longitude: Double?
+        /// The shutter time, like 1/250.
+        public var shutter: String?
+
+        /// Where, with what and how fast, for the viewer. Nil when the file says none of it.
+        public var line: String? {
+            let parts = [place, camera, shutter].compactMap { $0 }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        }
 
         /// The place as coordinates. It's never looked up by name, which would send it to a server.
         public var place: String? {
@@ -85,6 +93,9 @@ public enum PhotoImport {
         case let (make, model): info.camera = model ?? make
         }
         info.lens = exif[kCGImagePropertyExifLensModel] as? String
+        if let seconds = exif[kCGImagePropertyExifExposureTime] as? Double, seconds > 0 {
+            info.shutter = seconds < 1 ? "1/\(Int((1 / seconds).rounded()))" : "\(Int(seconds.rounded())) s"
+        }
         if let gps = properties[kCGImagePropertyGPSDictionary] as? [CFString: Any],
            let lat = gps[kCGImagePropertyGPSLatitude] as? Double, let lon = gps[kCGImagePropertyGPSLongitude] as? Double {
             info.latitude = (gps[kCGImagePropertyGPSLatitudeRef] as? String) == "S" ? -lat : lat

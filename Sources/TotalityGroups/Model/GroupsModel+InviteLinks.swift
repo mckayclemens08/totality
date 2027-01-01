@@ -2,12 +2,20 @@ import CryptoKit
 import Foundation
 import TotalityCore
 
-/// Verified preview information displayed to the applicant before tapping "Ask to join".
+/// What the link itself says, opened with the key in it. It doesn't make the group public.
 public struct LookedUpInvitePreview: Sendable, Equatable {
     public let parsedLink: InviteLink
     public let serverLink: LookedUpInviteLink
     public let preview: InvitePreviewPayload
     public var existingRequest: PersistedJoinRequest?
+
+    /// Join was already pressed and an admin's phone can see it.
+    var isAsked: Bool {
+        existingRequest?.isSent == true || (serverLink.myRequest.map { $0.status != "cancelled" && $0.status != "expired" } ?? false)
+    }
+
+    /// The server lets each person use a link once, whatever came of it.
+    var isUsedUp: Bool { existingRequest?.isTerminal == true || (serverLink.myRequest.map { ["completed", "cancelled", "expired"].contains($0.status) } ?? false) }
 
     public init(
         parsedLink: InviteLink,
@@ -38,11 +46,12 @@ extension GroupsModel {
             activeInviteLinks[group.room] = []
             return
         }
-        activeInviteLinks[group.room] = keychain.createdLinks(account: account, groupRoomId: group.room, now: now)
+        activeInviteLinks[group.room] = shownLinks(in: group.room, keychain: keychain, account: account, now: now)
     }
 
     /// Asks the server how often this phone's links have been used. Only it counts, and only as people ask.
     public func refreshInviteLinks(for group: Group) async {
+        await syncLinkKeys(in: group.room)
         guard let service = inviteService, let account = inviteAccountID, let keychain = inviteKeychain else { return }
         for link in activeInviteLinks[group.room] ?? [] where link.hasEnded != true {
             guard !closed, !Task.isCancelled, let code = link.originalURL.flatMap(InviteLink.parse)?.code else { continue }
@@ -56,11 +65,23 @@ extension GroupsModel {
             } catch {
                 continue
             }
+            if let index = sharedInviteLinks[group.room]?.firstIndex(where: { $0.id == link.id }) {
+                sharedInviteLinks[group.room]?[index] = link
+            }
             // Revoked here meanwhile, or signed out.
             guard !closed, keychain.originalURL(for: link.id, account: account) != nil else { continue }
             keychain.saveCreatedLink(link, account: account)
         }
         if !closed { loadInviteLinks(for: group) }
+    }
+
+    /// What this phone made, then what other admins sent it.
+    private func shownLinks(in room: String, keychain: GroupInviteKeychainStore, account: UUID, now: Date) -> [StoredCreatedInviteLink] {
+        let own = keychain.createdLinks(account: account, groupRoomId: room, now: now)
+        let others = (sharedInviteLinks[room] ?? []).filter { link in
+            link.expiresAt > now && link.revokedAt == nil && keychain.originalURL(for: link.id, account: account) == nil && !own.contains { $0.id == link.id }
+        }
+        return own + others.sorted { $0.createdAt > $1.createdAt }
     }
 
     /// Whether this person was invited by a link, so joining makes them a Member.
@@ -125,8 +146,29 @@ extension GroupsModel {
     }
 
     public func originalInviteURL(for linkId: String, now: Date = Date()) -> String? {
-        guard let account = inviteAccountID, let keychain = inviteKeychain else { return nil }
-        return keychain.originalURL(for: linkId, account: account, now: now)
+        guard !closed, let link = activeInviteLinks.values.lazy.flatMap({ $0 }).first(where: { $0.id == linkId }),
+              let live = group(link.groupRoomId), live.room == link.groupRoomId, !stale.contains(live.room),
+              !live.listingIncomplete, ownRole(in: live)?.manages == true,
+              link.role == "member", link.hasEnded != true, link.revokedAt == nil,
+              link.expiresAt > now, link.usesCount < link.maxUses else { return nil }
+        return link.originalURL
+    }
+
+    /// Recheck at the tap, even when the row was drawn before a demotion.
+    func copyableURL(for link: StoredCreatedInviteLink) async -> String? {
+        guard activeInviteLinks[link.groupRoomId]?.contains(where: { $0.id == link.id }) == true,
+              let url = originalInviteURL(for: link.id),
+              let members = try? await rooms.freshMembers(of: link.groupRoomId),
+              members.contains(where: {
+                  !$0.isInvited && $0.username.lowercased() == ownUsername?.lowercased() && $0.level >= GroupRole.manageLevel
+              }), originalInviteURL(for: link.id) == url else { return nil }
+        if let account = inviteAccountID, let inviteKeychain {
+            // Made here, or sent to this phone in the admins' room.
+            guard inviteKeychain.originalURL(for: link.id, account: account) == url
+                    || sharedInviteLinks[link.groupRoomId]?.contains(where: { $0.id == link.id && $0.originalURL == url }) == true
+            else { return nil }
+        }
+        return url
     }
 
     @discardableResult
@@ -208,7 +250,7 @@ extension GroupsModel {
         let expiresDate = InviteLinkCrypto.parseISO8601EpochSeconds(created.expiresAt)
             .map { Date(timeIntervalSince1970: TimeInterval($0)) }
             ?? Date(timeIntervalSince1970: TimeInterval(expiresAtSec))
-        let stored = StoredCreatedInviteLink(
+        var stored = StoredCreatedInviteLink(
             id: created.id.lowercased(),
             groupRoomId: created.groupRoomId,
             role: created.role,
@@ -220,6 +262,7 @@ extension GroupsModel {
             revokedAt: nil,
             originalURL: link.urlString
         )
+        stored.shared = true
         if let account = inviteAccountID, let keychain = inviteKeychain {
             keychain.saveCreatedLink(stored, account: account)
             activeInviteLinks[group.room] = keychain.createdLinks(account: account, groupRoomId: group.room, now: now)
@@ -228,6 +271,7 @@ extension GroupsModel {
             currentLinks.insert(stored, at: 0)
             activeInviteLinks[group.room] = currentLinks
         }
+        await syncLinkKeys(in: group.room, now: now)
         return stored
     }
 
@@ -239,12 +283,17 @@ extension GroupsModel {
             throw GroupInviteServiceError.forbidden
         }
         _ = try await service.revoke(linkId: link.id, groupRoomId: group.room)
+        // Kept as revoked, so reading the admins' room again doesn't bring it back.
+        if let index = sharedInviteLinks[group.room]?.firstIndex(where: { $0.id == link.id }) {
+            sharedInviteLinks[group.room]?[index].revokedAt = now
+        }
         if let account = inviteAccountID, let keychain = inviteKeychain {
             keychain.markRevoked(linkId: link.id, account: account)
-            activeInviteLinks[group.room] = keychain.createdLinks(account: account, groupRoomId: group.room, now: now)
+            activeInviteLinks[group.room] = shownLinks(in: group.room, keychain: keychain, account: account, now: now)
         } else {
             activeInviteLinks[group.room] = (activeInviteLinks[group.room] ?? []).filter { $0.id != link.id }
         }
+        await linkRevoked(link.id, in: self.group(group.room) ?? group)
     }
 
     // MARK: Applicant — Lookup, Ask to Join, Status
@@ -318,6 +367,13 @@ extension GroupsModel {
 
     @discardableResult
     public func askToJoin(_ lookedUp: LookedUpInvitePreview, now: Date = Date()) async throws -> PersistedJoinRequest {
+        let link = lookedUp.serverLink
+        let key = link.id.lowercased()
+        guard !lookedUp.isUsedUp, !lookedUp.isAsked, link.role == "member",
+              link.expiresAtSec > Int64(now.timeIntervalSince1970), link.usesCount < link.maxUses,
+              !pendingJoinRequests.contains(where: { $0.linkId.lowercased() == key && $0.status != "staged" }),
+              redeemingLinks.insert(key).inserted else { throw GroupInviteServiceError.unusableCode }
+        defer { redeemingLinks.remove(key) }
         guard !closed else { throw GroupInviteServiceError.unavailable }
         guard let service = inviteService, let signer = inviteSigner else {
             throw GroupInviteServiceError.unavailable
@@ -341,7 +397,10 @@ extension GroupsModel {
            existing.status != "expired",
            InviteLinkCrypto.constantTimeEqual(existing.authHash, authHash),
            existing.proofDeadlineSec > nowSec + 30 {
-            staged = existing
+            var answered = existing
+            answered.joinsByItself = true
+            keychain.saveJoinRequest(answered, account: account)
+            staged = answered
         } else {
             let requestId = UUID().uuidString.lowercased()
             let challenge = UUID().uuidString.lowercased() + "-" + UUID().uuidString.lowercased()
@@ -362,7 +421,8 @@ extension GroupsModel {
                 groupName: lookedUp.preview.groupName,
                 creatorHandle: lookedUp.serverLink.creatorHandle,
                 createdAt: now,
-                expiresAt: expiresDate
+                expiresAt: expiresDate,
+                joinsByItself: true
             )
             if let account = inviteAccountID, let keychain = inviteKeychain {
                 keychain.saveJoinRequest(newRequest, account: account)
@@ -422,6 +482,8 @@ extension GroupsModel {
         pendingJoinRequests = current
         guard current.contains(where: { !$0.isTerminal }) else { return }
         guard let remote = try? await service.status(requestId: nil) else { return }
+        // Read again: they may have answered while this waited.
+        current = keychain.joinRequests(account: account, now: now)
         let byId = Dictionary(remote.map { ($0.requestId.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
         for idx in current.indices {
             if let match = byId[current[idx].id.lowercased()] {
@@ -433,6 +495,24 @@ extension GroupsModel {
             }
         }
         pendingJoinRequests = keychain.joinRequests(account: account, now: now)
+    }
+
+    /// Declined, or in: the answer they gave is used up, so a later invitation to the same group asks again.
+    func forgetAsking(in room: String) {
+        for request in pendingJoinRequests where request.groupRoomId == room && request.joinsByItself == true {
+            var answered = request
+            answered.joinsByItself = nil
+            if let account = inviteAccountID, let keychain = inviteKeychain { keychain.saveJoinRequest(answered, account: account) }
+            if let index = pendingJoinRequests.firstIndex(where: { $0.id == request.id }) { pendingJoinRequests[index] = answered }
+        }
+        for (invite, link) in verifiedLinkInvites where invite.room == room { verifiedLinkInvites[invite] = { var link = link; link.joinsByItself = nil; return link }() }
+    }
+
+    /// Whether pressing Join on a link already answered this invitation: their own request, which the server says it came from.
+    func hasAnswered(_ invite: SharedRoomInvite) -> Bool {
+        guard let link = verifiedLinkInvites[invite], link.joinsByItself == true, link.status == "invited",
+              let sender = link.senderMxid.flatMap(Self.mxidLocalpart) else { return false }
+        return sender.lowercased() == invite.inviter?.lowercased()
     }
 
     func matchTrackedLinkInvite(for invite: SharedRoomInvite) async -> PersistedJoinRequest? {
@@ -450,6 +530,8 @@ extension GroupsModel {
                         candidates[idx].status = row.status
                         candidates[idx].senderMxid = row.senderMxid
                         candidates[idx].groupInviteEventId = row.groupInviteEventId
+                        // They may have declined while this waited.
+                        candidates[idx].joinsByItself = pendingJoinRequests.first { $0.id == candidates[idx].id }?.joinsByItself
                         if let account = inviteAccountID, let keychain = inviteKeychain {
                             keychain.saveJoinRequest(candidates[idx], account: account)
                         }
@@ -488,6 +570,7 @@ extension GroupsModel {
 
         await claimInviteRequests(now: now, service: service, signer: signer)
         await finishLinkInvitees()
+        for group in groups { await syncLinkKeys(in: group.room, now: now) }
     }
 
     private func claimInviteRequests(now: Date, service: any GroupInviteService, signer: any GroupInviteSigner) async {

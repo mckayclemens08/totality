@@ -10,6 +10,12 @@ enum PDFSource {
 
     /// Nil when it isn't a PDF that opens.
     static func open(_ source: any ByteSource, wholeLimit: Int = ReaderFile.wholeLimit) -> PDFSource? {
+        let pdf = sealed(source, wholeLimit: wholeLimit)
+        if let pdf, pdf.isLocked, let password = (source as? ReaderFile)?.password { _ = pdf.unlock(password) }
+        return pdf
+    }
+
+    private static func sealed(_ source: any ByteSource, wholeLimit: Int) -> PDFSource? {
         if source.count > wholeLimit { return LargePDF(source).map(PDFSource.large) }
         if let data = source as? Data { return PDFDocument(data: data).map(PDFSource.whole) }
         return (try? ReadableText.whole(source)).flatMap(PDFDocument.init(data:)).map(PDFSource.whole)
@@ -19,6 +25,13 @@ enum PDFSource {
         switch self {
         case .whole(let document): document.isLocked
         case .large(let pdf): pdf.isLocked
+        }
+    }
+
+    func unlock(_ password: String) -> Bool {
+        switch self {
+        case .whole(let document): document.unlock(withPassword: password)
+        case .large(let pdf): pdf.unlock(password)
         }
     }
 
@@ -70,6 +83,10 @@ final class LargePDF: @unchecked Sendable {
     init?(_ source: any ByteSource) {
         guard let provider = Self.provider(source), let document = CGPDFDocument(provider), document.numberOfPages > 0 else { return nil }
         self.document = document
+    }
+
+    func unlock(_ password: String) -> Bool {
+        lock.withLock { document.unlockWithPassword(password) }
     }
 
     var isLocked: Bool {
@@ -140,6 +157,17 @@ final class LargePDF: @unchecked Sendable {
         return visiblePage(frames: frames, viewportHeight: viewportHeight)
     }
 
+    /// Takes a page's own space to a page shown `width` points wide, measured from its top left.
+    func viewTransform(page index: Int, width: CGFloat) -> CGAffineTransform {
+        lock.withLock {
+            guard let page = document.page(at: index + 1) else { return .identity }
+            let geometry = Self.geometry(page)
+            let scale = width / geometry.size.width
+            return geometry.transform.concatenating(
+                CGAffineTransform(a: scale, b: 0, c: 0, d: -scale, tx: 0, ty: geometry.size.height * scale))
+        }
+    }
+
     /// How big a page is in points, turned as it's meant to be shown.
     func size(of index: Int) -> CGSize {
         lock.withLock {
@@ -147,6 +175,31 @@ final class LargePDF: @unchecked Sendable {
             return Self.geometry(page).size
         }
     }
+
+    /// Keep the full sheet and its visible crop in the same rotated space as the marks.
+    func copyBoxes(of index: Int) -> (media: CGRect, crop: CGRect)? {
+        lock.withLock {
+            guard let page = document.page(at: index + 1) else { return nil }
+            let layout = Self.geometry(page)
+            let media = page.getBoxRect(.mediaBox).applying(layout.transform).standardized
+            guard media.origin.x.isFinite, media.origin.y.isFinite,
+                  (1...14_400).contains(media.width), (1...14_400).contains(media.height)
+            else { return nil }
+            return (media, CGRect(origin: .zero, size: layout.size))
+        }
+    }
+
+    /// Leave the page transform in place for the marks drawn immediately afterwards.
+    func drawForCopy(_ index: Int, into context: CGContext) -> Bool {
+        lock.withLock {
+            guard let page = document.page(at: index + 1) else { return false }
+            context.concatenate(Self.geometry(page).transform)
+            context.drawPDFPage(page)
+            return true
+        }
+    }
+
+    var encrypted: Bool { lock.withLock { document.isEncrypted } }
 
     /// The page drawn `pixelWidth` pixels wide, on white.
     func image(of index: Int, pixelWidth: Int) -> CGImage? {

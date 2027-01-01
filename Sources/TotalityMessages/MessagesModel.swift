@@ -1,6 +1,8 @@
+import CoreGraphics
 import Foundation
 import Observation
 import TotalityCore
+import TotalityUI
 
 /// The conversation list and requests for whoever is signed in. A different sign-in gets a fresh
 /// connection with its own stores, so one account never sees another's chats.
@@ -17,22 +19,192 @@ public final class MessagesModel {
         case unavailable(String)
     }
 
-    public private(set) var phase: Phase = .idle
+    public private(set) var alertRevision = 0
+    public internal(set) var phase: Phase = .idle {
+        didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
+    }
+    public internal(set) var refreshFailed = false
+    public var openAtFirstUnreadChat: String?
+    public private(set) var removedRooms: Set<String> = [] {
+        didSet { if removedRooms != oldValue { alertRevision += 1 } }
+    }
+    #if DEBUG
+    @ObservationIgnored public var skipsAutomaticLoad = false
+    #endif
+    /// Chat IDs currently waiting out the 5-second Undo delete window (MSG-06).
+    public private(set) var pendingDeletedChats: Set<String> = []
+    @ObservationIgnored private var pendingDeleteTasks: [String: Task<Void, Never>] = [:]
+    /// The last chat delete queued for Undo, so the banner can bring it back whole.
+    public private(set) var undoDeleteChatInfo: (id: String, title: String)?
+
+    /// Use the SDK's encrypted store. Never merge stale copies of a redacted event.
+    public func searchMessageWords(_ query: String) async -> [MessageSearchResult] {
+        await searchPage(query, through: 1).results
+    }
+
+    func searchPage(_ query: String, through page: Int) async -> MessageSearchPage {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return MessageSearchPage() }
+        #if DEBUG
+        if skipsAutomaticLoad { return MessageSearchPage(results: visibleMatches(sampleMatches(trimmed))) }
+        #endif
+        guard let service else { return MessageSearchPage(failed: true) }
+        let mine = generation
+        let snapshot = await service.searchMessagePage(trimmed, throughPage: max(1, page))
+        guard mine == generation, !Task.isCancelled else { return MessageSearchPage() }
+        return MessageSearchPage(results: visibleMatches(snapshot.results), hasMore: snapshot.hasMore,
+                                 failed: snapshot.failed, watch: snapshot.watch)
+    }
+
+    /// The displayed snapshot can outlive access to a chat or a disappearing message.
+    func openSearchHit(_ hit: MessageSearchResult, now: Date = Date()) -> String? {
+        guard phase == .ready, hit.eventID.hasPrefix("$"),
+              !visibleMatches([hit], now: now).isEmpty else { return nil }
+        searchTarget = (room: hit.roomID, event: hit.eventID, thread: nil)
+        return hit.roomID
+    }
+
+    /// Who wrote a match, as the chat itself names them.
+    func senderName(of hit: MessageSearchResult) -> String {
+        hit.senderName == userID ? "You" : people.name(ofMatrixID: hit.senderName)
+    }
+
+    /// The chats a search looks in. A message arriving in one of them doesn't change it.
+    var searchedChats: Set<String> { Set(filtered("").map(\.id)).subtracting(removedRooms) }
+
+    func visibleMatches(_ hits: [MessageSearchResult], now: Date = Date()) -> [MessageSearchResult] {
+        let allowed = searchedChats
+        var seen = Set<String>()
+        return hits.filter { hit in
+            allowed.contains(hit.roomID) && (hit.expiresAt ?? .distantFuture) > now && seen.insert(hit.id).inserted
+        }.sorted { $0.timestamp > $1.timestamp }
+    }
+
+    /// Marks a chat deleted **locally only** after the 5-second Undo window (MSG-06 / C1).
+    /// Never calls `leave` and never tells other members. Membership changes are reserved for confirmed Leave.
+    func scheduleDeleteChat(_ chat: ChatSummary, defaults: UserDefaults, delay: Duration = .seconds(NoticeDuration.undo)) {
+        undoDeleteChatInfo = (id: chat.id, title: chat.title)
+        // The Undo interval delays the write, not the boundary for new messages.
+        let cutoff = max(Date(), chat.lastActivity ?? .distantPast)
+        pendingDeletedChats.insert(chat.id)
+        pendingDeleteTasks[chat.id]?.cancel()
+        pendingDeleteTasks[chat.id] = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, self.pendingDeletedChats.contains(chat.id) else { return }
+            self.pendingDeletedChats.remove(chat.id)
+            self.pendingDeleteTasks.removeValue(forKey: chat.id)
+            if self.undoDeleteChatInfo?.id == chat.id { self.undoDeleteChatInfo = nil }
+            if let latest = self.chats.first(where: { $0.id == chat.id })?.lastActivity,
+               latest > cutoff { return }
+            ChatPlacement.setDeleted(chat.id, true, defaults, at: cutoff)
+            self.alertRevision += 1
+        }
+    }
+
+    /// Cancels a pending chat delete within the Undo window and restores the chat whole.
+    public func undoDeleteChat(_ chatID: String) {
+        pendingDeleteTasks.removeValue(forKey: chatID)?.cancel()
+        pendingDeletedChats.remove(chatID)
+        if undoDeleteChatInfo?.id == chatID { undoDeleteChatInfo = nil }
+    }
+
+    func clearUnreadMark(_ id: String) {
+        guard ChatPlacement.manuallyUnread(placementDefaults).contains(id) else { return }
+        ChatPlacement.setManuallyUnread(id, false, placementDefaults)
+        alertRevision += 1
+    }
+
+    /// Marks a chat read or unread (MSG-34 / C2).
+    public func setRead(_ chat: ChatSummary, read: Bool, defaults: UserDefaults) async {
+        if read {
+            ChatPlacement.setManuallyUnread(chat.id, false, defaults)
+            alertRevision += 1
+            if let idx = chats.firstIndex(where: { $0.id == chat.id }) {
+                chats[idx].unread = 0
+                chats[idx].mentions = 0
+            }
+            await service?.markChatRead(chat.id)
+        } else {
+            ChatPlacement.setManuallyUnread(chat.id, true, defaults)
+            alertRevision += 1
+        }
+    }
+
     /// Chats open on this iPhone, followed for the Outbox, and what closed chats left unsent.
     /// Leaves a group's channel for the group it belongs to. The app sets it, so Messages never imports Groups.
     @ObservationIgnored public var backToGroup: ((String) -> Void)?
+    /// Looks up and opens an exact call-history entry in Calls/People for missed-call alerts (Stage 1/4 carry).
+    @ObservationIgnored public var callHistoryLookup: ((_ room: String, _ call: String) -> Bool)?
+    @ObservationIgnored public var openCallHistory: ((String) -> Void)?
+    /// Cancels any active alert request on user-initiated navigation inside Messages (back, opening another chat).
+    @ObservationIgnored public var onManualNavigation: (() -> Void)?
     /// The commands that would open something in this group's channel. Nothing else is offered.
     @ObservationIgnored public var groupCommands: ((String) -> [ComposerSlashCommand])?
     @ObservationIgnored public var openGroupCommand: ((String, ComposerSlashCommand, String) async -> String?)?
     var liveChats: [LiveChat] = []
+    /// Focused channel/message threads currently open on screen, tracked for alert lookup and retries.
+    var liveThreads: [LiveChat] = []
     var localPosts: [LocalPost] = []
     /// The saved message on its way out now, which can't be cancelled any more.
     var sendingPost: UUID?
     var drainingPosts = false
+    /// Files kept for a connection, in every chat, open or not.
+    var waitingFiles: [WaitingFile] = []
+    var drainingFiles = false
+    /// How long before a file that couldn't go is tried again while Totality still seems to be online.
+    var fileRetryDelay = Duration.seconds(15)
+    /// One for each chat or thread, so a file on its way is known to every screen showing the chat.
+    var deliveries: [String: LiveDelivery] = [:]
     var parkedOutbox: [String: [OutboxItem]] = [:]
-    public private(set) var chats: [ChatSummary] = []
+    /// A group channel's chat from before the group changed hands, by the channel's room.
+    public var earlierRooms: [String: String] = [:]
+    public internal(set) var chats: [ChatSummary] = [] {
+        didSet { if chats != oldValue { alertRevision += 1 } }
+    }
+    // Only the list needs these snippets. Never put them in ChatSummary or Home snapshots.
+    var draftPreviews: [String: String] = [:]
+    #if DEBUG
+    var sampleDestination: MessagePicture?
+    var samplePins: Set<String> = []
+    #endif
+
+    func pinnedRooms(_ defaults: UserDefaults) -> Set<String> {
+        #if DEBUG
+        if skipsAutomaticLoad { return samplePins }
+        #endif
+        return ChatPlacement.pinned(defaults)
+    }
+
+    func setRoomPinned(_ room: String, _ pinned: Bool, defaults: UserDefaults) {
+        #if DEBUG
+        if skipsAutomaticLoad {
+            if pinned { samplePins.insert(room) } else { samplePins.remove(room) }
+            return
+        }
+        #endif
+        ChatPlacement.setPinned(room, pinned, defaults)
+    }
+
+    func loadDraftPreview(_ room: String) async {
+        guard draftPreviews[room] == nil, !removedRooms.contains(room), let store = service?.composerStore else { return }
+        let session = generation
+        let bytes = await Task.detached(priority: .utility) {
+            try? store.scoped(room: room, thread: nil).read("text")
+        }.value
+        guard !Task.isCancelled, session == generation, draftPreviews[room] == nil,
+              chats.contains(where: { $0.id == room }), let bytes else { return }
+        updateDraftPreview(room, text: String(decoding: bytes, as: UTF8.self))
+    }
+
+    func updateDraftPreview(_ room: String, text: String) {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        draftPreviews[room] = words.isEmpty ? nil : String(words.prefix(120))
+    }
+
     private var loadedChatList = false
-    public private(set) var requests: [ChatSummary] = []
+    public internal(set) var requests: [ChatSummary] = [] {
+        didSet { if requests != oldValue { alertRevision += 1 } }
+    }
     public private(set) var connection: Connection = .connecting
     public private(set) var sharedContentRevision = UUID()
     /// Someone else posted in an app-owned room, such as a group's calendar. Never a chat.
@@ -44,7 +216,9 @@ public final class MessagesModel {
     /// The last thing that went wrong with an action, shown until the next one.
     public var notice: String?
     /// People asking to message you whom your setting doesn't let in (issue 149, step 8).
-    public internal(set) var messageRequests: [MessageRequest] = []
+    public internal(set) var messageRequests: [MessageRequest] = [] {
+        didSet { if messageRequests != oldValue { alertRevision += 1 } }
+    }
     /// Your "Who can message me", once loaded.
     public internal(set) var reach: MessageReach?
     /// Someone whose setting doesn't include you yet, so New message offers to send a request.
@@ -61,7 +235,7 @@ public final class MessagesModel {
     /// How a shared post or other item in a chat is drawn and opened, set by the app so Messages never imports
     /// the module that owns it.
     @ObservationIgnored public var sharedContent: SharedContentHooks?
-    public private(set) var keys: MessageKeys = .checking
+    public internal(set) var keys: MessageKeys = .checking
     /// The secret that locks the key backup, from the recovery key. Nil until it's on this device.
     /// Asked for the account Messages is connected as, so it's never one person's secret for another.
     private let recoverySecret: @Sendable (_ account: String) async -> String?
@@ -73,14 +247,25 @@ public final class MessagesModel {
     private let unavailableReason: String?
     private(set) var service: (any MessagesService)?
     let defaults: UserDefaults
+    /// Per-account defaults used for chat pins and archives (ACC-15).
+    public var placementDefaults: UserDefaults
     /// The connected person's own choices, on this device.
     private(set) var shareReadAndTyping = true
+    private(set) var shareTyping = true
     private(set) var newChatsDisappear = Disappearing.off
 
     func setShareReadAndTyping(_ on: Bool) {
         guard let userID else { return }
+        // Typing keeps the choice it had, so turning one off never moves the other.
+        MessagesPreferences.setShareTyping(shareTyping, defaults, user: userID)
         MessagesPreferences.setShareReadAndTyping(on, defaults, user: userID)
         shareReadAndTyping = on
+    }
+
+    func setShareTyping(_ on: Bool) {
+        guard let userID else { return }
+        MessagesPreferences.setShareTyping(on, defaults, user: userID)
+        shareTyping = on
     }
 
     func setNewChatsDisappear(_ setting: Disappearing) {
@@ -90,7 +275,7 @@ public final class MessagesModel {
     }
 
     private(set) var muteStore: MutedChats?
-    var mutedChats = Set<String>()
+    public internal(set) var mutedChats = Set<String>()
     @ObservationIgnored var sendingMutes = Set<String>()
     /// Bumped on every connect, so a slow old connection can't write into a newer one's lists.
     private(set) var generation = 0
@@ -106,6 +291,7 @@ public final class MessagesModel {
         defaults: UserDefaults = .standard
     ) {
         self.defaults = defaults
+        self.placementDefaults = defaults
         self.recoverySecret = recoverySecret
         self.peopleFile = peopleFile
         self.account = account
@@ -135,7 +321,12 @@ public final class MessagesModel {
     /// Keeps the chat list fresh. The app runs it before Messages opens, and a pull runs it too.
     public let refresher = Refresher()
 
-    public var userID: String? { service?.userID }
+    public var userID: String? {
+        #if DEBUG
+        if skipsAutomaticLoad { return Self.sampleOwn }
+        #endif
+        return service?.userID
+    }
 
     /// The live connection, for the app's own adapters such as shared task lists. Nil until connected.
     public var connectedService: (any MessagesService)? { phase == .ready ? service : nil }
@@ -144,6 +335,9 @@ public final class MessagesModel {
 
     /// Connects for the signed-in account, or reconnects when the account has changed.
     public func connect() async {
+        #if DEBUG
+        if skipsAutomaticLoad { return }
+        #endif
         if let unavailableReason {
             phase = .unavailable(unavailableReason)
             return
@@ -159,9 +353,14 @@ public final class MessagesModel {
             return
         }
         connectingTask?.cancel()
-        await disconnect()
+        let keepSaved = phase == .ready && !chats.isEmpty
+        await disconnect(keepSavedChats: keepSaved)
         guard let current else {
-            phase = .failed(MessagesError.notSignedIn.message)
+            if keepSaved {
+                refreshFailed = true
+            } else {
+                phase = .failed(MessagesError.notSignedIn.message)
+            }
             return
         }
         let task = Task { @MainActor [weak self] in
@@ -180,7 +379,8 @@ public final class MessagesModel {
     private func performConnect(account current: String, connector: MessagesConnector) async {
         generation += 1
         let mine = generation
-        phase = .loading
+        let keepSaved = phase == .ready && !chats.isEmpty
+        if !keepSaved { phase = .loading }
         loadedChatList = false
         VideoFiles.emptyFolder()
         do {
@@ -191,10 +391,14 @@ public final class MessagesModel {
             }
             self.service = service
             // A queue that can't be read must not keep Messages from opening.
-            if let store = service.composerStore { localPosts = readPosts(from: store) }
+            if let store = service.composerStore { 
+                localPosts = readPosts(from: store)
+                waitingFiles = Self.readFiles(from: store)
+            }
             muteStore = MutedChats(account: service.account, defaults: defaults)
             mutedChats = muteStore?.all ?? []
             shareReadAndTyping = MessagesPreferences.shareReadAndTyping(defaults, user: service.userID)
+            shareTyping = MessagesPreferences.shareTyping(defaults, user: service.userID)
             newChatsDisappear = MessagesPreferences.newChatsDisappear(defaults, user: service.userID)
             people.open(file: peopleFile(current))
             service.observeConnection { [weak self] state in
@@ -203,17 +407,20 @@ public final class MessagesModel {
                     if self.connection != state { self.sharedContentRevision = UUID() }
                     self.connection = state
                     await self.drainPosts()
+                    await self.drainFiles()
                 }
             }
             service.observeSharedRoomMembership { [weak self] in
                 Task { @MainActor in
                     guard let self, mine == self.generation else { return }
                     self.sharedContentRevision = UUID()
+                    self.alertRevision += 1
                 }
             }
             service.observeSharedRoomPosts { [weak self] room in
                 Task { @MainActor in
                     guard let self, mine == self.generation else { return }
+                    self.alertRevision += 1
                     self.onSharedRoomPost?(room)
                 }
             }
@@ -224,14 +431,22 @@ public final class MessagesModel {
                 }
             }
             if !Task.isCancelled, mine == generation {
+                refreshFailed = false
                 phase = .ready
                 await settleKeys()
                 await drainPosts()
+                Task { await drainFiles() }
                 await sendEarlierMutes()
                 await loadPrivacy()
             }
         } catch {
-            if !Task.isCancelled, mine == generation { phase = .failed(Self.describe(error)) }
+            if !Task.isCancelled, mine == generation {
+                if phase == .ready && !chats.isEmpty {
+                    refreshFailed = true
+                } else {
+                    phase = .failed(Self.describe(error))
+                }
+            }
         }
     }
 
@@ -320,18 +535,30 @@ public final class MessagesModel {
         if await account() != service.account { await disconnect() }
     }
 
-    /// Stops syncing and forgets the lists. Revoke all draft writers before waiting for sync to stop.
-    public func disconnect() async {
+    /// Stops syncing and forgets the lists. Pass `keepSavedChats: true` during reconnect so saved rows
+    /// stay visible and tappable until live sync replaces them or fails inline.
+    public func disconnect(keepSavedChats: Bool = false) async {
         searchTarget = nil
         connectingTask?.cancel()
         connectingTask = nil
         connectingAccount = nil
         generation += 1
+        draftPreviews.removeAll()
+        #if DEBUG
+        samplePins.removeAll()
+        #endif
         muteStore = nil
-        mutedChats = []
+        if !keepSavedChats {
+            mutedChats = []
+            chats = []
+            pendingDeleteTasks.values.forEach { $0.cancel() }
+            pendingDeleteTasks.removeAll()
+            pendingDeletedChats.removeAll()
+            undoDeleteChatInfo = nil
+            VoicePlaybackController.shared.stop()
+        }
         sendingMutes = []
         keys = .checking
-        chats = []
         loadedChatList = false
         requests = []
         messageRequests = []
@@ -351,13 +578,17 @@ public final class MessagesModel {
         parkedOutbox = [:]
         localPosts = []
         drainingPosts = false
+        deliveries.values.forEach { $0.delivery?.changed = nil; $0.delivery?.cancel() }
+        deliveries = [:]
+        waitingFiles = []
+        drainingFiles = false
         if let service {
             self.service = nil
             do { try service.composerStore?.revoke() }
             catch { notice = "Couldn’t remove saved message drafts." }
             await service.stop()
         }
-        phase = .idle
+        if !keepSavedChats { phase = .idle }
     }
 
     public func accept(_ request: ChatSummary) async { await act { try await $0.accept(request.id) } }
@@ -375,10 +606,26 @@ public final class MessagesModel {
     }
 
     /// Social and Mail follow. If they can't be reached, they catch up when the app next connects.
-    private func extendBlock(_ person: String, by account: String) async {
+    @discardableResult
+    private func extendBlock(_ person: String, by account: String) async -> Bool {
         do { try await blockList?.extendFromMessages(MessagesUsername.display(person).lowercased(), by: account) } catch {
             notice = "Blocked. Social isn't connected, so it follows when it is."
+            return false
         }
+        return true
+    }
+
+    enum BlockResult { case everywhere, messagesOnly, failed(String) }
+
+    /// The one way a person is blocked from Messages: their Matrix account first, then Social and Mail.
+    func makeBlock(person: String, leaving chat: String?) async -> BlockResult {
+        guard let service else { return .failed("Messages is still connecting. Try again in a moment.") }
+        do {
+            try await service.block(person: person, leaving: chat)
+        } catch {
+            return .failed(Self.describe(error))
+        }
+        return await extendBlock(person, by: service.account) ? .everywhere : .messagesOnly
     }
 
     private enum ChatStart {
@@ -503,6 +750,15 @@ public final class MessagesModel {
         }
     }
 
+    /// Who a photo or video can be sent to: a chat in the list that isn't a broadcast channel, or a group's
+    /// channel, which the list doesn't hold, by the name the group gave it.
+    func onceRecipient(_ id: String) -> (name: String, isGroup: Bool)? {
+        if let chat = chats.first(where: { $0.id == id }) {
+            return chat.isChannel ? nil : (people.title(of: chat), chat.isGroup)
+        }
+        return managedChats[id].map { ($0, true) }
+    }
+
     /// Sends one photo or video to one or more 1:1/group chats. Broadcast channels are skipped.
     /// Returns the chat IDs that succeeded.
     public func sendOnceBatch(
@@ -596,16 +852,10 @@ public final class MessagesModel {
 
     /// Only ever called after the person confirmed it. Leaves the chat with them too.
     public func block(person: String, leaving chat: String?) async -> Bool {
-        guard let service else { return false }
-        do {
-            notice = nil
-            try await service.block(person: person, leaving: chat)
-            await extendBlock(person, by: service.account)
-            return true
-        } catch {
-            notice = Self.describe(error)
-            return false
-        }
+        notice = nil
+        guard case .failed(let reason) = await makeBlock(person: person, leaving: chat) else { return true }
+        notice = reason
+        return false
     }
 
     public func loadBlocked() async {
@@ -626,6 +876,7 @@ public final class MessagesModel {
         do {
             notice = nil
             try await service.leave(chat)
+            markRoomRemoved(chat)
             return true
         } catch {
             notice = Self.describe(error)
@@ -678,6 +929,9 @@ public final class MessagesModel {
     }
 
     public func open(_ chat: String) async throws -> ChatModel {
+        #if DEBUG
+        if skipsAutomaticLoad { return sampleChat(chat) }
+        #endif
         // An alert can open a chat before Messages has connected.
         if service == nil || phase != .ready { await connect() }
         guard let service else {
@@ -702,7 +956,8 @@ public final class MessagesModel {
             channel.close()
             throw MessagesError.notSignedIn
         }
-        let model = ChatModel(channel: channel, ownUserID: service.userID, defaults: defaults)
+        let model = ChatModel(channel: channel, ownUserID: service.userID, defaults: defaults,
+                              delivery: delivery(room: chat, thread: nil, title: channel.title))
         follow(model)
         model.outbox = self
         model.settleBeforeRetry = { [weak self] in
@@ -711,6 +966,7 @@ public final class MessagesModel {
             return self.generation == generation
         }
         model.connectionGeneration = generation
+        updateDraftPreview(chat, text: model.draft)
         if let name = managedChats[chat] { model.manage(title: name) }
         if let hooks = sharedContent {
             model.sharedContent = SharedContentHooks(
@@ -777,6 +1033,11 @@ public final class MessagesModel {
         }
     }
 
+    /// Visible chats after applying the same archive/mute rule used on Messages' list and saved copy.
+    private var visibleChatsForGlance: [ChatSummary] {
+        ChatPlacement.arrange(filtered(""), pinned: [], archived: ChatPlacement.archived(placementDefaults), muted: mutedChats).main
+    }
+
     /// The home tile: requests and unread chats first, then who they're from. Never message text,
     /// so nothing private shows on the home screen.
     public var glance: ModuleGlance {
@@ -784,18 +1045,27 @@ public final class MessagesModel {
             if phase == .loading { return ModuleGlance(lines: ["Loading messages…"], isQuiet: true) }
             return ModuleGlance(lines: ["View chats"], isQuiet: true)
         }
-        let unread = chats.filter { $0.unread > 0 }
+        let visible = visibleChatsForGlance
+        let unread = visible.filter { $0.unread > 0 }
         var lines: [String] = []
-        if !requests.isEmpty { lines.append(requests.count == 1 ? "1 request" : "\(requests.count) requests") }
+        var targets: [NotificationTarget?] = []
+        if !requests.isEmpty {
+            lines.append(requests.count == 1 ? "1 request" : "\(requests.count) requests")
+            targets.append(nil)
+        }
         lines.append(unread.isEmpty ? "No unread messages" : unread.count == 1 ? "1 unread chat" : "\(unread.count) unread chats")
-        lines += glanceChats.map(\.title)
-        return ModuleGlance(lines: lines, isQuiet: unread.isEmpty && requests.isEmpty)
+        targets.append(nil)
+        let shown = glanceChats
+        lines += shown.map(\.title)
+        targets += shown.map { NotificationTarget(module: .messages, kind: "chat", item: $0.id) }
+        return ModuleGlance(lines: lines, isQuiet: unread.isEmpty && requests.isEmpty, lineTargets: targets)
     }
 
     /// The chats named on the tile, in order.
     private var glanceChats: [ChatSummary] {
-        let unread = chats.filter { $0.unread > 0 }
-        return Array((unread.isEmpty ? chats : unread).prefix(3))
+        let visible = visibleChatsForGlance
+        let unread = visible.filter { $0.unread > 0 }
+        return Array((unread.isEmpty ? visible : unread).prefix(3))
     }
 
     /// Which chat a line of the tile opens. The count lines at the top open Messages itself.
@@ -810,11 +1080,115 @@ public final class MessagesModel {
     /// A chat another part of the app asked to open, such as the home tile or search.
     public var searchTarget: (room: String, event: String, thread: String?)?
     public var requestedChat: String?
+    /// Exact pending message request selected by an alert (never pushed as a regular chat).
+    public var requestedRequestID: String?
+
+    /// Populates the live Messages list from its encrypted saved copy, strictly filtering out archived
+    /// chats using the live `ChatPlacement.arrange` rule so they never reappear during instant opening.
+    public func applySavedChats(_ saved: [ChatSummary], archived: Set<String> = []) {
+        guard phase == .idle || phase == .loading, chats.isEmpty else { return }
+        chats = ChatPlacement.arrange(saved, pinned: [], archived: archived, muted: mutedChats).main
+        refreshFailed = false
+        phase = .ready
+    }
+
+    /// Only joined, visible conversations. Never accept a request or cross a reconnect.
+    public func markAllReadFromHome() async -> Bool {
+        guard let service = connectedService else { return false }
+        let turn = generation
+        let unread = visibleChats(archived: ChatPlacement.archived(placementDefaults)).filter { $0.unread > 0 }
+        var complete = true
+        for chat in unread {
+            guard turn == generation, !Task.isCancelled else { return false }
+            guard let channel = try? await service.openChat(chat.id) else {
+                complete = false
+                continue
+            }
+            defer { channel.close() }
+            guard turn == generation, !Task.isCancelled else { return false }
+            guard filtered("").contains(chat), !ChatPlacement.archived(placementDefaults).contains(chat.id) else {
+                complete = false
+                continue
+            }
+            ChatPlacement.setManuallyUnread(chat.id, false, placementDefaults)
+            alertRevision += 1
+            await channel.markRead(share: MessagesPreferences.shareReadAndTyping(defaults, user: service.userID))
+        }
+        return complete && turn == generation
+    }
+
+    /// Re-applies archive filtering on live rows when placement changes.
+    public func visibleChats(archived: Set<String>) -> [ChatSummary] {
+        filtered("").filter { !archived.contains($0.id) }
+    }
+
+    public func markRefreshFailed() {
+        if phase == .ready { refreshFailed = true } else { phase = .failed("Couldn’t refresh messages.") }
+    }
+
+    public func applyEmptyReadyState() {
+        chats = []
+        requests = []
+        messageRequests = []
+        refreshFailed = false
+        phase = .ready
+    }
+
+    public func markRoomRemoved(_ room: String) {
+        removedRooms.insert(room)
+        draftPreviews[room] = nil
+        chats.removeAll { $0.id == room }
+    }
+
+    /// True when the exact message event or call ID is known locally (in an open chat timeline,
+    /// an open focused thread timeline, or the chat summary's latest/mention event).
+    public func hasLoadedEvent(room: String, event: String) -> Bool {
+        let candidates = (liveChats + liveThreads).compactMap(\.model).filter { $0.chatID == room }
+        for chat in candidates {
+            for message in chat.messages where message.kind != .deleted {
+                if message.matrixEventID == event || message.id == event || message.id.contains(event) {
+                    return true
+                }
+            }
+        }
+        if let summary = chats.first(where: { $0.id == room }) {
+            if summary.lastEventID == event || summary.mentionEventID == event { return true }
+        }
+        return false
+    }
+
+    func observeTimeline(_ chat: ChatModel) {
+        if chat.timelineChanged == nil && !chat.messages.isEmpty { alertRevision += 1 }
+        chat.timelineChanged = { [weak self] in self?.alertRevision += 1 }
+    }
+
+    /// Tracks a focused thread model so thread reply alerts resolve and retry as its timeline updates.
+    func trackThread(_ thread: ChatModel) {
+        liveThreads.removeAll { $0.model == nil || $0.model === thread }
+        liveThreads.append(LiveChat(model: thread))
+        observeTimeline(thread)
+        let priorClose = thread.onClosing
+        thread.onClosing = { [weak self, weak thread] in
+            priorClose?()
+            guard let self, let thread else { return }
+            self.liveThreads.removeAll { $0.model === thread }
+        }
+    }
     /// The chat on screen, so a link opened from it can come back to it.
-    @ObservationIgnored public internal(set) var openedChat: String?
+    public internal(set) var openedChat: String?
+    public var showsListNavigation: Bool {
+        #if DEBUG
+        if sampleDestination != nil { return false }
+        #endif
+        return openedChat == nil
+    }
     /// Chats another part of the app runs, such as a group's channels, by room, with the name to show.
     /// Their name, members and settings belong to that part, so the chat screen offers none of them.
-    public var managedChats: [String: String] = [:]
+    public var managedChats: [String: String] = [:] {
+        didSet { if managedChats.keys != oldValue.keys { alertRevision += 1 } }
+    }
+    /// What such a chat belongs to, by room, to say under its name.
+    public var managedDetails: [String: String] = [:]
     private var requestedAppointmentSource: AppointmentSource?
 
     public func requestAppointmentSource(_ source: AppointmentSource) -> Bool {
@@ -860,6 +1234,7 @@ public final class MessagesModel {
     }
 
     public func forgetManagedChat(_ id: String) {
+        dropKept(of: id)
         managedChats[id] = nil
         if pendingContactDraft?.chat == id { pendingContactDraft = nil }
         if requestedChat == id { requestedChat = nil }
@@ -899,6 +1274,14 @@ public final class MessagesModel {
 
     public func filtered(_ query: String) -> [ChatSummary] {
         let query = query.trimmingCharacters(in: .whitespaces)
+        _ = alertRevision
+        let hidden = ChatPlacement.deleted(placementDefaults).union(pendingDeletedChats)
+        let marked = ChatPlacement.manuallyUnread(placementDefaults)
+        let chats = self.chats.filter { !hidden.contains($0.id) }.map { row in
+            var copy = row
+            if marked.contains(row.id) { copy.unread = max(1, row.unread) }
+            return copy
+        }
         guard !query.isEmpty else { return chats }
         return chats.filter {
             $0.title.localizedCaseInsensitiveContains(query)
@@ -908,8 +1291,19 @@ public final class MessagesModel {
     }
 
     private func show(_ all: [ChatSummary]) {
-        requests = all.filter(\.isRequest).sorted(by: ChatSummary.newestFirst)
-        chats = all.filter { !$0.isRequest }.sorted(by: ChatSummary.newestFirst)
+        let nextRequests = all.filter(\.isRequest).sorted(by: ChatSummary.newestFirst)
+        let nextChats = all.filter { !$0.isRequest }.sorted(by: ChatSummary.newestFirst)
+        let nextIDs = Set(all.map(\.id))
+        if loadedChatList {
+            let previousIDs = Set(chats.map(\.id)).union(requests.map(\.id))
+            removedRooms.formUnion(previousIDs.subtracting(nextIDs))
+        }
+        removedRooms.subtract(nextIDs)
+        requests = nextRequests
+        ChatPlacement.restoreActive(nextChats, defaults: placementDefaults)
+        let joined = Set(nextChats.map(\.id))
+        draftPreviews = draftPreviews.filter { joined.contains($0.key) }
+        chats = nextChats
         loadedChatList = true
         joinAcceptedRequests()
         let others = Array(Set(chats.compactMap(\.otherPerson) + chats.filter(\.isGroup).compactMap(\.lastSender)))
@@ -990,14 +1384,17 @@ public final class ChatModel {
     }
 
     let threadRoot: String?
+    @ObservationIgnored var onThreadOpened: (@MainActor (ChatModel) -> Void)?
 
     func openThread(_ root: String) async throws -> ChatModel {
         let focused = try await channel.openThread(root: root)
-        let model = ChatModel(channel: focused, ownUserID: ownUserID, defaults: defaults, threadRoot: root)
+        let shared = connectionGeneration == outbox?.generation ? outbox?.delivery(room: chatID, thread: root, title: title) : nil
+        let model = ChatModel(channel: focused, ownUserID: ownUserID, defaults: defaults, threadRoot: root, delivery: shared)
         model.sharedContent = sharedContent
         model.outbox = outbox
         model.settleBeforeRetry = settleBeforeRetry
         model.connectionGeneration = connectionGeneration
+        onThreadOpened?(model)
         return model
     }
 
@@ -1016,16 +1413,16 @@ public final class ChatModel {
     private(set) var updatingPin = false
     private(set) var pinUpdateFailed = false
     @ObservationIgnored private var pinTask: Task<Void, Never>?
-    var pins: [ChatMessage] { pinState?.visible(in: messages) ?? [] }
-    var canManagePins: Bool { isManaged && pinState?.canManage == true && !pinsFailed }
+    var pins: [ChatMessage] { pinState?.visible(in: messages, limit: isManaged ? nil : ChannelPins.maxChatPins) ?? [] }
+    var canManagePins: Bool { pinState?.canManage == true && !pinsFailed }
 
     func isPinned(_ message: ChatMessage) -> Bool {
         guard let id = message.matrixEventID else { return false }
-        return pinState?.targets.contains(id) == true
+        return pins.contains { $0.matrixEventID == id }
     }
 
     func reloadPins() {
-        guard channel.isManaged, !chatClosed else { return }
+        guard threadRoot == nil, !chatClosed else { return }
         pinUpdateFailed = false
         pinTask?.cancel()
         pinsLoading = true
@@ -1050,6 +1447,7 @@ public final class ChatModel {
         updatingPin = true
         defer { updatingPin = false }
         do {
+            // A single encrypted control replaces the oldest pin only on success.
             try await channel.setPin(id, pinned: pinned)
             reloadPins()
         } catch {
@@ -1057,14 +1455,24 @@ public final class ChatModel {
         }
     }
 
-    private var all: [ChatMessage] = []
+    @ObservationIgnored var timelineChanged: (@MainActor () -> Void)?
+    private var all: [ChatMessage] = [] {
+        didSet {
+            if !all.elementsEqual(oldValue, by: {
+                $0.id == $1.id && $0.matrixEventID == $1.matrixEventID && $0.threadRoot == $1.threadRoot
+                    && ($0.kind == .deleted) == ($1.kind == .deleted)
+            }) { timelineChanged?() }
+        }
+    }
     /// Open-once open/replay counts recorded locally on this device before sync echoes back.
     private var openedCountsHere: [String: Int] = [:]
     /// Optimistic Save-in-chat / Unsave overrides before sync echoes back.
     private var savedHere: [String: String?] = [:]
     var connectionGeneration: Int?
     public let ownUserID: String?
-    public private(set) var disappearingState = DisappearingState.off
+    public private(set) var disappearingState = DisappearingState.off {
+        didSet { if disappearingState != oldValue { timelineChanged?() } }
+    }
     public var disappearing: Disappearing { disappearingState.setting }
     /// Who turned the current setting on, when it wasn't you.
     public var disappearingChangedBy: String? { disappearingState.changedBy }
@@ -1084,6 +1492,9 @@ public final class ChatModel {
     public var draft = "" {
         didSet {
             guard draft != oldValue else { return }
+            if threadRoot == nil, let outbox, connectionGeneration == outbox.generation {
+                outbox.updateDraftPreview(chatID, text: draft)
+            }
             if let sendFailure, notice == sendFailure { notice = nil }
             sendFailure = nil
             needsKeys = false
@@ -1096,20 +1507,63 @@ public final class ChatModel {
     /// Set by the Outbox: keeps what's unsent listed after the chat closes.
     @ObservationIgnored var onClosing: (@MainActor () -> Void)?
 
+    func sendRecording(_ url: URL, duration: TimeInterval, waveform: [Double], reply: String?) async {
+        guard !chatClosed, channel.channelAccess?.canPost != false else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        guard let id = seal(url, duration: duration, waveform: waveform) else { return }
+        await sendAttachments([id], reply: reply)
+    }
+
+    /// Keeps a recording here unsent, sealed like any attachment, to send or remove later.
+    func keepRecording(_ url: URL, duration: TimeInterval, waveform: [Double]) {
+        _ = seal(url, duration: duration, waveform: waveform)
+    }
+
+    private func seal(_ url: URL, duration: TimeInterval, waveform: [Double]) -> UUID? {
+        defer { try? FileManager.default.removeItem(at: url) }
+        let name = VoiceAttachmentMeta.makeFilename(duration: duration, waveform: waveform)
+        guard let data = try? Data(contentsOf: url), !data.isEmpty,
+              let id = delivery.add(name: name, data: data, kind: .file("audio/mp4")) else {
+            notice = "Couldn’t save the voice message."
+            return nil
+        }
+        return id
+    }
+
     func sendAttachments(_ ids: [UUID], reply: String?) async {
         let batch = delivery.cancellation
-        for id in ids {
-            guard !Task.isCancelled, !chatClosed, batch == delivery.cancellation,
-                  let item = delivery.sendableItems.first(where: { $0.id == id }) else { return }
+        for (index, id) in ids.enumerated() {
+            guard !Task.isCancelled, batch == delivery.cancellation,
+                  let item = delivery.items.first(where: { $0.id == id && !$0.mayHaveSent }) else { return }
+            // No connection, or the chat was closed before its turn: the rest goes by itself.
+            if let outbox, outbox.generation == connectionGeneration, chatClosed || !outbox.isOnline {
+                delivery.wait(Array(ids[index...]), reply: event(for: reply), disappearing: disappearing != .off)
+                if replyingTo?.id == reply { replyingTo = nil }
+                Task { await outbox.drainFiles() }
+                return
+            }
             if item.needsKeys {
                 guard await settleBeforeRetry() else { return }
             }
-            guard !Task.isCancelled, !chatClosed, batch == delivery.cancellation, channel.channelAccess?.canPost != false,
-                  await delivery.deliver(id, channel: channel, reply: reply, disappearing: disappearing != .off)
-            else { return }
+            guard !Task.isCancelled, !chatClosed, batch == delivery.cancellation, channel.channelAccess?.canPost != false else { return }
+            guard await delivery.deliver(id, channel: channel, reply: reply, disappearing: disappearing != .off) else {
+                if delivery.waitingItems.contains(where: { $0.id == id }) {
+                    delivery.wait(Array(ids[index...]), reply: event(for: reply), disappearing: disappearing != .off)
+                    if let outbox { Task { await outbox.drainFiles() } }
+                }
+                return
+            }
             if replyingTo?.id == reply { replyingTo = nil }
         }
     }
+
+    /// The event a reply answers, which another look at this chat knows it by too.
+    private func event(for reply: String?) -> String? {
+        reply.map { id in messages.first { $0.id == id }?.matrixEventID ?? id }
+    }
+
     public var notice: String?
     /// The message the next one answers, shown above the box until it's sent or cancelled.
     public var replyingTo: ChatMessage?
@@ -1204,10 +1658,11 @@ public final class ChatModel {
     private var typingSent = false
     private let defaults: UserDefaults
 
-    init(channel: any ChatChannel, ownUserID: String? = nil, defaults: UserDefaults = .standard, threadRoot: String? = nil) {
+    init(channel: any ChatChannel, ownUserID: String? = nil, defaults: UserDefaults = .standard, threadRoot: String? = nil,
+         delivery: ComposerDelivery? = nil) {
         let storage = channel.composerStore?.scoped(room: channel.id, thread: threadRoot)
         draftStore = storage
-        delivery = ComposerDelivery(store: storage)
+        self.delivery = delivery ?? ComposerDelivery(store: storage)
         self.threadRoot = threadRoot
         self.channel = channel
         self.ownUserID = ownUserID
@@ -1221,6 +1676,14 @@ public final class ChatModel {
     }
 
     private var share: Bool { MessagesPreferences.shareReadAndTyping(defaults, user: ownUserID) }
+    private var sharesTyping: Bool { MessagesPreferences.shareTyping(defaults, user: ownUserID) }
+    /// Under a day left, or read and waiting to go.
+    func goesSoon(_ message: ChatMessage, now: Date = Date()) -> Bool {
+        guard let lifetime = disappearingState.setting.lifetime else { return message.seen }
+        return message.time.addingTimeInterval(lifetime).timeIntervalSince(now) < min(86_400, lifetime / 2)
+    }
+    /// Whether the other person's receipts show: only while yours go to them.
+    var showsReceipts: Bool { share }
 
     /// False while the chat only shows on the home tile. Seeing it there isn't reading it, so nothing
     /// is marked read and no receipt goes until the person opens the chat.
@@ -1258,6 +1721,7 @@ public final class ChatModel {
                             self.savedHere.removeValue(forKey: id)
                         }
                     }
+                    self.delivery.reconcile(messages)
                     let lostHistory = Self.lostHistory(from: self.all, to: messages)
                     self.all = messages
                     self.now = Date()
@@ -1272,21 +1736,24 @@ public final class ChatModel {
             typing: { [weak self] names in
                 Task { @MainActor in
                     guard let self, !self.chatClosed else { return }
-                    self.typing = names.map(MessagesUsername.display)
+                    self.typing = self.sharesTyping ? names.map(MessagesUsername.display) : []
                 }
             }
         )
         guard !chatClosed, !Task.isCancelled else { return }
         await channel.loadEarlier()
         guard !chatClosed, !Task.isCancelled else { return }
-        if channel.isManaged, threadRoot == nil {
+        if threadRoot == nil {
             channel.observePins { [weak self] in
                 Task { @MainActor in self?.reloadPins() }
             }
             reloadPins()
         }
         loaded = true
-        if marksRead { await channel.markRead(share: share) }
+        if marksRead {
+            outbox?.clearUnreadMark(chatID)
+            await channel.markRead(share: share)
+        }
     }
 
     @ObservationIgnored private var reloadingHistory = false
@@ -1483,6 +1950,13 @@ public final class ChatModel {
         }
         let reply = replyingTo
         replyingTo = nil
+        // Making it smaller is the long part, and it goes on with the chat left. No pause: it can't be held.
+        var line = ProgressJob(module: .messages, name: "1 video", icon: "video",
+                               destination: delivery.destination.map { "To \($0.title)" } ?? "To a chat",
+                               step: "Getting it ready")
+        line.opens = false
+        let job = delivery.jobs.start(line)
+        defer { delivery.jobs.end(job) }
         do {
             notice = nil
             var video = try await (viewOnce ? VideoPrep.prepareOnce(original) : VideoPrep.prepare(original))
@@ -1506,9 +1980,23 @@ public final class ChatModel {
         return try? VideoFiles.playable(data)
     }
 
+    func downloadVoice(_ message: ChatMessage) async -> Data? {
+        guard !chatClosed, let bytes = await downloadFile(message),
+              !chatClosed, !Task.isCancelled,
+              messages.contains(where: {
+                  $0.id == message.id && $0.matrixEventID == message.matrixEventID &&
+                  $0.attachmentName == message.attachmentName && $0.decrypted && $0.kind != .deleted
+              }) else { return nil }
+        return bytes
+    }
+
     func downloadFile(_ message: ChatMessage) async -> Data? {
         guard message.attachmentName != nil, message.decrypted, message.state == .sent else { return nil }
-        do { return try await channel.downloadFile(message.id) }
+        do {
+            let data = try await channel.downloadFile(message.id)
+            FilePages.note(data, id: message.id)
+            return data
+        }
         catch { notice = MessagesModel.describe(error); return nil }
     }
 
@@ -1567,7 +2055,7 @@ public final class ChatModel {
             let prepared = prepare(text)
             guard ChannelCommand.parse(prepared) == nil,
                   ComposerSlashCommand.parse(prepared) == nil else { return false }
-            if let outbox, outbox.connection == .offline || Outbox.shared.isOffline {
+            if let outbox, !outbox.isOnline {
                 guard outbox.generation == connectionGeneration else { throw MessagesError.notSignedIn }
                 try outbox.savePosts(outbox.localPosts + [LocalPost(room: chatID, thread: threadRoot, title: title,
                                                                     text: prepared, draft: original, reply: reply.map { $0.eventID ?? $0.id })])
@@ -1577,6 +2065,7 @@ public final class ChatModel {
             if draft == original { draft = "" }
             if replyingTo?.id == reply?.id { replyingTo = nil }
             await draftChanged()
+            Haptics.play(.send)
             return true
         } catch {
             if draft == original {
@@ -1619,7 +2108,13 @@ public final class ChatModel {
         }
     }
 
+    var latestReactablePost: ChatMessage? {
+        guard channelAccess?.canReact == true else { return nil }
+        return messages.last { ChatScroll.canHeart($0) }
+    }
+
     public func toggleReaction(_ key: String, on message: ChatMessage) async {
+        guard channelAccess?.canReact != false else { notice = "Reactions are off in this channel."; return }
         do {
             notice = nil
             try await channel.toggleReaction(key, on: message.id)
@@ -1639,6 +2134,16 @@ public final class ChatModel {
         } catch {
             notice = MessagesModel.describe(error)
         }
+    }
+
+    func cachedStill(_ message: ChatMessage) -> CGImage? {
+        guard !chatClosed, !message.viewOnce || message.isSavedOnce else { return nil }
+        return photos.pictures[message.id + "|true"]
+    }
+
+    func still(_ message: ChatMessage) async -> CGImage? {
+        guard !chatClosed, let data = await photo(message, thumbnail: true), !chatClosed else { return nil }
+        return await photos.decode(data, key: message.id + "|true")
     }
 
     /// A photo opened on this device, kept in memory while the chat is open (unless open-once & unsaved).
@@ -1855,7 +2360,7 @@ public final class ChatModel {
 
     /// Tells the other person you're typing, only while the switch allows it and only on a change.
     public func draftChanged() async {
-        let typingNow = share && !draft.isEmpty
+        let typingNow = sharesTyping && !draft.isEmpty
         guard typingNow != typingSent else { return }
         typingSent = typingNow
         await channel.setTyping(typingNow)
@@ -1863,9 +2368,12 @@ public final class ChatModel {
 
     public func close() {
         guard !chatClosed else { return }
+        timelineChanged = nil
         onClosing?()
         onClosing = nil
-        delivery.cancel()
+        // A file on its way finishes without the chat on screen. Signing out stops it.
+        let sending = outbox != nil && delivery.active != nil
+        if !sending { delivery.cancel() }
         pinTask?.cancel()
         chatClosed = true
         clock?.cancel()
@@ -1883,7 +2391,14 @@ public final class ChatModel {
         photos.removeAll()
         let wasTyping = typingSent
         typingSent = false
-        channel.close()
+        if sending {
+            Task { [channel, delivery] in
+                await delivery.settled()
+                channel.close()
+            }
+        } else {
+            channel.close()
+        }
         if wasTyping { Task { [channel] in await channel.setTyping(false) } }
     }
 }

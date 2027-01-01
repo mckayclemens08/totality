@@ -49,6 +49,17 @@ struct RefresherTests {
         #expect(refresher.lastFinished != nil)
     }
 
+    @Test func aPageWithNothingSavedCanTellTheFirstFailure() async {
+        let refresher = Refresher()
+        refresher.add("a") { .failed("No answer") }
+        await refresher.refresh()
+        #expect(refresher.problem == nil)
+        #expect(refresher.lastProblem == "No answer")
+        refresher.add("a") { .done }
+        await refresher.refresh()
+        #expect(refresher.lastProblem == nil)
+    }
+
     @Test func aStepWithTheSameNameReplacesTheOldOne() async {
         let refresher = Refresher()
         let counter = Counter()

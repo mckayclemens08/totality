@@ -45,6 +45,15 @@ public final class MessagesPeople {
         return name
     }
 
+    #if DEBUG
+    /// Names for sample pictures, in memory only.
+    func applySample(_ names: [String: String]) {
+        for (handle, name) in names {
+            entries[handle] = Entry(profile: PublicProfile(username: handle, displayName: name, bio: nil, photo: nil), fetched: now(), srgb: true)
+        }
+    }
+    #endif
+
     // MARK: Reading
 
     public func profile(ofMatrixID matrixID: String) -> PublicProfile? {
@@ -155,7 +164,11 @@ public final class MessagesPeople {
 
     private func save() {
         guard let file, let data = try? JSONEncoder().encode(entries) else { return }
+        #if os(iOS)
         try? data.write(to: file, options: [.atomic, .completeFileProtection])
+        #else
+        try? data.write(to: file, options: .atomic)
+        #endif
     }
 }
 

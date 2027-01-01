@@ -22,10 +22,13 @@ function pass(handle) {
   return `${header}.${claims}.${b64(signer.sign({ key: privateKey, dsaEncoding: 'ieee-p1363' }))}`
 }
 
+// Cloudflare adds this to everything a person sends. The deletion worker's own calls go without it, as they do live.
+const viaCloudflare = { 'cf-connecting-ip': '127.0.0.1' }
+
 async function call(token, method, path, body) {
   const response = await fetch(`${base}/_matrix/client/v3${path}`, {
     method,
-    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    headers: { ...viaCloudflare, 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const text = await response.text()
@@ -182,13 +185,13 @@ describe('Messages two-user test', () => {
   test('media needs a signed-in person', async () => {
     const upload = await fetch(`${base}/_matrix/media/v3/upload`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${one.token}`, 'content-type': 'application/octet-stream' },
+      headers: { ...viaCloudflare, authorization: `Bearer ${one.token}`, 'content-type': 'application/octet-stream' },
       body: Buffer.from('ciphertext-only'),
     })
     assert.equal(upload.status, 200)
     const { content_uri: uri } = await upload.json()
     const [, mediaServer, id] = uri.match(/^mxc:\/\/([^/]+)\/(.+)$/)
-    const anonymous = await fetch(`${base}/_matrix/client/v1/media/download/${mediaServer}/${id}`)
+    const anonymous = await fetch(`${base}/_matrix/client/v1/media/download/${mediaServer}/${id}`, { headers: viaCloudflare })
     assert.equal(anonymous.status, 401)
   })
 })
@@ -241,5 +244,76 @@ describe('removing a website device', () => {
     const done = await call(phone.token, 'DELETE', path, { auth: { type: 'org.matrix.login.jwt', token: pass(handle), session: challenge.json.session } })
     assert.equal(done.status, 200, JSON.stringify(done.json))
     assert.equal((await call(web.json.access_token, 'GET', '/account/whoami')).status, 401, 'the browser\'s token stops working')
+  })
+})
+
+// Account deletion (GAP-05 / D5) against the real pinned Tuwunel 1.9.4 server in CI.
+// Signing in with a pass never makes anyone an administrator, the first person included. The server makes
+// `totality-admin` as it starts, which no username can be (server/make-matrix-admin.sh).
+describe('deleting an account against Tuwunel', () => {
+  test('nobody signs in with a password, the administrator included', async () => {
+    const { status } = await call(null, 'POST', '/login', {
+      type: 'm.login.password', identifier: { type: 'm.id.user', user: 'totality-admin' },
+      password: readFileSync(`${dir}/admin-password`, 'utf8'),
+    })
+    assert.ok(status >= 400 && status < 500, String(status))
+  })
+
+  test('checks group ownership, deactivates the account, rejects sign-in, and removes it from rooms', async () => {
+    const adminToken = readFileSync(`${dir}/admin-token`, 'utf8').trim()
+    const leavingHandle = `del_${randomUUID().slice(0, 8)}`
+    const memberHandle = `stay_${randomUUID().slice(0, 8)}`
+    const leaving = await signIn(leavingHandle)
+    const member = await signIn(memberHandle)
+
+    // Create a Totality group room owned by `leaving`, joined by `member`.
+    const createRes = await call(leaving.token, 'POST', '/createRoom', {
+      preset: 'private_chat',
+      visibility: 'private',
+      name: 'Deletion check group',
+      topic: 'app.totality.groups.v1',
+      invite: [member.id],
+      initial_state: [
+        { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
+      ],
+    })
+    assert.equal(createRes.status, 200, JSON.stringify(createRes.json))
+    const room = createRes.json.room_id
+    assert.equal((await call(member.token, 'POST', `/rooms/${encodeURIComponent(room)}/join`, {})).status, 200)
+
+    // Look up joined rooms and room state to verify `leaving` owns the group.
+    const adminHeaders = { authorization: `Bearer ${adminToken}`, 'content-type': 'application/json' }
+    const joinedRes = await fetch(`${base}/_synapse/admin/v1/users/${encodeURIComponent(leaving.id)}/joined_rooms`, { headers: adminHeaders })
+    assert.equal(joinedRes.status, 200, `joined_rooms failed: ${joinedRes.status} ${await joinedRes.clone().text()}`)
+    const joinedJson = await joinedRes.json()
+    assert.ok(joinedJson.joined_rooms.includes(room), JSON.stringify(joinedJson))
+
+    const stateRes = await fetch(`${base}/_synapse/admin/v1/rooms/${encodeURIComponent(room)}/state`, { headers: adminHeaders })
+    assert.equal(stateRes.status, 200, `room state failed: ${stateRes.status} ${await stateRes.clone().text()}`)
+    const stateJson = await stateRes.json()
+    const createEv = stateJson.state.find((e) => e.type === 'm.room.create' && (e.state_key ?? '') === '')
+    assert.equal(createEv?.sender, leaving.id, 'expected leaving user to be the group room creator')
+
+    // Deactivate `leaving` via Tuwunel's admin endpoint.
+    const deactRes = await fetch(`${base}/_synapse/admin/v1/deactivate/${encodeURIComponent(leaving.id)}`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ erase: true }),
+    })
+    assert.equal(deactRes.status, 200, `deactivate failed: ${deactRes.status} ${await deactRes.clone().text()}`)
+
+    // Confirm deactivation via admin user lookup, rejected existing token, rejected new login, and room removal.
+    const checkRes = await fetch(`${base}/_synapse/admin/v2/users/${encodeURIComponent(leaving.id)}`, { headers: adminHeaders })
+    assert.equal(checkRes.status, 200, `user lookup failed: ${checkRes.status}`)
+    const checkJson = await checkRes.json()
+    assert.equal(checkJson.deactivated, true, JSON.stringify(checkJson))
+
+    assert.equal((await call(leaving.token, 'GET', '/account/whoami')).status, 401, 'old token must stop working')
+    const relogin = await call(null, 'POST', '/login', { type: 'org.matrix.login.jwt', token: pass(leavingHandle) })
+    assert.notEqual(relogin.status, 200, `deactivated user must not sign in again: ${JSON.stringify(relogin.json)}`)
+
+    const membersRes = await call(member.token, 'GET', `/rooms/${encodeURIComponent(room)}/joined_members`)
+    assert.equal(membersRes.status, 200, JSON.stringify(membersRes.json))
+    assert.equal(Object.keys(membersRes.json.joined ?? {}).includes(leaving.id), false, 'deactivated user must be out of the room')
   })
 })

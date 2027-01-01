@@ -43,6 +43,14 @@ public struct AlarmMade: Sendable, Hashable {
 public protocol AlarmMaker: ContentHandler {
     /// Sets a one-time alarm on this device and says how it will ring.
     func makeAlarm(_ draft: AlarmDraft) async throws -> AlarmMade
+    /// The alarms still to ring that were made from this item.
+    func alarms(madeFrom module: ModuleID, itemID: String) async -> [UUID]
+    func removeAlarm(_ id: UUID) async
+}
+
+extension AlarmMaker {
+    public func alarms(madeFrom module: ModuleID, itemID: String) async -> [UUID] { [] }
+    public func removeAlarm(_ id: UUID) async {}
 }
 
 extension ModuleRegistry {

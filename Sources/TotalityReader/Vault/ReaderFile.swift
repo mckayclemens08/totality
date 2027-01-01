@@ -66,6 +66,10 @@ public final class ReaderFile: ByteSource, @unchecked Sendable {
 
     private let source: Source
 
+    /// A locked PDF's password, once the person has opened it, so Listen and Ask can read its words. In
+    /// memory only; the vault sets it before handing the file out.
+    var password: String?
+
     init(data: Data) {
         source = .data(data)
     }
@@ -108,7 +112,11 @@ public final class ReaderFile: ByteSource, @unchecked Sendable {
 
     /// A plain copy, written a piece at a time.
     func write(to place: URL) throws {
+        #if os(iOS)
         try Data().write(to: place, options: .completeFileProtectionUnlessOpen)
+        #else
+        try Data().write(to: place)
+        #endif
         let handle = try FileHandle(forWritingTo: place)
         defer { try? handle.close() }
         let step = 4 * 1024 * 1024

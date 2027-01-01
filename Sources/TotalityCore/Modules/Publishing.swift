@@ -149,10 +149,11 @@ public enum Publishing {
     }
 
     /// Publishes, retrying with a suffixed slug while the plain one is taken.
-    public static func publish(_ service: any PublishingService, doc: UUID, group: String, title: String, body: String) async throws {
+    /// A private doc has no group: `group` is empty, and its address starts with `owner`'s username.
+    public static func publish(_ service: any PublishingService, doc: UUID, group: String, owner: String = "", title: String, body: String) async throws {
         for attempt in 0..<4 {
             do {
-                return try await service.publish(doc: doc, slug: slug(group: group, name: title, suffixed: attempt > 0),
+                return try await service.publish(doc: doc, slug: slug(group: group.isEmpty ? owner : group, name: title, suffixed: attempt > 0),
                                                  title: title, groupName: group, body: body)
             } catch PublishingError.taken where attempt < 3 {
                 continue
@@ -198,13 +199,13 @@ public final class RestPublishing: PublishingService {
 
     public func publish(doc: UUID, slug: String, title: String, groupName: String, body: String) async throws {
         _ = try await send("rest/v1/published_pages", body: [
-            "doc_id": doc.uuidString, "slug": slug, "title": title, "group_name": groupName, "body": body,
+            "doc_id": doc.uuidString, "slug": slug, "title": title, "group_name": groupName.isEmpty ? NSNull() : groupName, "body": body,
         ], prefer: "return=minimal")
     }
 
     public func updatePage(doc: UUID, title: String, groupName: String, body: String) async throws {
         let data = try await send("rest/v1/published_pages?doc_id=eq.\(doc.uuidString)", method: "PATCH", body: [
-            "title": title, "group_name": groupName, "body": body,
+            "title": title, "group_name": groupName.isEmpty ? NSNull() : groupName, "body": body,
         ], prefer: "return=representation")
         if (try? JSONSerialization.jsonObject(with: data) as? [Any])?.isEmpty == true { throw PublishingError.rejected }
     }

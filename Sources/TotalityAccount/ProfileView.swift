@@ -23,7 +23,7 @@ struct ProfileSummary: View {
             AccountDetail(text: "Your profile didn't load.")
             HeaderPill("Try again") { Task { await model.loadProfile() } }
         } else {
-            LoadingCard("Profile", status: "Loading your profile")
+            PageShape(.detail)
         }
     }
 }
@@ -163,62 +163,126 @@ struct EditProfileView: View {
         _links = State(initialValue: model.profile?.links ?? [])
     }
 
-    /// One box per link, with a way to remove it, and an add button until there are five.
+    /// One grouped card for links with "+ Add a link" and "N of 5" (approved `profile-edit-light.jpg`).
     @ViewBuilder
     private func linkFields(_ theme: Theme) -> some View {
-        VStack(alignment: .leading, spacing: Space.s3) {
-            SectionLabel("Links")
+        GlassGroup {
             ForEach(links.indices, id: \.self) { index in
-                HStack(spacing: Space.s2) {
+                HStack(spacing: Space.s3) {
+                    Image(systemName: "link")
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.blue.color)
+                        .accessibilityHidden(true)
                     TextField("example.com", text: $links[index], prompt: .prompt("example.com"))
                         .modifier(LinkEntry())
-                        .modifier(ProfileField())
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color)
                     Button { links.remove(at: index) } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(theme.textSecondary.color)
-                            .frame(minWidth: Space.s7, minHeight: Space.s7)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Remove link")
                 }
+                .padding(.vertical, Space.s2)
             }
             if links.count < ProfileLinks.maximumCount {
-                HeaderPill("Add a link", systemImage: "plus") { links.append("") }
+                Button { links.append("") } label: {
+                    HStack(spacing: Space.s3) {
+                        Image(systemName: "plus")
+                            .font(Typeface.callout.weight(.semibold))
+                            .foregroundStyle(theme.textPrimary.color)
+                            .accessibilityHidden(true)
+                        Text("Add a link")
+                            .font(Typeface.tileRow.weight(.semibold))
+                            .foregroundStyle(theme.textPrimary.color)
+                        Spacer(minLength: 0)
+                        Text("\(links.count) of \(ProfileLinks.maximumCount)")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                    .padding(.vertical, Space.s2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
         }
     }
 
     @State private var editingBackground = false
+    @State private var sharingProfile = false
 
     var body: some View {
         let theme = Theme.current
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
-                VStack(spacing: Space.s3) {
-                    ProfilePicture(url: model.profile?.avatarURL, name: model.profile?.displayName ?? model.profile?.username ?? "")
-                    HStack(spacing: Space.s2) {
-                        HeaderPill(model.profile?.avatarURL == nil ? "Add photo" : "Change photo") { choosingPhoto = true }
-                        if model.profile?.avatarURL != nil {
-                            HeaderPill("Remove photo", isDestructive: true) { Task { await model.removePhoto() } }
+                // Approved `profile-edit-light.jpg`: landscape banner with overlapping centered portrait.
+                VStack(spacing: 0) {
+                    ZStack(alignment: .bottom) {
+                        Button {
+                            if model.backgroundStore != nil { editingBackground = true }
+                        } label: {
+                            SceneArt(SceneArt.trailName)
+                                .frame(height: 150)
+                                .frame(maxWidth: .infinity)
+                                .clipShape(RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
                         }
+                        .buttonStyle(.plain)
+                        .disabled(model.backgroundStore == nil)
+                        .padding(.bottom, 42)
+                        .accessibilityLabel(model.backgroundStore != nil ? "Change profile background" : "Profile banner")
+
+                        Button { choosingPhoto = true } label: {
+                            ProfilePicture(
+                                url: model.profile?.avatarURL,
+                                name: model.profile?.displayName ?? model.profile?.username ?? "",
+                                diameter: 88
+                            )
+                            .overlay(Circle().stroke(theme.bg.color, lineWidth: 3))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(model.profile?.avatarURL == nil ? "Add photo" : "Change photo")
+                    }
+                    if model.profile?.avatarURL != nil {
+                        Button("Remove photo", role: .destructive) { Task { await model.removePhoto() } }
+                            .font(Typeface.caption)
+                            .padding(.top, Space.s1)
                     }
                 }
                 .disabled(model.isWorking)
                 .frame(maxWidth: .infinity)
 
-                TextField("Name", text: $displayName, prompt: .prompt("Name"))
-                    .modifier(ProfileField())
-                TextField("Bio", text: $bio, prompt: .prompt("Bio"), axis: .vertical)
-                    .lineLimit(3...5)
-                    .modifier(ProfileField())
-                Text("\(bio.count) of \(Profile.maximumBioLength)")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                if model.backgroundStore != nil {
-                    HeaderPill("Background · Public", systemImage: "photo.on.rectangle") { editingBackground = true }
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    Text("Name")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .padding(.leading, Space.s1)
+                    TextField("Name", text: $displayName, prompt: .prompt("Name"))
+                        .modifier(ProfileField())
+                }
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    Text("Bio")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .padding(.leading, Space.s1)
+                    TextField("Bio", text: $bio, prompt: .prompt("Bio"), axis: .vertical)
+                        .lineLimit(2...4)
+                        .modifier(ProfileField())
                 }
                 linkFields(theme)
+                Button { sharingProfile = true } label: {
+                    HStack(spacing: Space.s2) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(Typeface.callout.weight(.semibold))
+                        Text("Share")
+                            .font(Typeface.tileRow.weight(.semibold))
+                    }
+                    .foregroundStyle(theme.textPrimary.color)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .neumorphic(.raised, in: Capsule())
+                }
+                .buttonStyle(SoftPress())
+
                 AccountDetail(text: "Your name, photo, bio, and links are public and aren't encrypted.")
                 if let notice = model.notice {
                     Text(notice)
@@ -229,11 +293,11 @@ struct EditProfileView: View {
             .padding(Space.s4)
         }
         .scrollDismissesKeyboard(.interactively)
-        .modifier(ProfileScreenHeader(title: "Edit profile", isSheet: isSheet, onClose: onDone) {
+        .modifier(ProfileScreenHeader(title: "Your profile", isSheet: isSheet, onClose: onDone) {
             if model.isWorking {
                 ProgressView()
             } else {
-                HeaderPill("Save", isProminent: true) {
+                HeaderButton("Save", systemImage: "checkmark") {
                     Task {
                         if await model.saveProfile(displayName: displayName, bio: bio, links: links) { onDone() }
                     }
@@ -248,6 +312,9 @@ struct EditProfileView: View {
                     model.didChangeBackground($0)
                 }
             }
+        }
+        .sheet(isPresented: $sharingProfile) {
+            ShareProfileView(model: model, isSheet: true) { sharingProfile = false }
         }
         .onAppear { model.notice = nil }
         .photoChooser(isPresented: $choosingPhoto) { media in

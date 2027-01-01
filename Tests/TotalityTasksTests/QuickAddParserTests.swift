@@ -7,17 +7,18 @@ import Testing
         QuickAddParser.parse(text, now: now, calendar: calendar)
     }
 
-    @Test("The spec's own example: date, time, tag and priority, with the repeat left as typed until step 3")
+    @Test("The spec's own example: date, time, tag and priority, with the repeat read too")
     func specExample() {
         let text = "Email Dr. Lee about thesis chapter 2 tomorrow 9am #school !high every Monday"
         let parsed = parse(text)
-        #expect(parsed.title == "Email Dr. Lee about thesis chapter 2 every Monday")
+        #expect(parsed.title == "Email Dr. Lee about thesis chapter 2")
+        #expect(parsed.repeats == .init(unit: .week, weekdays: [2]))
         #expect(parsed.when == day(2026, 11, 16))
         #expect(parsed.time == TaskTime(hour: 9))
         #expect(parsed.tags == ["school"])
         #expect(parsed.priority == .high)
-        #expect(parsed.pieces.map(\.part) == [.when, .time, .tag, .priority])
-        #expect(parsed.pieces.map { String(text[$0.range]) } == ["tomorrow", "9am", "#school", "!high"])
+        #expect(parsed.pieces.map(\.part) == [.when, .time, .tag, .priority, .repeats])
+        #expect(parsed.pieces.map { String(text[$0.range]) } == ["tomorrow", "9am", "#school", "!high", "every Monday"])
     }
 
     @Test("A deadline is read after due or by, and doesn't plan the day")

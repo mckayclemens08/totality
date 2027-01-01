@@ -22,6 +22,8 @@ public protocol AISourceBridge: AnyObject {
     func perform(_ action: AIProposedAction, editedBody: String?) async throws -> AIExecution
     /// Reverses an action `perform` applied, using the details it returned.
     func undo(_ action: AIProposedAction, info: [String: String]) async throws
+    /// "Overlaps with …" for the time an event card shows, or nil.
+    func overlapping(_ action: AIProposedAction, access: AIReadAccess) -> String?
     /// Runs one web search the person approved, with exactly this query, through Totality's search server.
     func webSearch(_ query: String) async throws -> [AIContextItem]
     /// Whether `email` has written in this thread since `since`. Nil when Mail can't tell right now.
@@ -32,10 +34,16 @@ public protocol AISourceBridge: AnyObject {
 public struct AIExecution: Sendable, Equatable {
     public let result: String
     public let undo: [String: String]?
+    /// What didn't go, said under the card.
+    public let note: String?
+    /// The part of the app where the rest of it can be seen to.
+    public let opens: ModuleID?
 
-    public init(result: String, undo: [String: String]? = nil) {
+    public init(result: String, undo: [String: String]? = nil, note: String? = nil, opens: ModuleID? = nil) {
         self.result = result
         self.undo = undo
+        self.note = note
+        self.opens = opens
     }
 }
 
@@ -64,6 +72,7 @@ public extension AISourceBridge {
     }
 
     var defaultMailbox: String? { nil }
+    func overlapping(_ action: AIProposedAction, access: AIReadAccess) -> String? { nil }
     var outsideMailboxes: [AIOutsideMailbox] { [] }
     var groupSharing: [AIGroupSharing] { [] }
     func revokeGroupSharing(_ id: String) {}
@@ -166,6 +175,22 @@ public struct AIReadAccess: Sendable {
             }
         }
     }
+}
+
+/// Why the web didn't answer, in the words Web itself uses.
+public enum AIWebSearchProblem: String, Error, LocalizedError, Codable, Sendable, Equatable {
+    case down, offline, signedOut, limitReached
+
+    public var errorDescription: String? {
+        switch self {
+        case .down: "Search is down"
+        case .offline: "You’re offline. Check your connection and try again."
+        case .signedOut: "Sign in to search. Search runs on your server, so it needs your Totality sign-in."
+        case .limitReached: "That’s a lot of searches. Try again in a little while."
+        }
+    }
+
+    public var canRetry: Bool { self == .down || self == .offline || self == .limitReached }
 }
 
 public enum AISourceBridgeError: Error, LocalizedError, Equatable {

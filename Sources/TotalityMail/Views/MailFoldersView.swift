@@ -8,9 +8,6 @@ struct MailFoldersView: View {
 
     @State private var naming: FolderName?
     @State private var typed = ""
-    @State private var removing: MailOwnFolder?
-    @State private var editingSignature = false
-    @State private var editingOutside = false
 
     private struct FolderName: Identifiable {
         let id = UUID()
@@ -49,7 +46,7 @@ struct MailFoldersView: View {
                         .padding(.horizontal, Space.s3)
                         .padding(.bottom, Space.s2)
                 }
-                ForEach(model.mailbox.places, id: \.self) { place in
+                ForEach(model.mailbox.places.filter { if case .folder(let folder) = $0 { model.isShown(folder) } else { true } }, id: \.self) { place in
                     row(place)
                 }
                 ForEach(model.mailbox.outsidePlaces, id: \.self) { group in
@@ -76,68 +73,20 @@ struct MailFoldersView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                Button {
-                    editingSignature = true
-                } label: {
-                    Label("Signature", systemImage: "signature")
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .padding(Space.s3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                if model.outside != nil {
-                    Button {
-                        editingOutside = true
-                    } label: {
-                        Label("Outside accounts", systemImage: "person.crop.circle.badge.plus")
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.textPrimary.color)
-                            .padding(Space.s3)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
             }
             .padding(Space.s3)
         }
         .background(Backdrop())
-        .sheet(isPresented: $editingSignature) {
-            MailSignatureView(model: model) { editingSignature = false }
-                #if os(macOS)
-                .frame(minWidth: Space.s8 * 6, minHeight: Space.s8 * 5)
-                #endif
-        }
-        .sheet(isPresented: $editingOutside) {
-            if let outside = model.outside {
-                OutsideAccountsView(model: outside) { editingOutside = false }
-                    #if os(macOS)
-                    .frame(minWidth: Space.s8 * 7, minHeight: Space.s8 * 7)
-                    #endif
-            }
-        }
         .alert(naming?.folder == nil ? "New folder" : "Rename folder", isPresented: isNaming) {
             TextField("Folder name", text: $typed)
             Button("Save") { save() }
             Button("Cancel", role: .cancel) {}
         }
-        .confirmationDialog("Remove \(removing?.name ?? "this folder")?", isPresented: isRemoving, titleVisibility: .visible, presenting: removing) { folder in
-            Button("Remove folder", role: .destructive) {
-                Task { await model.remove(folder) }
-            }
-        } message: { _ in
-            Text("Its mail moves to Archive, so nothing is lost.")
-        }
+        .overlay(alignment: .bottom) { HeldUndoBar(model.heldFolders).padding(Space.s4) }
     }
 
     private var isNaming: Binding<Bool> {
         Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })
-    }
-
-    private var isRemoving: Binding<Bool> {
-        Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })
     }
 
     private func save() {
@@ -192,7 +141,7 @@ struct MailFoldersView: View {
                     typed = folder.name
                     naming = FolderName(folder: folder)
                 }
-                Button("Remove folder", systemImage: "folder.badge.minus", role: .destructive) { removing = folder }
+                Button("Remove folder", systemImage: "folder.badge.minus", role: .destructive) { model.removeWithUndo(folder) }
             }
         }
     }
@@ -203,26 +152,49 @@ struct MailSignatureView: View {
     let model: MailModel
     let onDone: () -> Void
 
-    @State private var text = ""
+    @State private var signatures: [String: String] = [:]
 
     var body: some View {
         let theme = Theme.current
         NavigationStack {
-            VStack(alignment: .leading, spacing: Space.s3) {
-                WritingBox("Signature", text: $text)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    signatureField(nil)
+                    ForEach(model.mailbox.senders, id: \.id) { sender in
+                        signatureField(sender)
+                    }
+                }
                 Spacer(minLength: 0)
             }
             .padding(Space.s4)
             .background(Backdrop())
             .sheetHeader("Signature", close: "Cancel", onClose: onDone) {
                 HeaderPill("Save", isProminent: true) {
-                    let signature = text
-                    Task { await model.setSignature(signature) }
+                    let values = signatures
+                    let senders = model.mailbox.senders
+                    Task {
+                        if let value = values[""] { await model.setSignature(value) }
+                        for sender in senders {
+                            if let value = values[sender.address.lowercased()] {
+                                await model.setSignature(value, for: sender)
+                            }
+                        }
+                    }
                     onDone()
                 }
             }
         }
         .tint(theme.accent.color)
-        .onAppear { text = model.mailbox.settings.signature }
+    }
+
+    private func signatureField(_ sender: OutsideAccountLabel?) -> some View {
+        let key = sender?.address.lowercased() ?? ""
+        return VStack(alignment: .leading, spacing: Space.s1) {
+            Text(sender?.address ?? model.mailbox.address).font(Typeface.callout)
+            WritingBox("Signature", text: Binding(
+                get: { signatures[key] ?? model.mailbox.settings.signature(for: sender) },
+                set: { signatures[key] = $0 }
+            ))
+        }
     }
 }

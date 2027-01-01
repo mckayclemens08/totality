@@ -40,6 +40,8 @@ public protocol SocialServer: Sendable {
     func following(before: Date?) async throws -> [SocialPost]
     func posts(by username: String, before: Date?) async throws -> [SocialPost]
     func post(_ id: UUID) async throws -> SocialPost?
+    /// Those of these posts this person may still see, in one request.
+    func posts(withIDs ids: [UUID]) async throws -> [SocialPost]
     func publish(title: String?, body: String, tags: [String], media: [PostMedia]) async throws -> UUID
     func publish(title: String?, body: String, tags: [String], media: [PostMedia], submissionID: UUID) async throws -> UUID
     /// `group` is the page it goes out under, for a new article. The server refuses one you may not publish for.
@@ -55,9 +57,17 @@ public protocol SocialServer: Sendable {
     /// Files in someone else's folder are skipped: they were never yours to remove.
     func removeMedia(_ items: [PostMedia]) async throws
     func delete(_ id: UUID) async throws
+    /// Whether this server keeps a post's earlier words, which an edit of a public post needs.
+    func keepsPostVersions() async -> Bool
+    /// Changes your public post's words. Who can see it isn't sent, so it can't change.
+    func edit(_ id: UUID, title: String?, body: String, tags: [String]) async throws
+    /// Earlier words, newest first.
+    func versions(of id: UUID) async throws -> [PostVersion]
     func setLiked(_ liked: Bool, post: UUID) async throws
     func comments(on post: UUID) async throws -> [SocialComment]
     func comment(_ body: String, on post: UUID, replyingTo parent: UUID?) async throws
+    /// Removes a comment for everyone. Row policy: its author, or the post's owner.
+    func deleteComment(_ id: UUID) async throws
     func profile(_ username: String) async throws -> SocialProfile?
     func setFollowing(_ follow: Bool, _ username: String) async throws
     /// People you follow who follow you back.
@@ -70,12 +80,16 @@ public protocol SocialServer: Sendable {
     func markSeen(_ posts: [UUID], notInterested: Bool) async throws
     func topTags() async throws -> [String]
     func searchPeople(_ query: String) async throws -> [SocialProfile]
+    /// The top tags with how many posts each has had in the last 30 days.
+    func tagCounts() async throws -> [String: Int]
 
     // Safety (issue 149 §6)
     func settings() async throws -> SocialSettings
     func save(_ settings: SocialSettings) async throws
     func followRequests() async throws -> [String]
     func approveFollower(_ username: String) async throws
+    func pendingRequest(_ username: String, id: UUID) async throws -> Bool
+    func declineRequest(_ username: String, id: UUID) async throws
     func removeFollower(_ username: String) async throws
     func setMuted(_ muted: Bool, _ person: UUID) async throws
     func setBlocked(_ blocked: Bool, _ person: UUID) async throws
@@ -106,10 +120,19 @@ public protocol SocialServer: Sendable {
     func removeBlueskyActivity(_ digest: UUID, from list: BlueskyActivity.List, owner: UUID) async throws
 }
 
+extension SocialServer {
+    public func tagCounts() async throws -> [String: Int] { [:] }
+}
+
 /// `SocialServer` over Supabase's REST interface. Everything is a call to one of the `social_*` functions
 /// or a write the row rules allow, made with the signed-in person's own token, so the server decides what
 /// they may see. Nothing here logs.
 public extension SocialServer {
+    func keepsPostVersions() async -> Bool { false }
+    func edit(_ id: UUID, title: String?, body: String, tags: [String]) async throws { throw SocialError.failed("This post can't be edited yet.") }
+    func versions(of id: UUID) async throws -> [PostVersion] { [] }
+    func deleteComment(_ id: UUID) async throws { throw SocialError.failed("Couldn't delete that comment.") }
+
     func publish(title: String?, body: String, tags: [String], media: [PostMedia], submissionID: UUID) async throws -> UUID {
         try await publish(title: title, body: body, tags: tags, media: media)
     }
@@ -246,7 +269,10 @@ public struct RestSocialServer: SocialServer {
         let muted: Bool?
     }
 
-    struct TagRow: Decodable { let tag: String }
+    struct TagRow: Decodable {
+        let tag: String
+        var posts: Int? = nil
+    }
     struct IDRow: Decodable { let id: UUID }
 
     static func date(_ text: String) -> Date? {
@@ -404,6 +430,12 @@ public struct RestSocialServer: SocialServer {
         return await withRepostCounts(Array(page))
     }
 
+    public func posts(withIDs ids: [UUID]) async throws -> [SocialPost] {
+        let wanted = ids.map { $0.uuidString.lowercased() }
+        let posts = try await rpc("social_posts_with", ["p_ids": wanted], as: PostRow.self).map(\.post)
+        return await withRepostCounts(posts)
+    }
+
     public func post(_ id: UUID) async throws -> SocialPost? {
         guard let post = try await rpc("social_post", ["p_id": id.uuidString.lowercased()], as: PostRow.self).first?.post else { return nil }
         return await withRepostCounts([post]).first
@@ -539,8 +571,43 @@ public struct RestSocialServer: SocialServer {
         return account
     }
 
+    private struct VersionRow: Decodable {
+        let title: String?
+        let body: String
+        let created_at: String
+    }
+
+    public func keepsPostVersions() async -> Bool {
+        let query = [URLQueryItem(name: "select", value: "id"), URLQueryItem(name: "limit", value: "1")]
+        return (try? await request("social_post_versions", method: "GET", query: query)) != nil
+    }
+
+    public func edit(_ id: UUID, title: String?, body: String, tags: [String]) async throws {
+        let query = [URLQueryItem(name: "select", value: "id"), URLQueryItem(name: "id", value: "eq.\(id.uuidString.lowercased())")]
+        let data = try await request("social_posts", method: "PATCH", query: query,
+                                     body: ["title": title ?? NSNull(), "body": body, "tags": tags], prefer: "return=representation")
+        // The row policy changes nothing, without an error, for a post that's gone or isn't yours.
+        guard (try? JSONDecoder().decode([IDRow].self, from: data).first) != nil else {
+            throw SocialError.refused("That post isn't available any more.")
+        }
+    }
+
+    public func versions(of id: UUID) async throws -> [PostVersion] {
+        let query = [URLQueryItem(name: "select", value: "title,body,created_at"),
+                     URLQueryItem(name: "post_id", value: "eq.\(id.uuidString.lowercased())"),
+                     URLQueryItem(name: "order", value: "created_at.desc")]
+        let data = try await request("social_post_versions", method: "GET", query: query)
+        return try JSONDecoder().decode([VersionRow].self, from: data).map {
+            PostVersion(title: $0.title, body: $0.body, date: Self.date($0.created_at) ?? .distantPast)
+        }
+    }
+
     public func delete(_ id: UUID) async throws {
         _ = try await request("social_posts", method: "DELETE", query: [URLQueryItem(name: "id", value: "eq.\(id.uuidString.lowercased())")])
+    }
+
+    public func deleteComment(_ id: UUID) async throws {
+        _ = try await request("social_comments", method: "DELETE", query: [URLQueryItem(name: "id", value: "eq.\(id.uuidString.lowercased())")])
     }
 
     public func setLiked(_ liked: Bool, post: UUID) async throws {
@@ -618,6 +685,10 @@ public struct RestSocialServer: SocialServer {
         try await rpc("social_top_tags", as: TagRow.self).map(\.tag)
     }
 
+    public func tagCounts() async throws -> [String: Int] {
+        try await rpc("social_top_tags", as: TagRow.self).reduce(into: [:]) { $0[$1.tag] = $1.posts }
+    }
+
     public func searchPeople(_ query: String) async throws -> [SocialProfile] {
         try await rpc("social_search_people", ["p_query": query], as: HandleRow.self).map {
             SocialProfile(username: $0.handle, displayName: $0.display_name, bio: nil)
@@ -643,6 +714,28 @@ public struct RestSocialServer: SocialServer {
 
     public func followRequests() async throws -> [String] {
         try await rpc("social_follow_requests", as: HandleRow.self).map(\.handle)
+    }
+
+    private func pendingFilters(_ username: String, id: UUID) async throws -> [URLQueryItem] {
+        guard let actor = try await profile(username)?.id else { throw SocialError.noSuchPerson(username) }
+        // Only the two endpoints can see a pending edge. The actor must be the other endpoint.
+        guard let me = await self.username(), me.lowercased() != username.lowercased(),
+              let recipient = try await profile(me)?.id else { throw SocialError.signedOut }
+        return [URLQueryItem(name: "id", value: "eq." + id.uuidString),
+                URLQueryItem(name: "owner_id", value: "eq." + actor.uuidString),
+                URLQueryItem(name: "followee_id", value: "eq." + recipient.uuidString),
+                URLQueryItem(name: "approved", value: "eq.false")]
+    }
+
+    public func pendingRequest(_ username: String, id: UUID) async throws -> Bool {
+        let filters = try await pendingFilters(username, id: id)
+        let data = try await request("social_follows", method: "GET", query: filters + [.init(name: "select", value: "id")])
+        return try JSONDecoder().decode([[String: UUID]].self, from: data).first?["id"] == id
+    }
+
+    public func declineRequest(_ username: String, id: UUID) async throws {
+        let filters = try await pendingFilters(username, id: id)
+        _ = try await request("social_follows", method: "DELETE", query: filters)
     }
 
     public func approveFollower(_ username: String) async throws { try await call("social_approve_follower", ["p_handle": username]) }
@@ -873,4 +966,14 @@ public extension SocialServer {
     func unpublishArticle(_ id: UUID) async throws {
         throw SocialError.refused("Articles aren’t available on this server.")
     }
+}
+
+extension SocialServer {
+    public func posts(withIDs ids: [UUID]) async throws -> [SocialPost] { throw SocialError.refused("not available") }
+}
+
+public extension SocialServer {
+    // Servers without stable request IDs still support review in the requests screen.
+    func pendingRequest(_ username: String, id: UUID) async throws -> Bool { false }
+    func declineRequest(_ username: String, id: UUID) async throws { throw SocialError.refused("Open follow requests to review this request.") }
 }

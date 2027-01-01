@@ -49,7 +49,7 @@ struct Forum: Sendable {
     }
 
     enum Filter: String, CaseIterable {
-        case popular = "Popular", new = "New", unanswered = "Unanswered"
+        case popular = "Popular", new = "New", unanswered = "Unanswered", answered = "Answered"
     }
 
     private(set) var items: [UUID: Item] = [:]
@@ -61,6 +61,27 @@ struct Forum: Sendable {
     private(set) var snapshotEvents: [UUID: [String]] = [:]
     private var snapshotsInProgress = ContentSnapshot()
     private(set) var hasUnreadable = false
+    init() {}
+
+    /// Items this device saved earlier, for showing.
+    init(saved: [Item]) {
+        for item in saved where items[item.id] == nil {
+            items[item.id] = item
+            order.append(item.id)
+            known.insert(item.id)
+            if let topic = item.topic { counts[topic, default: 0] += 1 }
+        }
+    }
+
+    /// Something of this person's that hasn't gone yet, shown with what has.
+    mutating func addWaiting(_ item: Item) {
+        guard !known.contains(item.id) else { return }
+        known.insert(item.id)
+        order.append(item.id)
+        items[item.id] = item
+        if let topic = item.topic { counts[topic, default: 0] += 1 }
+    }
+
     // Removals of items this device hasn't seen yet, by sender. They count only once the item's author is known.
     private var pendingRemovals: [UUID: Set<String>] = [:]
 
@@ -78,6 +99,7 @@ struct Forum: Sendable {
         }
         return order.compactMap { items[$0] }.filter { item in
             item.topic == nil && (filter != .unanswered || item.answer == nil)
+                && (filter != .answered || item.answer != nil)
                 && selected.isSubset(of: item.tags.map { $0.lowercased() })
         }.sorted { a, b in
             if filter == .popular, counts[a.id] != counts[b.id] {

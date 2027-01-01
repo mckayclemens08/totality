@@ -15,6 +15,8 @@ struct BentoGrid: View {
     @Binding var isEditing: Bool
     let onOpen: (ModuleID) -> Void
     var onRemove: (ModuleID) -> Void = { _ in }
+    /// Adds a tile, from a space at the end. Nil on a Home that's past its first few.
+    var onAdd: (() -> Void)?
     @State private var drag: TileDrag?
     /// The tile whose size switch shows while editing.
     @State private var selected: ModuleID?
@@ -34,6 +36,8 @@ struct BentoGrid: View {
     var body: some View {
         let placements = layout.placements
         let metrics = BentoMetrics(width: width, trims: trims(for: placements))
+        let addPlace = isEditing || onAdd == nil ? nil : layout.nextSmallPlace
+        let height = metrics.height(of: placements + [addPlace].compactMap { $0 })
         ZStack(alignment: .topLeading) {
             ZStack(alignment: .topLeading) {
                 ForEach(placements) { placement in
@@ -69,6 +73,12 @@ struct BentoGrid: View {
                     }
                 }
             }
+            if let addPlace, let onAdd {
+                let frame = metrics.frame(of: addPlace, among: placements)
+                AddTileSpace(action: onAdd)
+                    .frame(width: frame.width, height: frame.height)
+                    .position(x: frame.midX, y: frame.midY)
+            }
             if isEditing, drag == nil {
                 // Above the touch area, or it would take their taps. That's above the tiles too, so
                 // they leave while one is carried, or they'd show through it.
@@ -96,7 +106,7 @@ struct BentoGrid: View {
                 .zIndex(3)
             }
         }
-        .frame(width: width, height: metrics.height(of: placements), alignment: .topLeading)
+        .frame(width: width, height: height, alignment: .topLeading)
         .coordinateSpace(.named(Self.space))
         .onPreferenceChange(TileNeedsKey.self) { needs = $0 }
         // No implicit animation on the layout: Home re-reading it, say when a module closes, must not
@@ -397,6 +407,7 @@ struct TileLabel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipShape(tileShape)
         .contentShape(tileShape)
+        .reportTileFrame(id: module.id.rawValue)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(([module.name] + (content == nil && lines.isEmpty ? ["No data yet"] : lines))
             .joined(separator: ", "))

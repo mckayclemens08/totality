@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import TotalityCore
+import TotalityUI
 
 /// Contacts' state: the sealed cards, opened on this device, and the work of importing from and syncing
 /// with iPhone Contacts. Opening reads from the sealed store, so it's quick (issue 205, section 7).
@@ -17,24 +18,53 @@ public final class ContactsModel {
         public var total: Int
     }
 
+    // The shell reveals Home while the sheet is up, keeping the list and its import flow alive.
+    public var showsContactsSettings = false
+
     static let twoWayKey = "contacts.twoWaySync"
     /// The most addresses one message takes, as Mail agreed in issue 37.
     public static let mailLimit = 10
 
-    public private(set) var phase = Phase.loading
+    public internal(set) var phase = Phase.loading
     /// Every card that opened, Recently Deleted included.
-    public private(set) var cards: [ContactCard] = []
+    public internal(set) var cards: [ContactCard] = []
     /// Cards that wouldn't open on this device. They're kept, never dropped.
     public private(set) var unreadable = 0
     public private(set) var progress: Progress?
     public private(set) var deviceAccess: DeviceAccess
     /// A short line about what just happened or went wrong, shown once.
     public var notice: String?
+    /// The last card deleted, while Undo shows.
+    private(set) var justDeleted: JustDeleted?
     /// The label chosen above the list, which is also the group Mail all writes to.
     public var label: String?
     /// A card asked for from search, a ref or the Calendar, opened next time the screen shows.
     public var requestedCard: UUID?
     /// Edits here also change iPhone Contacts, for cards copied from it.
+    var settingsSync: Bool {
+        get {
+            #if DEBUG
+            if peopleFixture { return sampleSync }
+            #endif
+            return twoWaySync
+        }
+        set {
+            #if DEBUG
+            if peopleFixture { sampleSync = newValue; return }
+            #endif
+            twoWaySync = newValue
+        }
+    }
+
+    var offersManualCheck: Bool { !settingsSync }
+
+    var canConfigureSync: Bool {
+        #if DEBUG
+        if peopleFixture { return true }
+        #endif
+        return device != nil && (deviceAccess == .full || deviceAccess == .limited)
+    }
+
     public var twoWaySync: Bool {
         didSet {
             defaults.set(twoWaySync, forKey: Self.twoWayKey)
@@ -57,9 +87,86 @@ public final class ContactsModel {
     public private(set) var calls: [CallRecord] = []
     /// Whether calls can be made here: Messages is connected on an iPhone. The app keeps it current.
     public var canCall = false
+    public var roomsForUsername: (@MainActor (String) -> Set<String>)?
+
+    func history(for card: ContactCard) -> [CallRecord] {
+        guard let username = card.username, let rooms = roomsForUsername?(username) else { return [] }
+        return calls.filter { rooms.contains($0.room) }
+    }
+
+    var refreshFailed = false
     /// The app sets these: where the call history is kept, and how to call back the chat a call went through.
     @ObservationIgnored public var callLog: CallLog?
     @ObservationIgnored public var onCallBack: ((CallRecord) -> Void)?
+    @ObservationIgnored public var onSeeAllCalls: (() -> Void)?
+
+    /// The people in a contact file someone opened, shown first. None is added until Add (IOS-07).
+    public internal(set) var fileCards: [ContactCard] = []
+
+    /// Reads a `.vcf` file opened from Files or the share sheet.
+    public func readFile(_ url: URL) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else {
+            notice = "Couldn't read that contact card."
+            return
+        }
+        fileCards = VCard.parse(data).map { $0.tidied() }
+        if fileCards.isEmpty { notice = "No contacts were found in that file." }
+    }
+
+    func dropFileCards() { fileCards = [] }
+
+    /// Adds the ones picked. Any that couldn't be saved stay on the sheet.
+    func addFileCards(_ picked: Set<UUID>) async {
+        var added = 0
+        for card in fileCards where picked.contains(card.id) {
+            guard await save(card, over: nil) != nil else { return }
+            added += 1
+            fileCards.removeAll { $0.id == card.id }
+        }
+        fileCards = []
+        notice = added == 1 ? "Added 1 contact." : "Added \(added) contacts."
+    }
+
+    /// The number a call goes to when a card has several (PPL-08 / GAP-31).
+    public func preferredPhone(for card: ContactCard) -> String? {
+        if let saved = card.preferredPhone, card.phoneNumbers.contains(saved) { return saved }
+        return card.phoneNumbers.first
+    }
+
+    /// Kept in the card itself, so it's sealed and goes when the card does.
+    public func rememberPhone(_ number: String, for card: ContactCard) async {
+        guard preferredPhone(for: card) != number, let current = cards.first(where: { $0.id == card.id }) else { return }
+        var changed = current
+        changed.preferredPhone = number
+        _ = await save(changed, over: current)
+    }
+
+    /// Likely duplicate contact pairs sharing a phone number (7+ digits), email, or full name (PPL-07).
+    public var duplicatePairs: [(keep: ContactCard, other: ContactCard)] {
+        // Index each identifier once. Comparing every pair blocks the list on a large import.
+        var pending: [String: ContactCard] = [:]
+        var paired = Set<UUID>()
+        var pairs: [(keep: ContactCard, other: ContactCard)] = []
+        for card in live {
+            var keys = card.phoneNumbers.map(ContactSearch.digits).filter { $0.count >= 7 }.map { "tel:" + $0 }
+            for email in card.emailAddresses {
+                let value = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !value.isEmpty { keys.append("email:" + value) }
+            }
+            if !card.givenName.isEmpty || !card.familyName.isEmpty || !card.nickname.isEmpty {
+                keys.append("name:" + card.name.lowercased())
+            }
+            if let earlier = keys.compactMap({ pending[$0] }).first(where: { !paired.contains($0.id) }) {
+                pairs.append((keep: earlier, other: card))
+                paired.insert(earlier.id)
+            } else {
+                for key in keys { pending[key] = card }
+            }
+        }
+        return pairs
+    }
 
     @ObservationIgnored private let vault: ContactVault?
     @ObservationIgnored public let directory: ContactsDirectory
@@ -88,7 +195,83 @@ public final class ContactsModel {
         }
     }
 
-    public var now: Date { clock() }
+    #if DEBUG
+    var homeSampleDate: Date?
+    private(set) var peopleFixture = false
+    private var pendingPage: String?
+    private var sampleSync = true
+
+    public func applyPeopleFixture(state: String, page: String?) {
+        guard !peopleFixture else { return }
+        peopleFixture = true
+        pendingPage = state == "sample" ? page : nil
+        if state == "empty" || state == "loading" {
+            cards = []
+            calls = []
+            phase = state == "empty" ? .ready : .loading
+            return
+        }
+        applyDebugSample()
+        refreshFailed = state == "failed"
+        if pendingPage == "person" || pendingPage == "edit" {
+            applyDebugCalls()
+            roomsForUsername = { $0 == "leo_marsh" ? ["sample-leo"] : [] }
+        }
+    }
+
+    enum SamplePage: Equatable {
+        case person(ContactCard), edit(ContactCard), settings
+    }
+
+    /// Reserve this launch for Home even before content setup supplies the address book.
+    /// The next routing pass presents the sheet once, without mounting People underneath.
+    public static func routeSampleSettings(page: String?, model: ContactsModel?, present: () -> Void) -> Bool {
+        guard page == "settings" else { return false }
+        if model?.takeSettingsPage() == true { present() }
+        return true
+    }
+
+    public func takeSettingsPage() -> Bool {
+        guard pendingPage == "settings" else { return false }
+        return takePeoplePage() == .settings
+    }
+
+    func takePeoplePage() -> SamplePage? {
+        defer { pendingPage = nil }
+        if pendingPage == "settings" { return .settings }
+        guard let leo = cards.first(where: { $0.username == "leo_marsh" }) else { return nil }
+        switch pendingPage {
+        case "person": return .person(leo)
+        case "edit": return .edit(leo)
+        default: return nil
+        }
+    }
+
+    /// Shared call records for Calls and the person detail fixture.
+    public func applyDebugCalls() {
+        let today = now
+        func date(_ days: Int, _ hour: Int, _ minute: Int) -> Date {
+            let day = calendar.date(byAdding: .day, value: -days, to: today) ?? today
+            return calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day) ?? day
+        }
+        calls = CallHistory(calls: [
+            CallRecord(id: UUID(), room: "sample-dana", name: "Dana Whitfield", direction: .incoming,
+                       startedAt: date(0, 8, 30), duration: 720),
+            CallRecord(id: UUID(), room: "sample-sam", name: "Sam Okafor", direction: .missed,
+                       startedAt: date(1, 18, 12), duration: nil),
+            CallRecord(id: UUID(), room: "sample-priya", name: "Priya Nair", direction: .missed,
+                       startedAt: date(4, 11, 15), duration: nil, missedWhileBusy: true),
+            CallRecord(id: UUID(), room: "sample-leo", name: "Leo Marsh", direction: .outgoing,
+                       startedAt: date(7, 13, 0), duration: 2460)
+        ]).calls
+    }
+    #endif
+    public var now: Date {
+        #if DEBUG
+        if let homeSampleDate { return homeSampleDate }
+        #endif
+        return clock()
+    }
 
     // MARK: What shows
 
@@ -118,6 +301,13 @@ public final class ContactsModel {
         return live.filter { $0.labels.contains { $0.caseInsensitiveCompare(label) == .orderedSame } }
     }
 
+    /// Filtering includes favorites in the label results, exactly once.
+    var peopleGroups: (favorites: [ContactCard], everyone: [ContactCard]) {
+        let ordered = shown.sorted { $0.shownName.localizedStandardCompare($1.shownName) == .orderedAscending }
+        guard label == nil else { return ([], ordered) }
+        return (ordered.filter(\.isFavourite), ordered.filter { !$0.isFavourite })
+    }
+
     public var isEmpty: Bool { live.isEmpty && unreadable == 0 }
 
     public var upcoming: [Birthdays.Upcoming] {
@@ -145,9 +335,17 @@ public final class ContactsModel {
         return max(0, Int(ceil(gone.timeIntervalSince(now) / 86_400)))
     }
 
+    /// The hold menu names the same caller shown on the tile. Never substitute another room.
+    public func homeCallback(in rooms: Set<String>) -> CallRecord? {
+        guard phase == .ready, canCall, onCallBack != nil, let call = calls.first,
+              rooms.contains(call.room) else { return nil }
+        return call
+    }
+
     /// What the home tile says when it's a glance.
     public var glance: ModuleGlance? {
         guard phase == .ready else { return nil }
+        if let call = calls.first { return ModuleGlance(lines: [call.name]) }
         if live.isEmpty { return ModuleGlance(lines: ["No contacts yet"], isQuiet: true) }
         var lines: [String] = []
         if let next = upcoming.first { lines.append(Birthdays.headline(next, in: calendar)) }
@@ -170,6 +368,10 @@ public final class ContactsModel {
     }
 
     public func load() async {
+        #if DEBUG
+        if peopleFixture { refreshFailed = false; return }
+        #endif
+        refreshFailed = false
         if let callLog { calls = await callLog.calls() }
         guard let vault else {
             phase = .failed
@@ -183,7 +385,8 @@ public final class ContactsModel {
             directory.update(cards)
             await purgeExpired()
         } catch {
-            phase = .failed
+            refreshFailed = !cards.isEmpty
+            phase = refreshFailed ? .ready : .failed
         }
         deviceAccess = device?.access ?? .denied
     }
@@ -264,7 +467,29 @@ public final class ContactsModel {
         var changed = card
         changed.deletedAt = now
         changed.isFavourite = false
-        if await save(changed, over: card) != nil { notice = "\(card.shownName) is in Recently deleted for 30 days." }
+        guard await save(changed, over: card) != nil else { return }
+        // A second deletion while the bar is up joins it, so one Undo puts all of them back.
+        let earlier = justDeleted.map { $0.earlier + [$0.card] } ?? []
+        let seconds = NoticeDuration.undo
+        let gone = JustDeleted(card: card, until: Date().addingTimeInterval(seconds), earlier: earlier)
+        justDeleted = gone
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            if self?.justDeleted == gone { self?.justDeleted = nil }
+        }
+    }
+
+    struct JustDeleted: Equatable {
+        let card: ContactCard
+        let until: Date
+        var earlier: [ContactCard] = []
+    }
+
+    /// Puts back what was just deleted, a favorite included.
+    func undoDelete() async {
+        guard let gone = justDeleted else { return }
+        justDeleted = nil
+        for card in gone.earlier + [gone.card] { await restore(card) }
     }
 
     public func restore(_ card: ContactCard) async {
@@ -295,7 +520,10 @@ public final class ContactsModel {
         var gone = other
         gone.deletedAt = now
         gone.isFavourite = false
-        await save(gone, over: other)
+        guard await save(gone, over: other) != nil else {
+            notice = "The details were combined, but both cards are still here. Try merging again."
+            return nil
+        }
         notice = "Merged. The other card is in Recently deleted."
         return saved
     }
@@ -313,6 +541,13 @@ public final class ContactsModel {
     /// Links a card to a handle, by hand, once the directory says there's a profile there. The server learns
     /// only that this handle was looked up, as it does when anyone opens a profile (section 3).
     public func link(_ card: ContactCard, to typed: String) async -> LinkResult {
+        let result = await linkedDraft(card, to: typed)
+        guard case .linked(let changed) = result else { return result }
+        guard let saved = await save(changed, over: card) else { return .unavailable }
+        return .linked(saved)
+    }
+
+    func linkedDraft(_ card: ContactCard, to typed: String) async -> LinkResult {
         guard let handle = ContactCard.normalizedHandle(typed) else { return .notAHandle }
         if let profiles {
             do {
@@ -323,8 +558,7 @@ public final class ContactsModel {
         }
         var changed = card
         changed.username = handle
-        guard let saved = await save(changed, over: card) else { return .unavailable }
-        return .linked(saved)
+        return .linked(changed)
     }
 
     public func unlink(_ card: ContactCard) async {
@@ -402,6 +636,9 @@ public final class ContactsModel {
 
     /// With two-way sync on: brings in what changed on the iPhone. Writing the other way happens on each save.
     public func syncWithDevice() async {
+        #if DEBUG
+        if peopleFixture { return }
+        #endif
         guard twoWaySync, device?.access == .full || device?.access == .limited else { return }
         let updates = await pendingUpdates()
         guard !updates.isEmpty else { return }

@@ -72,11 +72,27 @@ public final class ListenController {
         }
     }
 
+    #if DEBUG
+    @ObservationIgnored private var startedAt: ContinuousClock.Instant?
+    private(set) var firstWordDelay: Duration?
+    private(set) var previewTimes: (Int, Int)?
+
+    /// An isolated controller with no engine calls, audio focus or position writes.
+    func stageSample(_ track: ListenTrack, waiting: [ListenTrack], word: Int) {
+        current = track
+        queue = waiting
+        sentence = track.script.index(at: track.startOffset)
+        spoken = word
+        speed = 1.25
+        previewTimes = (252, 460)
+    }
+    #endif
+
     private let engine: any SpeechEngine
     private var restartOnResume = false
     private var playsStandalone = false
     /// The silence where a heading or running head was skipped, before the next sentence starts.
-    private var gap: Task<Void, Never>?
+    var gap: Task<Void, Never>?
     static let skippedPause = Duration.milliseconds(450)
 
     public init(engine: any SpeechEngine) {
@@ -84,6 +100,14 @@ public final class ListenController {
         engine.onFinish = { [weak self] in self?.sentenceFinished() }
         engine.onWord = { [weak self] offset in
             guard let self, self.current != nil, !self.isPaused else { return }
+            #if DEBUG
+            if let start = self.startedAt {
+                self.startedAt = nil
+                let elapsed = start.duration(to: .now)
+                self.firstWordDelay = elapsed
+                print("Listen request to first word: \(elapsed)")
+            }
+            #endif
             self.spoken = offset
             self.publishSummary(updateSystem: false)
         }
@@ -103,6 +127,10 @@ public final class ListenController {
     /// Whatever was playing stops, its place saved, and the queue stays, as when one track replaces another.
     public func open(_ id: UUID, title: String) -> Opening {
         if current != nil { stopCurrent() }
+        #if DEBUG
+        firstWordDelay = nil
+        startedAt = .now
+        #endif
         let opening = Opening(id: id, title: title)
         self.opening = opening
         engine.warmUp(speakingSoon: true)
@@ -117,7 +145,12 @@ public final class ListenController {
 
     /// What was opened has nothing to read, so the bar goes again.
     public func cancel(_ opened: Opening) {
-        if opening == opened { opening = nil }
+        if opening == opened {
+            opening = nil
+            #if DEBUG
+            startedAt = nil
+            #endif
+        }
     }
 
     /// Loads the voice ahead of time, for when Listen is likely soon.
@@ -126,7 +159,10 @@ public final class ListenController {
     }
 
     public var progress: Double {
-        current?.script.progress(at: sentence, spoken: spoken) ?? 0
+        #if DEBUG
+        if let (elapsed, remaining) = previewTimes { return Double(elapsed) / Double(elapsed + remaining) }
+        #endif
+        return current?.script.progress(at: sentence, spoken: spoken) ?? 0
     }
 
     public func play(_ track: ListenTrack) {
@@ -148,7 +184,22 @@ public final class ListenController {
         speakCurrent()
     }
 
+    /// Plays one that was waiting now. The others keep their order.
+    public func playQueued(at index: Int) {
+        guard queue.indices.contains(index) else { return }
+        play(queue.remove(at: index))
+    }
+
+    public func removeQueued(at index: Int) {
+        guard queue.indices.contains(index) else { return }
+        queue.remove(at: index)
+        publishSummary()
+    }
+
     public func enqueue(_ track: ListenTrack) {
+        // Explicitly adding Up next while an article plays joins the queue.
+        // An untouched standalone article still leaves an old queue alone.
+        playsStandalone = false
         queue.append(track)
         if current == nil, opening == nil {
             advanceQueue()
@@ -223,6 +274,9 @@ public final class ListenController {
     }
 
     private func stopCurrent(report: Bool = true) {
+        #if DEBUG
+        startedAt = nil
+        #endif
         gap?.cancel()
         gap = nil
         engine.stop()
@@ -251,6 +305,8 @@ public final class ListenController {
     }
 
     // A setting only reaches the engine with a new utterance, so the sentence restarts.
+    func voiceChanged() { settingChanged() }
+
     private func settingChanged() {
         guard current != nil else { return }
         if isPaused { restartOnResume = true } else { speakCurrent() }

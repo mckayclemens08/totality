@@ -1605,3 +1605,29 @@ test('a password alone is refused once two-factor is on (docs/two-factor-securit
   assert.ok(accountFrom(on, token({ aal: 'aal2' })))
   for (const bad of [token({ aal: 'aal1' }), token({}), token(null), 'not-a-token', undefined]) assert.equal(accountFrom(on, bad), null, String(bad))
 })
+
+test('admin mailbox deletion removes box and name reservation with explicit ack (GAP-05)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'totality-mail-del-'))
+  const secret = 'e'.repeat(32)
+  const mailbox = randomUUID()
+  const boxes = new Mailboxes(dir)
+  const arrivals = new Arrivals({
+    secret: 'arrive-secret',
+    checkSignIn: async () => null,
+    checkSpam: async () => ({ spam: false }),
+    mailboxes: boxes,
+    deletionSecret: secret,
+  })
+  try {
+    await boxes.publish('alice', mailbox, Buffer.from('pub-key-bytes'))
+    await boxes.add(mailbox, randomUUID(), Buffer.from('sealed-mail'))
+    assert.equal((await arrivals.respond('DELETE', `/mail/admin/mailboxes/${mailbox}`, 'Bearer wrong')).status, 401)
+    const ok = await arrivals.respond('DELETE', `/mail/admin/mailboxes/${mailbox}`, `Bearer ${secret}`)
+    assert.equal(ok.status, 200)
+    assert.deepEqual(JSON.parse(ok.body.toString('utf8')), { deleted: true, store: 'mailbox', account: mailbox })
+    assert.equal(await boxes.recipient('alice'), null)
+    assert.equal(await boxes.hasKey(mailbox), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

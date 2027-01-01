@@ -23,11 +23,11 @@ function fakeApple(answers = {}) {
   return { sent, apns: new APNs({ key: privateKey, keyId: 'KEY1234567', teamId: 'TEAM123456', topic: 'app.totality.ios', request }) }
 }
 
-async function newGate({ answers, clock, pushGate, refuseUnstamped, alertSecret, callSecret } = {}) {
+async function newGate({ answers, clock, pushGate, previousPushGate, refuseUnstamped, alertSecret, callSecret, deletionSecret } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'totality-push-'))
   const store = new PushStore(root, { clock })
   const apple = fakeApple(answers)
-  const gate = new PushGate({ checkSignIn: async (token) => signIns.get(token) ?? null, store, apns: apple.apns, ...(clock ? { clock } : {}), ...(pushGate ? { pushGate } : {}), ...(refuseUnstamped ? { refuseUnstamped } : {}), ...(alertSecret ? { alertSecret } : {}), ...(callSecret ? { callSecret } : {}) })
+  const gate = new PushGate({ checkSignIn: async (token) => signIns.get(token) ?? null, store, apns: apple.apns, ...(clock ? { clock } : {}), ...(pushGate ? { pushGate } : {}), ...(previousPushGate ? { previousPushGate } : {}), ...(refuseUnstamped ? { refuseUnstamped } : {}), ...(alertSecret ? { alertSecret } : {}), ...(callSecret ? { callSecret } : {}), ...(deletionSecret ? { deletionSecret } : {}) })
   return { root, store, gate, sent: apple.sent }
 }
 
@@ -421,7 +421,7 @@ describe('the Matrix push gateway', () => {
     assert.deepEqual(sent.map((s) => [s.token, s.host]), [[phone(1), 'api.sandbox.push.apple.com']])
     assert.deepEqual(JSON.parse(sent[0].body), JSON.parse(WAKE))
     const health = JSON.parse((await call(gate, '/push/health', { method: 'GET', token: null })).body)
-    assert.deepEqual(health.matrix, { received: 3, woken: 1, rejected: 2, stamped: 0, unstamped: 0, forged: 0, apnsSent: 1, apnsFailed: 0 })
+    assert.deepEqual(health.matrix, { received: 3, woken: 1, rejected: 2, stamped: 0, old: 0, unstamped: 0, forged: 0, apnsSent: 1, apnsFailed: 0 })
     // Public health never reveals server settings (S24).
     assert.equal('persistentNameKey' in health, false)
     assert.equal('refuseUnstamped' in health, false)
@@ -581,7 +581,58 @@ describe('alerts to the owner', () => {
     assert.equal((await call(gate, '/push/alert', { token: alertSecret, body: alert })).status, 200)
     assert.deepEqual(sent.map((one) => one.token), [phone(1)])
     assert.equal(JSON.parse(sent[0].body).aps.alert.title, 'Mail is down')
+    assert.equal(JSON.parse(sent[0].body)['totality.open'], 'activity')
     assert.equal(sent[0].headers['apns-push-type'], 'alert')
+  })
+
+  test('ordinary push device registration echoes its random UUID as recipient in Matrix alerts', async () => {
+    const pushGate = 'g'.repeat(32)
+    const { gate, sent } = await newGate({ pushGate })
+    const reg = randomUUID()
+    assert.equal((await call(gate, '/push/device', { body: { token: phone(3), sandbox: false, visible: true, registration: reg } })).status, 204)
+    const room = '!abc123:usetotality.com'
+    const event = '$evt123:usetotality.com'
+    const reply = await call(gate, MATRIX_NOTIFY, {
+      token: null,
+      body: {
+        notification: {
+          room_id: room,
+          event_id: event,
+          devices: [{ app_id: 'app.totality.ios', pushkey: phone(3), data: { totality_gate: pushGate } }],
+        },
+      },
+    })
+    assert.equal(reply.status, 200)
+    assert.equal(sent.length, 1)
+    assert.equal(JSON.parse(sent[0].body).recipient, reg)
+  })
+
+  test('previous gate key wakes silently without counting as forged; unknown stamp wakes nothing and counts as forged', async () => {
+    const pushGate = 'n'.repeat(32)
+    const previousPushGate = 'p'.repeat(32)
+    const { gate, sent } = await newGate({ pushGate, previousPushGate })
+    await call(gate, '/push/device', { body: { token: phone(4), sandbox: false, visible: true } })
+    const room = '!rot123:usetotality.com'
+    const event = '$evrot:usetotality.com'
+    await call(gate, MATRIX_NOTIFY, {
+      token: null,
+      body: { notification: { room_id: room, event_id: event, devices: [{ app_id: 'app.totality.ios', pushkey: phone(4), data: { totality_gate: previousPushGate } }] } },
+    })
+    await gate.waking
+    assert.equal(gate.matrixStats.old, 1)
+    assert.equal(gate.matrixStats.forged, 0)
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].headers['apns-push-type'], 'background')
+
+    await call(gate, MATRIX_NOTIFY, {
+      token: null,
+      body: { notification: { room_id: room, event_id: event, devices: [{ app_id: 'app.totality.ios', pushkey: phone(4), data: { totality_gate: 'x'.repeat(32) } }] } },
+    })
+    await gate.waking
+    const health = JSON.parse((await call(gate, '/push/health', { method: 'GET', token: null })).body)
+    assert.equal(health.matrix.forged, 1)
+    assert.equal(health.matrix.old, 1)
+    assert.equal(sent.length, 1)
   })
 
   test('it says so when nothing could be sent', async () => {
@@ -715,4 +766,21 @@ describe('calls', () => {
     assert.deepEqual((await store.devices(DANA.id, 'calls')).map((d) => d.token), [phone(3)])
     assert.deepEqual((await new PushStore(root).devices(DANA.id, 'calls')).map((d) => d.token), [phone(3)])
   })
+})
+
+test('admin account deletion removes devices, call tokens, names, and gmail links with explicit ack (GAP-05)', async () => {
+  const secret = 'q'.repeat(32)
+  const registration = randomUUID()
+  const { root, gate, store } = await newGate({ deletionSecret: secret })
+  await call(gate, '/push/device', { token: 'token-dana', body: { token: phone(1), sandbox: true } })
+  await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: true, registration } })
+  await store.link('gmail-hash-1', DANA.id)
+  assert.equal((await gate.respond({ method: 'DELETE', path: `/push/admin/accounts/${DANA.id}`, headers: { authorization: 'Bearer wrong' } })).status, 401)
+  const ok = await gate.respond({ method: 'DELETE', path: `/push/admin/accounts/${DANA.id}`, headers: { authorization: `Bearer ${secret}` } })
+  assert.equal(ok.status, 200)
+  assert.deepEqual(JSON.parse(ok.body.toString('utf8')), { deleted: true, store: 'push_tokens', account: DANA.id })
+  const reloaded = new PushStore(root)
+  assert.deepEqual(await reloaded.devices(DANA.id, 'devices'), [])
+  assert.deepEqual(await reloaded.devices(DANA.id, 'calls'), [])
+  assert.deepEqual(await reloaded.linked('gmail-hash-1'), [])
 })

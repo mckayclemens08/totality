@@ -78,3 +78,26 @@ extension String {
     /// "Today", from "today", for a relative date at the start of a line.
     var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }
+
+extension HealthClock {
+    /// "7:12", for a tile.
+    static func hoursMinutes(_ seconds: TimeInterval) -> String {
+        let minutes = Int((seconds / 60).rounded())
+        return String(format: "%d:%02d", minutes / 60, minutes % 60)
+    }
+}
+
+/// "Deleted “Granola” · Undo · 5s", while a food of the person's own can still be kept.
+struct ForgetFoodBar: View {
+    let model: HealthModel
+
+    var body: some View {
+        if model.held.message != nil {
+            HeldUndoBar(model.held)
+                .padding(.horizontal, Space.s4)
+        } else if let pending = model.forgetting {
+            UndoBar("Deleted “\(pending.food.name)”", until: pending.until) { model.undoForget() }
+                .padding(.horizontal, Space.s4)
+        }
+    }
+}

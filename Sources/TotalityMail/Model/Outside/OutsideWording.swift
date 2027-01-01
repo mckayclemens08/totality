@@ -90,12 +90,20 @@ public enum OutsideWording {
         case .problem(let problem): self.problem(problem, provider: provider)
         case .tooMany: "You can add up to \(OutsideAccountLimits.most) outside accounts for now."
         case .alreadyAdded: "That account is already added."
-        case .notFound: "This account's sign-in isn't on this device. Remove it and add it again."
+        case .notFound: provider.signsInWithGoogle
+            ? "Choose Sign in again in Outside Accounts."
+            : "This account's sign-in isn't on this device."
         case .unavailable: "This device can't keep sign-ins until Mail has opened with your content key."
         case .cancelled: ""
         case .notSetUp: "Google sign-in isn't set up in this version of Totality yet."
         case .differentAccount: "That was a different Google account. Sign in with the one you're changing."
         }
+    }
+
+    /// For an account that worked before: its app password was taken back or changed. Nil for anything else.
+    static func signedOut(_ error: OutsideAccountError, provider: OutsideProvider) -> String? {
+        guard !provider.signsInWithGoogle, error == .problem(.wrongPassword) || error == .problem(.expired) else { return nil }
+        return "\(provider.name)'s app password no longer works. Choose Sign in again in Outside Accounts."
     }
 
     public static func problem(_ problem: OutsideMailProblem, provider: OutsideProvider) -> String {
@@ -107,7 +115,9 @@ public enum OutsideWording {
         case .notAllowed: provider.signsInWithGoogle
             ? "Google wasn't given permission. Try again and leave Totality's box ticked on Google's page."
             : "\(provider.name) didn't allow it."
-        case .expired: "\(provider.name)'s sign-in no longer works. Remove the account and add it again."
+        case .expired: provider.signsInWithGoogle
+            ? "Gmail's sign-in no longer works. Choose Sign in again in Outside Accounts."
+            : "\(provider.name)'s app password no longer works. Choose Sign in again in Outside Accounts."
         case .needsAppPassword: "That looks like your \(provider.keeper) account password. \(provider.name) needs an app password made for Totality."
         case .refused(let said): said.isEmpty ? "\(provider.name) turned the sign-in down." : "\(provider.name) said: \(said)"
         case .unexpected: "\(provider.name) answered in a way Totality didn't expect. Try again later."

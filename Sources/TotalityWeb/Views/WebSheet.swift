@@ -12,10 +12,11 @@ struct WebSheet<Content: View>: View {
             ModuleHeader(title, backTitle: "Close", onBack: onClose)
                 .keyboardShortcut(.cancelAction)
             .padding(.horizontal, Space.s4)
-            .padding(.top, Space.s2)
+            .headerTop()
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Backdrop())
+        .sheetFitsContent()
         #if os(macOS)
         .frame(minWidth: Space.s8 * 8, minHeight: Space.s8 * 8)
         #endif

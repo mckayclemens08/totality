@@ -62,6 +62,12 @@ extension AccountKeyStore: ListableKeyStore {
 extension ContentRootKey {
     static let keyStoreName = "content-root-key"
 
+    /// Reads an already-saved root key without creating one. Used for early snapshot reads alongside `followAccount`.
+    public static func loadExisting(in store: any KeyStore) throws -> ContentRootKey? {
+        guard let stored = try store.load(keyStoreName) else { return nil }
+        return try ContentRootKey(bytes: stored)
+    }
+
     /// Only creates a key on a true first run. A read error, or sealed data with no key to open it,
     /// stops here: a new root would sit beside the old data and split the person's content in two.
     /// Every module's storage has to be counted. A key is only safe to create when nothing anywhere
@@ -82,10 +88,12 @@ extension ContentRootKey {
 }
 
 /// Secrets stay on this device: they are excluded from iCloud Keychain and device backups, and
-/// need the device to be unlocked (or, for Messages, to have been unlocked once since it started).
+/// need the device to be unlocked (or, for Messages, to have been unlocked once since it started). The one
+/// exception is a store made with `synced`, which only the recovery key uses.
 public struct KeychainKeyStore: KeyStore {
     private let service: String
     private let afterFirstUnlock: Bool
+    private let synced: Bool
 
     /// `afterFirstUnlock` lets items be read while the phone is locked, once it has been unlocked since it
     /// started. Only Messages asks for it, so its notification extension can open a new message on the
@@ -93,12 +101,25 @@ public struct KeychainKeyStore: KeyStore {
     public init(service: String = "app.totality.keys", afterFirstUnlock: Bool = false) {
         self.service = service
         self.afterFirstUnlock = afterFirstUnlock
+        synced = false
+    }
+
+    /// Items that iCloud Keychain carries to the person's other devices, when they have it on. Apple encrypts it
+    /// end to end. When it's off they stay on this device. The app can't tell which, so it never says they synced.
+    public init(syncedService service: String) {
+        self.service = service
+        afterFirstUnlock = false
+        synced = true
+    }
+
+    private var accessible: CFString {
+        if synced { return kSecAttrAccessibleWhenUnlocked }
+        return afterFirstUnlock ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleWhenUnlockedThisDeviceOnly
     }
 
     /// Gives an item saved before this store's accessibility changed the new one. Only that attribute is
     /// changed, never the value, so a session another process just refreshed isn't written back stale.
     public func reprotect(_ name: String) throws {
-        let accessible = afterFirstUnlock ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         let status = SecItemUpdate(query(name) as CFDictionary, [kSecAttrAccessible as String: accessible] as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw KeyStoreError.unexpectedStatus(status) }
     }
@@ -109,6 +130,7 @@ public struct KeychainKeyStore: KeyStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: name,
             kSecUseDataProtectionKeychain as String: true,
+            kSecAttrSynchronizable as String: synced,
         ]
     }
 
@@ -126,7 +148,6 @@ public struct KeychainKeyStore: KeyStore {
     /// Replaces the item in place, or adds it when there's none. Never deletes first: a crash or a lock
     /// between a delete and an add would lose the only copy of a key or a sign-in.
     public func save(_ data: Data, as name: String) throws {
-        let accessible = afterFirstUnlock ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         try Self.upsert(
             update: {
                 let changes: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: accessible]
@@ -168,6 +189,7 @@ extension KeychainKeyStore: ListableKeyStore {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecUseDataProtectionKeychain as String: true,
+            kSecAttrSynchronizable as String: synced,
             kSecReturnAttributes as String: true,
             kSecMatchLimit as String: kSecMatchLimitAll,
         ]

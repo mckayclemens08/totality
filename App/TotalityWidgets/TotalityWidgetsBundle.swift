@@ -7,6 +7,7 @@ struct TotalityWidgetsBundle: WidgetBundle {
         CountsWidget()
         ListWidget()
         HikeLiveActivity()
+        FocusLiveActivity()
         if #available(iOS 26, *) { ClockTimerLiveActivity() }
     }
 }

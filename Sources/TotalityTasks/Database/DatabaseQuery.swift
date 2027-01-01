@@ -100,6 +100,13 @@ public enum DatabaseQuery {
         return out
     }
 
+    /// The rows none of these dates places, so Calendar and Timeline can list them instead.
+    public static func undated(_ rows: [DBRow], by properties: [DBProperty?]) -> [DBRow] {
+        rows.filter { row in
+            !properties.compactMap { $0 }.contains { property in row.value(property).flatMap { DBDay.parse($0) } != nil }
+        }
+    }
+
     public struct Span: Identifiable, Equatable, Sendable {
         public let row: DBRow
         public let start: String

@@ -39,7 +39,14 @@ final class FakeService: MessagesService, @unchecked Sendable {
         onChange(now)
     }
 
-    func observeConnection(_ onChange: @escaping @Sendable (Connection) -> Void) { onChange(initialConnection) }
+    private var onConnection: (@Sendable (Connection) -> Void)?
+    func observeConnection(_ onChange: @escaping @Sendable (Connection) -> Void) {
+        lock.withLock { onConnection = onChange }
+        onChange(initialConnection)
+    }
+    func connectionBecame(_ state: Connection) { lock.withLock { onConnection }?(state) }
+    /// Shapes each chat as it's opened.
+    var onOpen: (@Sendable (FakeChannel) -> Void)?
 
     func accept(_ chat: String) async throws {
         record("accept \(chat)")
@@ -78,6 +85,7 @@ final class FakeService: MessagesService, @unchecked Sendable {
     func openChat(_ chat: String) async throws -> any ChatChannel {
         let channel = FakeChannel()
         channel.composerStore = composerStore
+        onOpen?(channel)
         lock.withLock { openedChannels.append(channel) }
         return channel
     }
@@ -95,7 +103,9 @@ final class FakeService: MessagesService, @unchecked Sendable {
         return "!group"
     }
 
+    var refuseBlock = false
     func block(person: String, leaving chat: String?) async throws {
+        if refuseBlock { throw MessagesError.offline }
         record("block \(person) \(chat ?? "-")")
         lock.withLock { blockedList.append(person) }
         if let chat { update { $0.removeAll { $0.id == chat } } }
@@ -107,6 +117,21 @@ final class FakeService: MessagesService, @unchecked Sendable {
         record("unblock \(person)")
         lock.withLock { blockedList.removeAll { $0 == person } }
     }
+
+    var searchHits: [MessageSearchResult] = []
+    var searchPages: [Int: MessageSearchPage] = [:]
+    func searchMessagePage(_ query: String, throughPage: Int) async -> MessageSearchPage {
+        if let page = searchPages[throughPage] {
+            record("page \(throughPage) \(query)")
+            return page
+        }
+        return MessageSearchPage(results: await searchMessageContent(query))
+    }
+    func searchMessageContent(_ query: String) async -> [MessageSearchResult] {
+        record("search " + query)
+        return searchHits
+    }
+    func markChatRead(_ chat: String) async { record("read " + chat) }
 
     func leave(_ chat: String) async throws {
         record("leave \(chat)")
@@ -138,12 +163,19 @@ final class FakeService: MessagesService, @unchecked Sendable {
     }
 }
 
-final class FakeChannel: ChatChannel, @unchecked Sendable {
+final class FakeChannel: ChatChannel, ChatChunkTransport, @unchecked Sendable {
+    var chunkAction: (@Sendable (Data) async throws -> String)?
+    func uploadSealedChunk(_ bytes: Data) async throws -> String {
+        guard let chunkAction else { throw MessagesError.offline }
+        return try await chunkAction(bytes)
+    }
     var composerStore: ComposerStore?
+    private(set) var uploadIDs: [UUID] = []
     var uploadAction: (@Sendable (ComposerUpload) async throws -> Void)?
     var sendError: MessagesError?
-    func upload(_ attachment: ComposerUpload, replyingTo: String?,
+    func upload(_ attachment: ComposerUpload, uploadID: UUID, replyingTo: String?,
                 progress: @escaping @Sendable (Double) -> Void) async throws {
+        lock.withLock { uploadIDs.append(uploadID) }
         progress(0.5)
         if case .file(_, let name, _) = attachment { lock.withLock { uploaded.append(name) } }
         try await uploadAction?(attachment)
@@ -173,7 +205,31 @@ final class FakeChannel: ChatChannel, @unchecked Sendable {
     var failOnceEvents = false
     var failPhotoCopyFetch = false
     private(set) var photoCopyFetches: [String] = []
+    var roster: [ChatMember] = []
+    var promotion: (@Sendable (String, Bool) throws -> Void)?
+    func members() async throws -> [ChatMember] { roster }
+    func setAdmin(_ person: String, to isAdmin: Bool) async throws {
+        guard let promotion else { throw MessagesError.offline }
+        try promotion(person, isAdmin)
+    }
     var startingSetting = DisappearingState.off
+    private var pinEvents: [ChannelPins.Event] = []
+    private var pinObserver: (@Sendable () -> Void)?
+    func observePins(_ refresh: @escaping @Sendable () -> Void) {
+        lock.withLock { pinObserver = refresh }
+    }
+    func loadPins() async throws -> ChannelPins {
+        lock.withLock { ChannelPins(events: pinEvents, creators: [], manageLevel: 0, canManage: true, ordinaryChat: !isManaged) }
+    }
+    func setPin(_ target: String, pinned: Bool) async throws {
+        if pinned && failSending { throw MessagesError.offline }
+        let body = try ChannelPins.body(target: target, pinned: pinned)
+        let notify = lock.withLock {
+            pinEvents.append(.change(sender: "test_account2", body: body))
+            return pinObserver
+        }
+        notify?()
+    }
     var startingMessages: [ChatMessage] = []
     var appointmentResults: [String: AppointmentMessageLookup] = [:]
     private(set) var requestedAppointments: [String] = []
@@ -415,6 +471,20 @@ private final class RecordingPhotoSaver: PhotoCopySaver {
     let seen = ChatMessage.markingSeen(messages, readUpTo: 1)
     #expect(seen.map(\.seen) == [true, false, false])
     #expect(ChatMessage.markingSeen(messages, readUpTo: nil).allSatisfy { !$0.seen })
+    #expect(ChatMessage.markingSeen(messages, readUpTo: 1, at: jan1).map(\.readAt) == [jan1, nil, nil])
+}
+
+@Test func typingFollowsTheOldSwitchUntilItsSetByItself() throws {
+    let suite = "typing-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let mira = "@mira:x"
+    #expect(MessagesPreferences.shareTyping(defaults, user: mira))
+    MessagesPreferences.setShareReadAndTyping(false, defaults, user: mira)
+    #expect(!MessagesPreferences.shareTyping(defaults, user: mira), "someone who turned both off stays hidden after updating")
+    MessagesPreferences.setShareTyping(true, defaults, user: mira)
+    #expect(MessagesPreferences.shareTyping(defaults, user: mira))
+    #expect(!MessagesPreferences.shareReadAndTyping(defaults, user: mira), "receipts stay as they were")
 }
 
 @Test func chatsSortNewestFirstWithQuietOnesLast() {
@@ -428,8 +498,8 @@ private final class RecordingPhotoSaver: PhotoCopySaver {
 
 // MARK: Stores on the device
 
-@Test func storesLiveInAFolderPerAccount() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+@Test(ScratchFolder()) func storesLiveInAFolderPerAccount() throws {
+    let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let one = try MessagesStorePaths(account: mckay, support: root.appendingPathComponent("support"), caches: root.appendingPathComponent("caches"))
     let two = try MessagesStorePaths(account: test, support: root.appendingPathComponent("support"), caches: root.appendingPathComponent("caches"))
@@ -440,8 +510,8 @@ private final class RecordingPhotoSaver: PhotoCopySaver {
     }
 }
 
-@Test func aStoreWithoutItsKeyStartsAgain() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+@Test(ScratchFolder()) func aStoreWithoutItsKeyStartsAgain() throws {
+    let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let paths = try MessagesStorePaths(account: mckay, support: root.appendingPathComponent("s"), caches: root.appendingPathComponent("c"))
     let keys = MemoryKeys()
@@ -461,8 +531,8 @@ private final class RecordingPhotoSaver: PhotoCopySaver {
     #expect(try keys.load(secrets.sessionName) == nil)
 }
 
-@Test func aReinstallDropsTheOldSession() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+@Test(ScratchFolder()) func aReinstallDropsTheOldSession() throws {
+    let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let paths = try MessagesStorePaths(account: mckay, support: root.appendingPathComponent("s"), caches: root.appendingPathComponent("c"))
     let keys = MemoryKeys()
@@ -490,6 +560,28 @@ private final class RecordingPhotoSaver: PhotoCopySaver {
     #expect(await model.takeContactDraft(in: "!studio") == nil)
 }
 
+
+@MainActor
+@Test func homeReadsOnlyVisibleChatsWithCurrentPrivacySetting() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    ChatPlacement.setArchived("!archived", true, defaults)
+    let service = FakeService(account: mckay, user: "mckay_clemens", chats: [
+        ChatSummary(id: "!unread", title: "Ana", unread: 3),
+        ChatSummary(id: "!archived", title: "Book club", unread: 1),
+        ChatSummary(id: "!read", title: "Priya"),
+        ChatSummary(id: "!invite", title: "Hiking", isRequest: true, unread: 1)
+    ])
+    let model = MessagesModel(account: { mckay }, connector: { _ in service }, defaults: defaults)
+    #expect(await model.markAllReadFromHome() == false)
+    await model.connect()
+    await settle()
+    model.setShareReadAndTyping(false)
+    #expect(await model.markAllReadFromHome())
+    #expect(service.openedChannels.map(\.receipts) == [[false]])
+    #expect(model.requests.map(\.id) == ["!invite"])
+}
 
 @MainActor
 @Test func requestsAndChatsAreKeptApart() async {
@@ -592,6 +684,37 @@ func pinningAndArchiving() {
     #expect(ChatPlacement.pinned(defaults) == ["!b"], "archiving unpins")
     #expect(arranged.main.map(\.id) == ["!b", "!c"], "an unmuted archived chat with news comes back")
     #expect(arranged.archived.map(\.id) == ["!a", "!d"])
+}
+
+@MainActor
+@Test("Two accounts sharing a room keep independent pins and archives (ACC-15)")
+func placementIsolatedPerAccount() {
+    let suiteA = "placement.a.\(UUID())"
+    let suiteB = "placement.b.\(UUID())"
+    let defaultsA = UserDefaults(suiteName: suiteA)!
+    let defaultsB = UserDefaults(suiteName: suiteB)!
+    defer {
+        defaultsA.removePersistentDomain(forName: suiteA)
+        defaultsB.removePersistentDomain(forName: suiteB)
+    }
+    let sharedRoom = "!shared-room:usetotality.com"
+    let chat = ChatSummary(id: sharedRoom, title: "Shared")
+
+    ChatPlacement.setPinned(sharedRoom, true, defaultsA)
+    ChatPlacement.setArchived(sharedRoom, true, defaultsB)
+
+    #expect(ChatPlacement.pinned(defaultsA) == [sharedRoom])
+    #expect(ChatPlacement.archived(defaultsA).isEmpty)
+    #expect(ChatPlacement.pinned(defaultsB).isEmpty)
+    #expect(ChatPlacement.archived(defaultsB) == [sharedRoom])
+
+    let model = MessagesModel(account: { mckay }, connector: nil, defaults: defaultsA)
+    model.applySavedChats([chat], archived: ChatPlacement.archived(defaultsA))
+    #expect(model.visibleChats(archived: ChatPlacement.archived(defaultsA)).map(\.id) == [sharedRoom])
+
+    model.placementDefaults = defaultsB
+    #expect(model.glance.lines.contains("Shared") == false)
+    #expect(model.visibleChats(archived: ChatPlacement.archived(model.placementDefaults)).isEmpty)
 }
 
 @MainActor
@@ -1433,8 +1556,8 @@ private let ana = PublicProfile(username: "ana_ruiz", displayName: "Ana Ruiz", b
 }
 
 @MainActor
-@Test func savedProfilesComeBackForTheSameAccountOnly() async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+@Test(ScratchFolder()) func savedProfilesComeBackForTheSameAccountOnly() async throws {
+    let folder = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
     let file = folder.appendingPathComponent("people.json")
@@ -1454,8 +1577,8 @@ private let ana = PublicProfile(username: "ana_ruiz", displayName: "Ana Ruiz", b
 }
 
 @MainActor
-@Test func aTamperedSaveDropsItsBadPhotoAndBadHandles() async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+@Test(ScratchFolder()) func aTamperedSaveDropsItsBadPhotoAndBadHandles() async throws {
+    let folder = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
     let file = folder.appendingPathComponent("people.json")
@@ -1674,7 +1797,11 @@ private final class FakePrivacy: MessagePrivacyService, @unchecked Sendable {
     }
     func sendRequest(to username: String) async throws { record("ask \(username)") }
     func incoming() async throws -> [MessageRequest] { waiting }
-    func answer(_ username: String, accept: Bool) async throws { record("\(accept ? "accept" : "decline") \(username)") }
+    var failAnswer = false
+    func answer(_ username: String, accept: Bool) async throws {
+        if failAnswer { throw MessagesError.offline }
+        record("\(accept ? "accept" : "decline") \(username)")
+    }
     func accepted() async throws -> [String] { acceptedNames }
 }
 
@@ -1687,6 +1814,21 @@ private func privacyModel(_ privacy: FakePrivacy, chats: [ChatSummary] = []) asy
     await settle()
     return (model, service)
 }
+
+#if DEBUG
+@MainActor
+@Test func sampleSettingsStayLocalWhenPrivacyServiceIsConnected() async {
+    let privacy = FakePrivacy()
+    let model = MessagesModel(account: { nil }, connector: nil)
+    model.privacy = privacy
+    model.applyDebugSample(page: "settings")
+    await model.loadPrivacy()
+    #expect(model.reach == .followers)
+    await model.setReach(.friends)
+    #expect(model.reach == .friends)
+    #expect(privacy.reachValue == .anyone && privacy.actions.isEmpty)
+}
+#endif
 
 @MainActor
 @Test func someoneWhoseSettingLeavesYouOutIsOfferedARequestNotAChat() async {
@@ -1799,6 +1941,56 @@ private func privacyModel(_ privacy: FakePrivacy, chats: [ChatSummary] = []) asy
     await model.decline(model.messageRequests[0])
     #expect(privacy.actions == ["accept ana_ruiz", "decline mckay_test"])
     #expect(model.messageRequests.isEmpty)
+}
+
+/// Block on a request reaches Messages, Social and Mail before the request goes, and a failure anywhere keeps it.
+@MainActor
+@Test func blockingARequestBlocksThePersonEverywhereOrKeepsTheRequest() async {
+    final class List: BlockList {
+        var extended: [String] = []
+        var fails = false
+        func names() -> [String] { [] }
+        func block(_ name: String, by account: String) { Issue.record("That's the path from Social.") }
+        func extendFromMessages(_ name: String, by account: String) throws {
+            #expect(account == mckay)
+            if fails { throw MessagesError.offline }
+            extended.append(name)
+        }
+        func unblock(_ name: String) {}
+    }
+    let privacy = FakePrivacy()
+    privacy.waiting = [MessageRequest(username: "ana_ruiz", sent: nil)]
+    let (model, service) = await privacyModel(privacy)
+    let list = List()
+    model.blockList = list
+    let request = model.messageRequests[0]
+
+    service.refuseBlock = true
+    await model.block(request)
+    #expect(model.messageRequests == [request])
+    #expect(model.notice != nil)
+    #expect(list.extended.isEmpty && privacy.actions.isEmpty)
+
+    service.refuseBlock = false
+    list.fails = true
+    await model.block(request)
+    #expect(model.messageRequests == [request])
+    #expect(model.notice != nil)
+    #expect(privacy.actions.isEmpty)
+
+    list.fails = false
+    privacy.failAnswer = true
+    await model.block(request)
+    #expect(model.messageRequests == [request])
+    #expect(model.notice != nil)
+
+    privacy.failAnswer = false
+    await model.block(request)
+    #expect(model.messageRequests.isEmpty)
+    #expect(model.notice == nil)
+    #expect(service.blockedList.contains("@ana_ruiz:usetotality.com"))
+    #expect(list.extended.last == "ana_ruiz")
+    #expect(privacy.actions == ["decline ana_ruiz"])
 }
 
 @MainActor
@@ -2170,4 +2362,62 @@ import UniformTypeIdentifiers
     #expect(!ChatModel.lostHistory(from: [hello, reply], to: [hello]))
     #expect(!ChatModel.lostHistory(from: [], to: []))
     #expect(ChatModel.lostHistory(from: [hello, reply], to: [reply]))
+}
+
+@MainActor
+@Test("Saved Home chat rows preserve previews, exclude archived chats and open the displayed room")
+func savedHomeChatRows() async throws {
+    let model = await homeModel(homeChats)
+    let card = MessagesHomeCopy(model: model, archived: [])
+    let bytes = try JSONEncoder().encode(card)
+    let restored = try JSONDecoder().decode(MessagesHomeCopy.self, from: bytes)
+    #expect(restored == card)
+    #expect(restored.rows.map(\.id) == ["!ana", "!lake"])
+    #expect(restored.rows.first?.unread == 2)
+    #expect(restored.rows.first?.lastActivity == jan1)
+    #expect(restored.excluding(["!ana"]).rows.first?.id == "!ana")
+    #expect(restored.excluding([], removed: ["!lake"]).rows.map(\.id) == ["!ana"])
+    let filtered = restored.excluding(["!ana"], muted: ["!ana"])
+    #expect(filtered.rows.map(\.id) == ["!lake"])
+    let row = try #require(filtered.rows.first)
+    #expect(row.preview == "dev_patel: Bring the map")
+    let target = row.target(owner: mckay)
+    #expect(target.owner == mckay)
+    let result = await model.open(target, request: UUID())
+    #expect(result == .opened)
+    #expect(model.requestedChat == "!lake")
+}
+
+@Test("Old Messages copies keep row IDs aligned across request and unread counts")
+func legacyHomeChatRows() {
+    let glance = ModuleGlance(lines: ["1 request", "2 unread chats", "Ana", "Priya"], isSaved: true,
+                              lineTargets: [nil, nil, NotificationTarget(module: .messages, kind: "chat", item: "!ana"),
+                                            NotificationTarget(module: .messages, kind: "chat", item: "!priya")])
+    let card = MessagesHomeCopy(legacy: glance, archived: ["!ana"])
+    #expect(card.hasRequests)
+    #expect(card.rows.map(\.title) == ["Priya"])
+    #expect(card.rows.first?.target(owner: mckay).item == "!priya")
+}
+
+@MainActor
+@Test("A cold Home keeps the matching face only until the local profile is available")
+func savedHomeChatFace() async throws {
+    let photo = try phonePhoto(width: 48, height: 48)
+    let source = MessagesModel(account: { mckay }, connector: nil)
+    source.applySavedChats([homeChats[0]])
+    source.people.directory = FakeDirectory([
+        PublicProfile(username: "ana_ruiz", displayName: "Ana Ruiz", bio: nil, photo: photo, photoKey: "ana.jpg")
+    ])
+    await source.people.want(matrixIDs: ["@ana_ruiz:usetotality.com"])
+    let data = try JSONEncoder().encode(MessagesHomeCopy(model: source, archived: []))
+    let saved = try JSONDecoder().decode(MessagesHomeCopy.self, from: data)
+    let cold = MessagesModel(account: { mckay }, connector: nil)
+    cold.applySavedChats([homeChats[0]])
+    let first = MessagesHomeCopy(model: cold, archived: [], previous: saved)
+    #expect(first.rows.first?.photo == photo)
+    #expect(first.rows.first?.title == "Ana Ruiz")
+    cold.people.directory = FakeDirectory([ana])
+    await cold.people.want(matrixIDs: ["@ana_ruiz:usetotality.com"])
+    let updated = MessagesHomeCopy(model: cold, archived: [], previous: saved)
+    #expect(updated.rows.first?.photo == nil)
 }

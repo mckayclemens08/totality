@@ -1,4 +1,5 @@
 import Foundation
+import TotalityUI
 import TotalityCore
 
 enum ChatTranscript {
@@ -8,7 +9,7 @@ enum ChatTranscript {
     }
 
     /// The calls that go after `message` and before `next`, oldest first. The newest message takes every call since;
-    /// one from before the oldest message loaded isn't shown until the messages around it are.
+    /// the leading interval keeps earlier calls visible even when older messages have disappeared.
     nonisolated static func calls(_ calls: [ChatCallRow], after message: ChatMessage?, before next: ChatMessage?) -> [ChatCallRow] {
         calls.filter { call in
             (message.map { $0.time <= call.at } ?? true) && (next.map { call.at < $0.time } ?? true)
@@ -22,6 +23,16 @@ enum ChatTranscript {
         return first.sender == second.sender && first.isOwn == second.isOwn
             && !startsDay(second, after: first, calendar: calendar)
     }
+
+    /// Only plain words sent one after another sit close together. Everything else gets the same even gap.
+    nonisolated static func groups(_ first: ChatMessage?, _ second: ChatMessage?, calendar: Calendar) -> Bool {
+        guard let first, let second, sameRun(first, second, calendar: calendar) else { return false }
+        return [first, second].allSatisfy {
+            $0.kind == .text && $0.attachmentName == nil && !$0.viewOnce && SharedContentLink.parse($0.body) == nil
+        }
+    }
+
+    nonisolated static func gap(grouped: Bool) -> CGFloat { grouped ? Space.s1 : Metric.tileGap }
 }
 
 /// Matrix sync omits room_id for events already scoped to a room. Check any explicit

@@ -73,42 +73,37 @@ private final class NewsStoryImageCache {
 struct NewsStoryArtwork: View {
     let article: NewsArticle
     let featured: Bool
+    var homeScene: String? = nil
+    /// Fills this height edge to edge: the top story and the story's own page.
+    var fill: CGFloat? = nil
+    /// The small picture beside a row in a list.
+    var compact = false
     @State private var loadedImage: CGImage?
     @State private var loadedURL: URL?
-
-    private var symbol: String {
-        let source = article.source.lowercased()
-        let headline = article.title.lowercased()
-        if source.contains("weather") || headline.contains("advisory") || headline.contains("weather") { return "cloud.sun" }
-        if source.contains("nasa") || headline.contains("space") { return "sparkles" }
-        if source.contains("federal reserve") || headline.contains("economy") { return "chart.line.uptrend.xyaxis" }
-        if source.contains("earthquake") { return "waveform.path" }
-        if source.contains("census") { return "person.3" }
-        return "globe.americas"
-    }
 
     var body: some View {
         let theme = Theme.current
         let image = displayedImage
-        ZStack {
-            if let image {
-                Image(decorative: image, scale: 1)
-                    .resizable()
-                    .scaledToFill()
-            } else if featured {
-                Color.clear
-            } else {
-                theme.surface.color
-                Image(systemName: symbol)
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
+        let thumbnail = homeScene != nil && !compact ? Metric.homeNewsThumb : Metric.newsThumb
+        Color.clear
+            .overlay {
+                FadingPicture(image) { image in
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .scaledToFill()
+                } placeholder: {
+                    if let homeScene {
+                        SceneArt(homeScene)
+                    } else {
+                        theme.surface.color
+                    }
+                }
             }
-        }
-        .frame(width: featured ? nil : Metric.newsThumb.width, height: featured ? (image == nil ? 0 : Space.s8 * 3) : Metric.newsThumb.height)
-        .frame(maxWidth: featured ? .infinity : nil)
-        .clipped()
-        .clipShape(.rect(cornerRadius: featured ? Radius.md : Radius.sm))
-        .accessibilityHidden(true)
+            .frame(width: fill == nil ? thumbnail.width : nil, height: fill ?? thumbnail.height)
+            .frame(maxWidth: fill == nil ? nil : .infinity)
+            .clipped()
+            .clipShape(.rect(cornerRadius: fill == nil ? Radius.sm : Radius.card))
+            .accessibilityHidden(true)
         .task(id: article.imageURL) {
             guard let url = article.imageURL else {
                 loadedImage = nil

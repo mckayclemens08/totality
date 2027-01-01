@@ -51,6 +51,9 @@ public struct SocialStory: Identifiable, Hashable, Sendable {
 
     public static let lifetime: TimeInterval = 24 * 60 * 60
 
+    /// Where it stands among its author's stories, when this phone knows better than the clocks did.
+    var place: Date?
+    var order: Date { place ?? date }
     public var expires: Date { date.addingTimeInterval(Self.lifetime) }
     public func isLive(at now: Date = Date()) -> Bool { now < expires && date <= now.addingTimeInterval(5 * 60) }
 
@@ -120,7 +123,7 @@ public struct StoryRing: Identifiable, Hashable, Sendable {
         let meKey = me?.lowercased()
         let byAuthor = Dictionary(grouping: live, by: { $0.author.lowercased() })
         let rings = byAuthor.map { _, list in
-            let sorted = list.sorted { $0.date < $1.date }
+            let sorted = list.sorted { $0.order < $1.order }
             let author = sorted.last?.author ?? list[0].author
             return StoryRing(author: author, name: sorted.last?.displayName ?? author, stories: sorted)
         }

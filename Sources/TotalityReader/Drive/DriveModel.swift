@@ -14,17 +14,21 @@ public final class DriveModel {
     /// The honest label for anything from Drive (rule 5): Google holds it, and can read it.
     public nonisolated static let label = "Stored in Google Drive, not end-to-end encrypted"
     public nonisolated static let explanation =
-        "Linked folders stay in Google Drive. Google can read them, so they aren't end-to-end encrypted. "
-        + "Totality asks Google for your whole Drive but shows only the folders you link. This device talks to Google "
-        + "directly, and Totality's server never sees your files or your Google sign-in. Which folders you linked "
+        "Linked files and folders stay in Google Drive. Google can read them, so they aren't end-to-end encrypted. "
+        + "Totality asks Google for your whole Drive but shows only the files and folders you link. This device talks to Google "
+        + "directly, and Totality's server never sees your files or your Google sign-in. Which files and folders you linked "
         + "syncs to your other devices end-to-end encrypted, so the server can't read their names."
 
-    public private(set) var accounts: [DriveAccount] = []
+    public private(set) var accounts: [DriveAccount] = [] {
+        didSet { if accounts != oldValue { shelfChanged?() } }
+    }
     /// The Google sign-ins on this device couldn't be read just now, which is not the same as none. The
     /// screens say so and offer to try again, never Connect.
     public private(set) var signInUnreadable = false
     public nonisolated static let signInUnreadableMessage = "Couldn't read your Google sign-in, try again."
-    public private(set) var links: [DriveLink] = []
+    public private(set) var links: [DriveLink] = [] {
+        didSet { if links != oldValue { shelfChanged?() } }
+    }
     /// Folders linked on another device, for a Google account not connected on this one.
     public private(set) var elsewhere: [DriveLink] = []
     /// True while Google's page is open or its answer is being checked.
@@ -37,10 +41,15 @@ public final class DriveModel {
     public private(set) var folderProblems: [String: DriveProblem] = [:]
     /// Accounts with linked folders that no longer allow Drive.
     public private(set) var needsAllowing: Set<String> = []
+    @ObservationIgnored var shelfChanged: (@MainActor () -> Void)?
     /// Linked folders and the files opened from them, newest first, for the Reader's home tile.
-    public private(set) var recent: [DriveRecent] = []
+    public private(set) var recent: [DriveRecent] = [] {
+        didSet { if recent != oldValue { shelfChanged?() } }
+    }
     /// Every file listed in the linked folders, for the Library's pills.
-    public private(set) var files: [DriveListedFile] = []
+    public private(set) var files: [DriveListedFile] = [] {
+        didSet { if files != oldValue { shelfChanged?() } }
+    }
 
     let drive: GoogleDrive
     /// Where an opened file is held, so the Reader's viewers and Listen can read it.
@@ -48,12 +57,23 @@ public final class DriveModel {
     private let settings: UserDefaults
 
     /// Holds only a number, and stays with the device.
+    private static let offlineKey = "reader.drive.keepOffline"
+    private(set) var keepOffline: Bool
+    var effectiveLimit: Int { keepOffline ? cacheLimit : 0 }
+
+    func setKeepOffline(_ enabled: Bool) async {
+        keepOffline = enabled
+        settings.set(enabled, forKey: Self.offlineKey)
+        if !enabled { await clearCache() }
+    }
+
     static let cacheLimitKey = "reader.drive.cacheLimit"
 
     public init(drive: GoogleDrive, vault: ReaderVault? = nil, settings: UserDefaults = .standard) {
         self.drive = drive
         self.vault = vault
         self.settings = settings
+        keepOffline = settings.object(forKey: Self.offlineKey) as? Bool ?? true
         let stored = settings.integer(forKey: Self.cacheLimitKey)
         cacheLimit = DriveCacheLimit.choices.contains(stored) ? stored : DriveCacheLimit.standard
     }
@@ -96,7 +116,7 @@ public final class DriveModel {
     /// memory only. Text and Markdown can then be edited and saved back; everything else is read-only.
     public func openFile(_ entry: DriveEntry, in folderID: String, account: String) async throws -> (item: ReaderItem, file: DriveOpenedFile) {
         guard vault != nil else { throw ReaderError.notFound }
-        let file = try await drive.file(entry.id, in: folderID, account: account, limit: cacheLimit)
+        let file = try await drive.file(entry.id, in: folderID, account: account, limit: effectiveLimit)
         let item = try await hold(file)
         await readCacheSize()
         await loadRecent()
@@ -112,6 +132,13 @@ public final class DriveModel {
             // Once per run: anything another key left in the cache folder goes.
             swept = (try? await drive.sweepCache()) != nil
         }
+        await loadHomeShelf()
+        files = (try? await drive.files()) ?? []
+    }
+
+    /// Read only local account, link and recency records before Home picks its front book.
+    /// Cache sweeping and indexing every linked folder can wait for the library refresh.
+    func loadHomeShelf() async {
         do {
             accounts = try await drive.connections()
             signInUnreadable = false
@@ -132,7 +159,7 @@ public final class DriveModel {
         } catch {
             problem = "Your linked Drive folders couldn't be read on this device."
         }
-        await loadRecent()
+        recent = (try? await drive.recent()) ?? []
     }
 
     /// Sends what was opened lately into the synced record, as the app goes to the background.
@@ -255,10 +282,22 @@ public final class DriveModel {
         await refresh(folderID, account: account)
     }
 
+    /// How many a folder being read for the first time has turned up, by `"account/folderID"`.
+    private(set) var foundSoFar: [String: Int] = [:]
+    /// Where a long copy into the library shows once its page is left.
+    @ObservationIgnored var jobs = ProgressJobs.shared
+
     public func refresh(_ folderID: String, account: String) async {
         let key = GoogleDrive.key(account, folderID)
         do {
-            listings[key] = try await drive.refresh(folderID, account: account)
+            defer { foundSoFar[key] = nil }
+            listings[key] = try await drive.refresh(folderID, account: account) { count in
+                Task { @MainActor [weak self] in
+                    // One that arrives after the listing has nothing left to say.
+                    guard let self, self.listings[key] == nil else { return }
+                    self.foundSoFar[key] = count
+                }
+            }
             folderProblems[key] = nil
         } catch is CancellationError {
         } catch {
@@ -302,7 +341,7 @@ public final class DriveModel {
     /// downloads again any kept file that changed, so it's current before it's opened.
     private func readAll(onlyChanged: Bool) async -> RefreshOutcome {
         let result = await drive.refreshAll(onlyChanged: onlyChanged)
-        let updated = await drive.refreshKeptFiles(limit: cacheLimit)
+        let updated = await drive.refreshKeptFiles(limit: effectiveLimit)
         for key in updated { fileUpdates[key, default: 0] += 1 }
         if !updated.isEmpty { await readCacheSize() }
         await load()
@@ -331,9 +370,14 @@ public final class DriveModel {
 
     /// Links or unlinks a folder the chooser shows.
     public func setLinked(_ isLinked: Bool, folder: DriveEntry, account: String) async {
+        problem = nil
         do {
             if isLinked {
-                try await drive.link(folder, account: account)
+                if folder.isFolder {
+                    try await drive.link(folder, account: account)
+                } else {
+                    try await drive.linkFile(folder, account: account)
+                }
             } else if let link = links.first(where: { $0.account == account && $0.folderID == folder.id }) {
                 try await drive.unlink(link)
                 await forgetOpened()
@@ -390,7 +434,7 @@ public final class DriveModel {
     /// only for the person's "Use mine".
     public func save(_ text: String, over file: DriveOpenedFile, overwrite: Bool = false) async -> SaveOutcome {
         do {
-            switch try await drive.save(text, over: file, overwrite: overwrite, limit: cacheLimit) {
+            switch try await drive.save(text, over: file, overwrite: overwrite, limit: effectiveLimit) {
             case .changedInDrive:
                 return .changedInDrive
             case .saved(let saved):
@@ -408,6 +452,7 @@ public final class DriveModel {
         do {
             let created = try await drive.saveCopy(text, of: file)
             listings[GoogleDrive.key(file.account, file.folderID)] = try? await drive.kept(file.folderID, account: file.account)
+            await load()
             return created.name
         } catch {
             problem = "Your copy wasn't saved to Google Drive. \(DriveProblem.from(error).message)"
@@ -431,6 +476,20 @@ public final class DriveModel {
     /// Makes a Totality copy, which uses Totality storage. A Google Doc, a Word file, or Markdown becomes
     /// a doc to write in. Anything else becomes a sealed file, like any import.
     public func importToReader(_ file: DriveOpenedFile, into folder: UUID? = nil) async throws -> ReaderItem {
+        // One step with nothing to count. It can't be stopped once it's sealing.
+        let job = jobs.start(ProgressJob(module: .reader, name: file.entry.name, icon: "doc", destination: "To your library",
+                                         step: "Adding"))
+        do {
+            let item = try await copy(file, into: folder)
+            jobs.finish(job)
+            return item
+        } catch {
+            jobs.end(job)
+            throw error
+        }
+    }
+
+    private func copy(_ file: DriveOpenedFile, into folder: UUID?) async throws -> ReaderItem {
         guard let vault else { throw ReaderError.notFound }
         let title = Self.title(of: file.entry.name)
         if let markdown = Self.markdown(of: file) {

@@ -2,16 +2,28 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
+/// Where in the Wiki someone is: one page, or the list of pages when `id` is nil.
+struct WikiPagePlace: Identifiable, Hashable {
+    let channel: GroupChannel?
+    let id: UUID?
+    /// What it's called where it's listed.
+    var title = "Wiki"
+
+    /// A wiki with one top page opens on it. Anything else opens on the list of top pages.
+    @MainActor static func front(of channels: [GroupChannel], in group: Group, model: GroupsModel) -> Self {
+        let tops = channels.flatMap { channel in
+            (model.shownWiki(channel, in: group)?.tree ?? []).filter { $0.depth == 0 }.map { (channel, $0.page) }
+        }
+        guard tops.count == 1, let (channel, page) = tops.first else { return Self(channel: nil, id: nil) }
+        return Self(channel: channel, id: page.id, title: page.title)
+    }
+}
+
 struct WikiView: View {
     let model: GroupsModel
     let group: Group
-    @State private var opened: Selection?
+    @Binding var opened: WikiPagePlace?
     @State private var making = false
-
-    private struct Selection: Identifiable {
-        let channel: GroupChannel
-        let id: UUID
-    }
 
     var body: some View {
         let owner = model.ownRole(in: group) == .owner
@@ -23,16 +35,16 @@ struct WikiView: View {
                     .disabled(model.isWorking)
             }
             if let shared {
-                let restricted = model.ownRole(in: group)?.manages == true ? admins : nil
-                let isEmpty = model.wikis[shared.room]?.pages.isEmpty == true &&
-                    (restricted.flatMap { model.wikis[$0.room] }?.pages.isEmpty ?? true)
+                let restricted = model.ownRole(in: group)?.manages == true || model.isSaved(group) ? admins : nil
+                let isEmpty = model.shownWiki(shared, in: group)?.pages.isEmpty == true &&
+                    (restricted.flatMap { model.shownWiki($0, in: group) }?.pages.isEmpty ?? true)
                 listing(shared)
-                    .offersAdd("New page", isShown: !isEmpty && model.canPost(in: shared, of: group) && model.wikis[shared.room] != nil) { making = true }
-                if let restricted { listing(restricted) }
                 if isEmpty {
                     EmptyCard("No pages yet", systemImage: "book") {
                         if model.canPost(in: shared, of: group) { HeaderPill("New page", isProminent: true) { making = true } }
                     }
+                } else if model.canPost(in: shared, of: group), model.shownWiki(shared, in: group) != nil {
+                    HeaderPill("New page", systemImage: "plus", expands: true) { making = true }
                 }
             } else if group.listingIncomplete {
                 retry
@@ -46,9 +58,6 @@ struct WikiView: View {
                 WikiEditor(model: model, group: group, channel: shared, page: nil)
             }
         }
-        .sheet(item: $opened) { selection in
-            WikiDetail(model: model, group: group, channel: selection.channel, id: selection.id)
-        }
     }
 
     private var retry: some View {
@@ -58,92 +67,179 @@ struct WikiView: View {
     }
 
     @ViewBuilder private func listing(_ channel: GroupChannel) -> some View {
-        if model.channels(of: group).contains(channel), let wiki = model.wikis[channel.room] {
+        if model.shownChannels(of: group).contains(channel), let wiki = model.shownWiki(channel, in: group) {
             if wiki.hasUnreadable { StateBanner("Some pages couldn't be opened.", systemImage: "lock") }
-            ForEach(wiki.tree) { row in
-                Button {
-                    opened = Selection(channel: channel, id: row.id)
-                } label: {
-                    GroupPageRow(row.page.title, systemImage: channel.kind == .adminWiki ? "lock" : "doc.text")
+            if !wiki.tree.isEmpty {
+                LazyVStack(spacing: 0) {
+                    ForEach(wiki.tree) { row in
+                        Button {
+                            opened = WikiPagePlace(channel: channel, id: row.id)
+                        } label: {
+                            GroupDocCardRow(row.page.title, systemImage: channel.kind == .adminWiki ? "lock" : "doc.text",
+                                            color: GroupDocLook.Tone.doc.color)
+                        }
+                        .buttonStyle(SoftPress())
+                        .padding(.leading, CGFloat(min(row.depth, 8)) * Space.s3)
+                        if row.id != wiki.tree.last?.id { RowLine() }
+                    }
                 }
-                .buttonStyle(SoftPress())
-                .padding(.leading, CGFloat(min(row.depth, 8)) * Space.s3)
+                .docsCard()
             }
-        } else if model.wikiFailures.contains(channel.room) || !model.channels(of: group).contains(channel) {
+        } else if model.wikiFailures.contains(channel.room) || !model.shownChannels(of: group).contains(channel) || model.isSaved(group) {
             retry
         } else {
-            LoadingCard("Wiki", status: "Opening pages")
+            PageShape(.list)
         }
     }
 }
 
-struct WikiDetail: View {
+/// A page of the Wiki: its words, the pages inside it, and a way to add one (approved mockup, wiki).
+struct WikiScreen: View {
     let model: GroupsModel
     let group: Group
-    let channel: GroupChannel
-    let id: UUID
+    let start: WikiPagePlace
     @Environment(\.dismiss) private var dismiss
+    /// Pages opened from this one, the newest last.
+    @State private var below: [WikiPagePlace] = []
     @State private var editing = false
+    @State private var making = false
     @State private var moving = false
     @State private var removing = false
     @State private var changing = false
     @State private var busy = false
     @State private var problem: String?
 
+    @Environment(\.peopleFaces) private var faces
+
+    static func authorName(_ username: String, shown: String?) -> String {
+        if let shown, !shown.isEmpty, shown != username, shown != "@" + username { return shown }
+        return username.prefix(1).uppercased() + username.dropFirst()
+    }
+
+    private var place: WikiPagePlace { below.last ?? start }
+
+    private var channels: [GroupChannel] {
+        model.shownChannels(of: group).filter { ($0.kind == .wiki || $0.kind == .adminWiki) && model.opens($0, in: group) }
+    }
+
+    static func rule(_ kind: ChannelKind) -> String { kind == .adminWiki ? "Admins only" : "Members can edit" }
+
+    private func back() {
+        problem = nil
+        if below.isEmpty { dismiss() } else { below.removeLast() }
+    }
+
     var body: some View {
         VStack(spacing: Space.s4) {
-            if let wiki = model.wikis[channel.room], let page = wiki.pages[id] {
-                ModuleHeader("Page", backTitle: "Close", onBack: { dismiss() }) {
-                    if model.canPost(in: channel, of: group) {
-                        HeaderPill("Edit") { editing = true }
-                        if model.ownRole(in: group)?.manages == true || page.author == model.ownUsername {
-                            menu
-                        }
-                    }
-                }
-                if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
-                PageScroll {
-                    VStack(alignment: .leading, spacing: Space.s4) {
-                        Text(page.title).font(Typeface.display)
-                        ArticleMarkdown(page.body)
-                    }
-                    .itemCard()
-                }
-                .topScrollFade()
-                .sheet(isPresented: $editing) {
-                    WikiEditor(model: model, group: group, channel: channel, page: page)
-                }
-                .sheet(isPresented: $moving) {
-                    WikiMove(wiki: wiki, page: page) { post in
-                        moving = false
-                        perform { try await model.send(post, in: group, channel: channel) }
-                    }
+            if let channel = place.channel, let id = place.id {
+                if channels.contains(channel), let wiki = model.shownWiki(channel, in: group), let page = wiki.pages[id] {
+                    pageBody(page, of: wiki, in: channel)
+                } else {
+                    EmptyCard("Page unavailable", systemImage: "book") { HeaderPill("Back") { back() } }
                 }
             } else {
-                EmptyCard("Page unavailable", systemImage: "book") { HeaderPill("Back") { dismiss() } }
+                index
             }
         }
         .disabled(busy)
         .headerPageInsets()
+        .clearsBottomBar()
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
         .foregroundStyle(Theme.current.textPrimary.color)
         .background(Backdrop().ignoresSafeArea())
+        .sheet(isPresented: $making) {
+            if let channel = place.channel ?? channels.first(where: { $0.kind == .wiki }) {
+                WikiEditor(model: model, group: group, channel: channel, page: nil, parent: place.id)
+            }
+        }
     }
 
-    private var menu: some View {
-        let admins = channel.kind == .adminWiki
-        let action = admins ? "Make everyone" : "Make admins only"
-        return HeaderMenu("Page options", systemImage: "ellipsis") {
-            Button("Move", systemImage: "folder") { moving = true }
-            if model.ownRole(in: group)?.manages == true {
-                Button(admins ? "Everyone" : "Admins only", systemImage: admins ? "person.2" : "lock") {
-                    changing = true
+    @ViewBuilder private var index: some View {
+        GroupDocsHeader("Wiki", back: back) { EmptyView() }
+        PageScroll {
+            VStack(spacing: Space.s4) {
+                pages(channels.flatMap { channel in
+                    (model.shownWiki(channel, in: group)?.tree ?? []).filter { $0.depth == 0 }.map { (channel, $0.page) }
+                }, of: nil)
+                newPage
+            }
+        }
+    }
+
+    @ViewBuilder private func pageBody(_ page: Wiki.Page, of wiki: Wiki, in channel: GroupChannel) -> some View {
+        GroupDocsHeader(page.title, subtitle: Self.rule(channel.kind), back: back) {
+            if model.canPost(in: channel, of: group) { menu(page, in: channel) }
+        }
+        if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
+        PageScroll {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                Text(page.title).font(Typeface.display)
+                ArticleMarkdown(page.body, bodyFont: Typeface.body)
+                pages(wiki.tree.filter { $0.page.parent == page.id }.map { (channel, $0.page) }, of: wiki)
+                newPage
+            }
+        }
+        .topScrollFade()
+        .sheet(isPresented: $editing) {
+            WikiEditor(model: model, group: group, channel: channel, page: page)
+        }
+        .sheet(isPresented: $moving) {
+            WikiMove(wiki: wiki, page: page) { post in
+                moving = false
+                perform { try await model.send(post, in: group, channel: channel) }
+            }
+        }
+    }
+
+    @ViewBuilder private func pages(_ list: [(GroupChannel, Wiki.Page)], of wiki: Wiki?) -> some View {
+        if !list.isEmpty {
+            LazyVStack(spacing: 0) {
+                ForEach(list, id: \.1.id) { channel, page in
+                    let inside = (wiki ?? model.shownWiki(channel, in: group))?.pages.values.filter { $0.parent == page.id }.count ?? 0
+                    let note = inside == 1 ? "1 page inside" : inside > 1 ? "\(inside) pages inside"
+                        : "\(Self.authorName(page.author, shown: faces?.shownName(of: page.author))), \(page.created.formatted(.dateTime.month(.abbreviated).day()))"
+                    Button {
+                        problem = nil
+                        below.append(WikiPagePlace(channel: channel, id: page.id))
+                    } label: {
+                        GroupDocCardRow(page.title, subtitle: note, systemImage: channel.kind == .adminWiki ? "lock" : "doc.text",
+                                        color: GroupDocLook.Tone.doc.color)
+                    }
+                    .buttonStyle(SoftPress())
+                    .accessibilityElement(children: .combine)
+                    .onAppear { if inside == 0 { faces?.want(page.author) } }
+                    if page.id != list.last?.1.id { RowLine() }
                 }
             }
-            Button("Remove", systemImage: "trash", role: .destructive) { removing = true }
+            .docsCard()
+        }
+    }
+
+    @ViewBuilder private var newPage: some View {
+        if let channel = place.channel ?? channels.first(where: { $0.kind == .wiki }), model.canPost(in: channel, of: group) {
+            HeaderPill("New page", systemImage: "plus", expands: true) { making = true }
+        }
+    }
+
+    private func menu(_ page: Wiki.Page, in channel: GroupChannel) -> some View {
+        let admins = channel.kind == .adminWiki
+        let action = admins ? "Make everyone" : "Make admins only"
+        let manages = model.ownRole(in: group)?.manages == true
+        return HeaderMenu("Page options", systemImage: "ellipsis") {
+            Button("Edit", systemImage: "pencil") { editing = true }
+            if manages {
+                Button("Everyone or admins only", systemImage: "eye") { changing = true }
+            }
+            if manages || page.author == model.ownUsername {
+                Button("Move", systemImage: "folder") { moving = true }
+                Button("Remove", systemImage: "trash", role: .destructive) { removing = true }
+            }
         }
         .confirmationDialog(action, isPresented: $changing, titleVisibility: .visible) {
             Button(action) {
-                perform(close: true) { try await model.changeAccess(id, in: group, from: channel) }
+                perform(close: true) { try await model.changeAccess(page.id, in: group, from: channel) }
             }
         } message: {
             Text("Earlier versions stay readable to people who could open the page before.")
@@ -151,7 +247,7 @@ struct WikiDetail: View {
         .confirmationDialog("Remove this page?", isPresented: $removing, titleVisibility: .visible) {
             Button("Remove", role: .destructive) {
                 perform(close: true) {
-                    try await model.send(WikiPost(kind: .removePage, id: id), in: group, channel: channel)
+                    try await model.send(WikiPost(kind: .removePage, id: page.id), in: group, channel: channel)
                 }
             }
         }
@@ -163,7 +259,7 @@ struct WikiDetail: View {
             defer { busy = false }
             do {
                 try await work()
-                if close { dismiss() }
+                if close { back() }
             } catch { problem = GroupsModel.describe(error) }
         }
     }
@@ -210,6 +306,8 @@ private struct WikiEditor: View {
     let group: Group
     let channel: GroupChannel
     let page: Wiki.Page?
+    /// The page a new one goes inside.
+    var parent: UUID?
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
     @State private var problem: String?
@@ -223,7 +321,7 @@ private struct WikiEditor: View {
                 TextField("Title", text: $title, prompt: .prompt("Title")).font(Typeface.title).raisedField()
                 if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
                 editor.editor(markdown: page?.body ?? "") { text in
-                    let post = WikiPost(kind: .page, id: page?.id ?? UUID(), parent: page?.parent,
+                    let post = WikiPost(kind: .page, id: page?.id ?? UUID(), parent: page?.parent ?? (page == nil ? parent : nil),
                                         title: title.trimmingCharacters(in: .whitespacesAndNewlines),
                                         body: text, order: page?.order ?? wiki.pages.count)
                     do {
@@ -239,6 +337,7 @@ private struct WikiEditor: View {
         .headerPageInsets()
         .foregroundStyle(Theme.current.textPrimary.color)
         .background(Backdrop().ignoresSafeArea())
+        .fullSheet()
     }
 }
 

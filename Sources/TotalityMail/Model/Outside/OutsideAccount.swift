@@ -63,6 +63,9 @@ public protocol OutsideAccountStore: Sendable {
     func allowGoogleSending(_ id: UUID, _ request: GoogleSignInRequest, callback: URL) async throws
     /// Finishes signing in with Google to let changes made in Totality reach a Gmail account.
     func allowGoogleChanges(_ id: UUID, _ request: GoogleSignInRequest, callback: URL) async throws
+    /// Swaps in a new app password for an account already here, once the provider accepts it. The account and its
+    /// mail stay as they are, and a password that's turned down changes nothing.
+    func renewAppPassword(_ id: UUID, appPassword: String) async throws
     /// Takes away the sign-in and the account on this device and, through sync, the others. Nothing at
     /// the provider is touched.
     func removeOutside(_ id: UUID) async throws

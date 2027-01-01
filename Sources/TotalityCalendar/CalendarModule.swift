@@ -40,9 +40,10 @@ extension CalendarModule: ModuleSearcher {
         let current = now()
         let today = CalendarDay(current, in: display)
         let chosen = Set(devices?.calendars().map(\.id) ?? []).subtracting(hidden())
-        let from = today.adding(days: -CalendarSearch.reach, in: display).start(in: display)
         let to = today.adding(days: CalendarSearch.reach, in: display).start(in: display)
-        let deviceEvents = (devices?.events(from: from, to: to, calendarIDs: chosen) ?? []) + (await google?.events(from: from, to: to) ?? [])
+        let local = devices.map { CalendarSearch.deviceEvents($0, today: today, display: display, calendarIDs: chosen) } ?? []
+        // Everything kept from Google, however old.
+        let deviceEvents = local + (await google?.events(from: .distantPast, to: to) ?? [])
         return CalendarSearch.hits(terms: terms, events: events, deviceEvents: deviceEvents, display: display, now: current)
     }
 }
@@ -81,7 +82,11 @@ extension CalendarModule: BusyTimeSource {
         }
         guard readSomething else { return nil }
         // All-day items, like birthdays and holidays, don't make someone busy.
-        return entries.filter { !$0.isAllDay && $0.end > $0.start }.map { DateInterval(start: $0.start, end: $0.end) }
+        // Cut to what was asked about, so nothing outside it is told.
+        return entries.compactMap { entry in
+            let from = max(entry.start, start), to = min(entry.end, end)
+            return !entry.isAllDay && to > from ? DateInterval(start: from, end: to) : nil
+        }
     }
 }
 

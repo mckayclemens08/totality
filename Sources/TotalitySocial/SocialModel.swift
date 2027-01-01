@@ -1,6 +1,8 @@
+import CoreGraphics
 import Foundation
 import Observation
 import TotalityCore
+import TotalityUI
 
 /// Social on this device: the two feeds, profiles, and what the person does. Public things go to
 /// `SocialServer`; Friends and Close-friends things go to `PrivatePosts`, end-to-end encrypted. Posting,
@@ -23,16 +25,118 @@ public final class SocialModel {
         public var name: String { self == .forYou ? "For You" : "Following" }
     }
 
-    public private(set) var phase: Phase = .loading
+    public private(set) var alertRevision = 0
+
+    // The sealed copy of the feeds (GAP-68); see SocialModel+Saved. The app sets both of these.
+    @ObservationIgnored public var snapshotStore: SavedSnapshotStore?
+    @ObservationIgnored public var accountID: String?
+    /// Goes up when the content closes, so nothing late is read or written.
+    @ObservationIgnored var savedTurn = 0
+    @ObservationIgnored var restoringSaved: Task<Void, Never>?
+    @ObservationIgnored var savingSaved: Task<Void, Never>?
+    @ObservationIgnored var erasingSaved: Task<Void, Never>?
+    @ObservationIgnored var keepingThumbnail: Task<Void, Never>?
+    @ObservationIgnored var savedRecheck: Task<Void, Never>?
+    /// What the file holds, or is about to.
+    @ObservationIgnored var savedCopy: SocialSnapshot?
+    @ObservationIgnored var savedIsRead = false
+    @ObservationIgnored var savedNeedsSaving = false
+    @ObservationIgnored var savedLostAccess = false
+    @ObservationIgnored var droppedPictures: Set<String> = []
+    /// The saved feed is still the one on screen, and whether the reader has seen it.
+    @ObservationIgnored var savedShowing = false
+    /// Something newer is waiting behind the saved feed.
+    public internal(set) var newPostsWaiting = false
+    @ObservationIgnored var readerLooking = false
+    /// Posts that are only the saved copy: to read, and nothing else.
+    public internal(set) var savedOnly: Set<UUID> = []
+    // What was approved here and hasn't reached anyone yet; see SocialModel+Outbox.
+    var waiting: [WaitingSocial] = []
+    /// Words that were refused or cancelled, kept to be written again: comments by post, and one post.
+    var returnedComments: [UUID: String] = [:]
+    var returnedPosts: [ReturnedPost] = []
+    var sendingWaiting: UUID?
+    @ObservationIgnored var drainingWaiting = false
+    @ObservationIgnored var writingWaiting: Task<Void, any Error>?
+    @ObservationIgnored var waitingIsRead = false
+    @ObservationIgnored var waitingOwner: String?
+    @ObservationIgnored public var isNetworkDown: () -> Bool = { Outbox.shared.isOffline }
+    public internal(set) var phase: Phase = .loading
+    private var restoredHomeCopy: SocialHomeCopy?
+    private var restoredPicture: CGImage?
+
+    public func restoreHomeCopy(_ copy: SocialHomeCopy?) {
+        guard phase == .loading, following.isEmpty else { return }
+        restoredHomeCopy = copy
+        restoredPicture = copy?.picture.flatMap { PhotoDecode.image($0) }
+    }
+
+    func homeImage(for copy: SocialHomeCopy?) -> CGImage? {
+        guard let copy, copy.id == restoredHomeCopy?.id, copy.path == restoredHomeCopy?.path else { return nil }
+        return restoredPicture
+    }
+
+    var visibleHomeCopy: SocialHomeCopy? {
+        guard phase == .loading, following.isEmpty else { return nil }
+        return restoredHomeCopy
+    }
+
+    func matchingHomeCopy(for post: SocialPost) -> SocialHomeCopy? {
+        guard let copy = restoredHomeCopy, copy.id == post.id, copy.author == post.author,
+              copy.path == post.photos.first?.path, post.audience == .everyone, post.room == nil,
+              post.bluesky == nil, !post.media.contains(where: { $0.isSealed }) else { return nil }
+        return copy
+    }
+
+    func keepHomePicture(_ data: Data, image: CGImage, for post: SocialPost) async {
+        guard let path = post.photos.first?.path,
+              SocialHomeCopy(post, avatar: nil, picture: nil) != nil else { return }
+        let picture = await SocialHomeCopy.pictureData(data)
+        guard !Task.isCancelled, let picture,
+              let current = SocialTileLogic.recent(following, me: me, count: 1).first,
+              current.id == post.id, current.author == post.author, current.photos.first?.path == path,
+              let copy = SocialHomeCopy(current, avatar: photos[current.author], picture: picture) else { return }
+        restoredHomeCopy = copy
+        restoredPicture = image
+    }
+
+    public var homeCopy: SocialHomeCopy? {
+        guard phase == .ready || phase == .offline else { return savedShowing ? restoredHomeCopy : visibleHomeCopy }
+        guard let post = SocialTileLogic.recent(following, me: me, count: 1).first else { return nil }
+        let cached = matchingHomeCopy(for: post)
+        let picture = cached?.picture ?? post.photos.first.flatMap { mediaCache[$0.path] }
+        return SocialHomeCopy(post, avatar: photos[post.author] ?? cached?.avatar, picture: picture)
+    }
     /// How many loads of the feeds are running. An empty list is only "nothing here" once this is zero.
     private var loadingCount = 0
     public var isLoading: Bool { loadingCount > 0 }
+    var usesHomeSample = false
+    /// People to offer on Find people before a search.
+    var suggestedPeople: [SocialProfile] = []
+    #if DEBUG
+    var debugPage: String?
+    var sampleScreen: String?
+    var samplePosts: [String: [SocialPost]] = [:]
+    var samplePeople: [SocialPerson] = []
+    var sampleProfiles: [String: SocialProfile] = [:]
+    func seedSampleRelationships(following: Set<String>) {
+        closeFriends = ["dana_w"]
+        followingSet = following
+        followRequests = Array(sampleRequests.keys)
+    }
+    var sampleRequests: [String: UUID] = [:]
+    var sampleSubscriptions: Set<String> = []
+    #endif
+    /// Whether the server keeps earlier words. Edit stays hidden for a public post until it does.
+    var keepsPostVersions = false
     private var loading: Task<RefreshOutcome, Never>?
     private var lastFeedLoad: ContinuousClock.Instant?
     private let feedNow: @MainActor () -> ContinuousClock.Instant
     var publishingCount = 0
     /// Whether `saved` has been fetched at least once, so an empty Saved tab isn't shown while it's still coming.
-    public private(set) var savedLoaded = false
+    public internal(set) var savedLoaded = false
+    /// Saved Bluesky posts while their switch is off: only their addresses on bsky.app.
+    public internal(set) var savedFromBluesky: [URL] = []
     /// Each profile's first page as last fetched, kept in memory only so a profile opens at once and refreshes
     /// behind it. Friends and Close-friends posts are in it, so it is never written to disk.
     private var profileCache: [String: [SocialPost]] = [:]
@@ -52,16 +156,42 @@ public final class SocialModel {
     public static func showsEmpty(loaded: Bool, count: Int) -> Bool { loaded && count == 0 }
 
     public func cachedPosts(by username: String) -> [SocialPost]? { profileCache[username.lowercased()] }
-    public var feed: Feed = .forYou
-    public private(set) var forYou: [SocialPost] = []
-    public private(set) var following: [SocialPost] = []
-    public private(set) var tags: [String] = []
+    public var feed: Feed = .forYou {
+        didSet { if feed != oldValue { updateSaved() } }
+    }
+    public internal(set) var forYou: [SocialPost] = [] {
+        didSet {
+            if forYou.map(\.id) != oldValue.map(\.id) { alertRevision += 1 }
+            if forYou != oldValue { updateSaved() }
+        }
+    }
+    public internal(set) var following: [SocialPost] = [] {
+        didSet {
+            if following.map(\.id) != oldValue.map(\.id) { alertRevision += 1 }
+            if following != oldValue { updateSaved() }
+        }
+    }
+    public internal(set) var tags: [String] = []
+    /// Why each suggested person is there, by username, when this phone already knows.
+    public internal(set) var suggestionReasons: [String: String] = [:]
+    /// A group you share with someone, set by the app from the groups already on this phone.
+    @ObservationIgnored public var sharedGroupName: (@MainActor (String) -> String?)?
+    public static let inPeopleLine = "In your People"
+    /// Posts per tag over the server's last 30 days, for the tags it counts.
+    var tagCounts: [String: Int] = [:]
     public var tag: String? {
-        didSet { if tag != oldValue { Task { await loadForYou() } } }
+        didSet {
+            if tag != oldValue {
+                showNewPosts()
+                Task { await loadForYou() }
+            }
+        }
     }
     /// Counts each tap on a #tag, so the screen showing can leave whatever is open and go to that tag's posts.
     public private(set) var tagRequests = 0
-    public internal(set) var me: String?
+    public internal(set) var me: String? {
+        didSet { if me != oldValue { alertRevision += 1 } }
+    }
     /// A short note after something didn't go through, shown over the screen.
     public var notice: String?
     /// Whether Friends and Close-friends posts can be read and made right now, and why not.
@@ -70,6 +200,9 @@ public final class SocialModel {
         return privatePosts.unavailableReason
     }
     public private(set) var closeFriends: Set<String> = []
+    /// The last read of the Friends and Close-friends posts didn't work.
+    public internal(set) var friendsFailed = false
+    public static let friendsFailedLine = "Friends posts couldn't load"
     /// Posts already copied to the Reader from this device, so a second tap doesn't make a second note.
     private var readerReceipts: [String: String] = [:]
     private var readerReceiptOwner: String?
@@ -77,12 +210,17 @@ public final class SocialModel {
     private var savingToReader: Set<UUID> = []
     public private(set) var friends: Set<String> = []
     /// People you blocked in this session. Their posts get no Share button.
-    public private(set) var blockedAuthors: Set<String> = []
+    public private(set) var blockedAuthors: Set<String> = [] {
+        didSet { if blockedAuthors != oldValue { alertRevision += 1 } }
+    }
     /// Friends and Close-friends posts you saved. They live in encrypted rooms, so the save is only the post's ID,
     /// kept on this phone: it is never sent to the server.
-    public private(set) var savedPrivate: Set<UUID> = []
+    public internal(set) var savedPrivate: Set<UUID> = []
     /// Who you follow, for the Following feed and for which rooms' invites to accept.
-    public private(set) var followingSet: Set<String> = []
+    private(set) var outgoingRequests: Set<String> = []
+    public private(set) var followingSet: Set<String> = [] {
+        didSet { if followingSet != oldValue { alertRevision += 1 } }
+    }
     /// People you follow and muted. The server leaves their public posts out; their Friends posts and
     /// stories come from encrypted rooms, so those are left out here.
     private(set) var mutedAuthors: Set<String> = []
@@ -93,6 +231,35 @@ public final class SocialModel {
     public var requestsStoryComposer = false
     /// A post asked for from outside Social, such as a task's link back to where it came from.
     public var requestedPost: UUID?
+    /// Exact comment or reply to reveal inside `requestedPost` when opened from an alert.
+    public var requestedComment: UUID?
+    /// Exact requesting username to select when opening follow requests from an alert.
+    public var requestedFollowRequest: String?
+    /// Exact shared feed room to open when a Messages alert turns out to be a Social share.
+    public var requestedSharedRoom: String?
+    /// Active shared-room filter displayed on Social's feed when a shared-feed alert had no specific event ID.
+    public var activeSharedRoom: String?
+    /// Optional lookup injected by the app to check whether a shared feed room exists locally.
+    @ObservationIgnored public var sharedRoomLookup: (@MainActor (String) -> Bool)?
+    /// Optional guard letting `AlertOpening` drop stale selections if a request was replaced mid-await.
+    @ObservationIgnored public var isRequestCurrent: (@MainActor (UUID) -> Bool)?
+    /// Cancels any active alert request when the person navigates manually inside Social.
+    @ObservationIgnored public var onManualNavigation: (@MainActor () -> Void)?
+    /// Cached comments keyed by post ID so comment/reply alerts know when the exact comment has arrived.
+    public private(set) var cachedCommentsByPost: [UUID: [SocialComment]] = [:]
+    public func setCachedComments(_ comments: [SocialComment], for postID: UUID) {
+        let previous = cachedCommentsByPost[postID] ?? []
+        cachedCommentsByPost[postID] = comments
+        if previous.map(\.id) != comments.map(\.id) { alertRevision += 1 }
+    }
+
+    /// True when this model already holds usable posts in an authorized private feed room matching `room`.
+    /// Empty timelines never qualify as ready so alerts wait until real room data arrives.
+    public func hasSharedRoom(_ room: String) -> Bool {
+        guard !room.isEmpty else { return false }
+        if let timeline = privatePosts?.timelines[room], !timeline.posts.isEmpty { return true }
+        return following.contains { $0.room == room } || forYou.contains { $0.room == room }
+    }
     public var requestedPublicPost: UUID?
     public var requestedSearchPost: UUID?
     var requestedSharedPost: SharedContentLink.Shared?
@@ -109,7 +276,20 @@ public final class SocialModel {
 
     /// A screen the home tile asked for: the composer or Search.
     public var homeRequest: HomeRequest?
-    public enum HomeRequest: Equatable { case compose, search, followRequests }
+    public enum HomeRequest: Equatable { case compose, search, followRequests, post(UUID) }
+    /// Words Ask drafted, waiting for the composer or a post's reply field. Only the person posts them.
+    var askPost: (text: String, audience: Audience)?
+    var askReply: (post: UUID, text: String)?
+
+    public func composeForAsk(_ text: String, audience: Audience) {
+        askPost = (text, audience)
+        homeRequest = .compose
+    }
+
+    public func replyForAsk(_ text: String, to post: UUID) {
+        askReply = (post, text)
+        homeRequest = .post(post)
+    }
     /// A post another module started, such as a hike, which the composer opens with (issue 240). The app
     /// sets it with `homeRequest = .compose`; the composer takes it and clears it.
     public var draft: PostDraft?
@@ -143,7 +323,12 @@ public final class SocialModel {
     public var onShare: (@MainActor (ShareRequest) -> Void)?
     /// Opens your chat with someone in Messages.
     public var onListenToArticle: (@MainActor (SocialPost) -> Void)?
+    /// Opens the doc an article was published from.
+    @ObservationIgnored public var onUpdateArticle: (@MainActor (SocialPost) -> Void)?
+    var interruptedPost: (title: String, body: String, audience: Audience, attachments: [Attachment])?
     public var onWriteArticle: (@MainActor () -> Void)?
+    @ObservationIgnored public var readerAttachments: (any ReaderAttachmentSource)?
+    public var onStoryReaction: (@MainActor (String) -> Void)?
     public var onMessage: (@MainActor (String) -> Void)?
     /// Opens the editor for your photo, name, bio and links, which Account owns.
     public var onEditProfile: (@MainActor () -> Void)?
@@ -162,26 +347,40 @@ public final class SocialModel {
     /// Your own Social settings, once loaded.
     public private(set) var settings = SocialSettings()
     /// People waiting for you to approve their follow, while your account is private.
-    public private(set) var followRequests: [String] = []
+    public private(set) var followRequests: [String] = [] {
+        didSet { if followRequests != oldValue { alertRevision += 1 } }
+    }
     /// Your saved public posts, newest first.
-    public internal(set) var saved: [SocialPost] = []
+    public internal(set) var saved: [SocialPost] = [] {
+        didSet {
+            if saved.map(\.id) != oldValue.map(\.id) { alertRevision += 1 }
+            if saved != oldValue { updateSaved() }
+        }
+    }
 
     let server: any SocialServer
     let privatePosts: PrivatePosts?
     let profiles: (any ProfileDirectory)?
     public internal(set) var photos: [String: Data] = [:]
-    private var privateFeed: [SocialPost] = []
+    var openPostScreens: Set<UUID> = []
+    /// False while a post is open: it has its comment field where the app's bottom bar would be.
+    public var showsListNavigation: Bool { openPostScreens.isEmpty }
+    var privateFeed: [SocialPost] = []
     /// Live stories: public ones from the server and encrypted ones from the rooms, each marked viewed or not.
     public internal(set) var stories: [SocialStory] = []
     var privateStories: [SocialStory] = []
     /// Stories just published from this device whose server/Matrix refetch hasn't returned them yet.
     var pendingStories: [UUID: SocialStory] = [:]
+    /// Where each story shared from this device stands among your own (`SocialStory.order`).
+    var storyPlaces: [UUID: Date] = [:]
     /// Videos opened for playing, written to this app's own caches, a few at a time (`VideoFiles`).
     @ObservationIgnored let videoFiles = VideoFiles()
     /// What For You has put on screen and hasn't told the server about yet.
     private var shown: Set<UUID> = []
     private var seenThisSession: Set<UUID> = []
-    var deletedPostIDs: Set<UUID> = []
+    var deletedPostIDs: Set<UUID> = [] {
+        didSet { if deletedPostIDs != oldValue { alertRevision += 1 } }
+    }
     var deletingPostIDs: Set<UUID> = []
     /// Opened photos and clips by path, a few at a time, so scrolling back doesn't fetch them again. Kept
     /// only in memory and dropped when the account changes.
@@ -197,19 +396,33 @@ public final class SocialModel {
     @ObservationIgnored var blueskyClient = BlueskyClient()
     /// Your switch. On by default in the app (owner, 2026-12-06: "start on"); off in tests and previews,
     /// which never reach Bluesky.
-    public internal(set) var showBluesky: Bool
+    public internal(set) var showBluesky: Bool {
+        didSet { if showBluesky != oldValue { alertRevision += 1 } }
+    }
     /// Totality's switch for everyone, read from the website.
     public var blueskyAllowed: Bool { blueskyAvailability.allows(at: .now) }
-    var blueskyAvailability = BlueskyAvailability()
+    var blueskyAvailability = BlueskyAvailability() {
+        didSet { if showBluesky && oldValue.allows(at: .now) != blueskyAllowed { alertRevision += 1 } }
+    }
     @ObservationIgnored var blueskySwitchLoad: BlueskyHTTP.Load = { try await BlueskyHTTP.load($0) }
     @ObservationIgnored var blueskySwitchTask: Task<Bool, Never>?
     @ObservationIgnored var blueskyExpiryTask: Task<Void, Never>?
     @ObservationIgnored var blueskyRecheckTask: Task<Void, Never>?
     @ObservationIgnored var blueskyActivity: (@MainActor (String) async throws -> BlueskyActivity)?
     var blueskyPhotoHandles: Set<String> = []
-    public internal(set) var blueskyPosts: [SocialPost] = []
+    public internal(set) var blueskyPosts: [SocialPost] = [] {
+        didSet {
+            if blueskyPosts.map(\.id) != oldValue.map(\.id) { alertRevision += 1 }
+            if blueskyPosts != oldValue { updateSaved() }
+        }
+    }
     /// Your Bluesky timeline's original posts, for Following, once you've connected.
-    public internal(set) var blueskyFollowing: [SocialPost] = []
+    public internal(set) var blueskyFollowing: [SocialPost] = [] {
+        didSet {
+            if blueskyFollowing.map(\.id) != oldValue.map(\.id) { alertRevision += 1 }
+            if blueskyFollowing != oldValue { updateSaved() }
+        }
+    }
     /// "Bluesky posts can't load right now. Showing Totality posts."
     public internal(set) var blueskyProblem: String?
     var blueskyHiddenSet: Set<String> = []
@@ -234,8 +447,14 @@ public final class SocialModel {
         privatePosts = privateRooms.map(PrivatePosts.init)
         self.profiles = profiles
         self.feedNow = feedNow
+        privatePosts?.onChange = { [weak self] in self?.alertRevision += 1 }
         feedRefresher.add("feed") { [weak self] in
             await self?.load(excludingShown: false) ?? .done
+        }
+        // Only a pull brings in what waited behind the saved feed.
+        feedRefresher.add("new posts", onlyWhenPulled: true) { [weak self] in
+            self?.showNewPosts()
+            return .done
         }
         savedRefresher.add("saved posts") { [weak self] in
             await self?.reloadSaved(reportNotice: false) ?? .done
@@ -270,8 +489,13 @@ public final class SocialModel {
 
     @discardableResult
     private func load(excludingShown: Bool) async -> RefreshOutcome {
+        #if DEBUG
+        if usesHomeSample { return .done }
+        #endif
         // Whoever asks while a load is running waits for that one. It runs on its own, so closing Social
         // partway doesn't stop it and leave the next visit with nothing.
+        if let loading { return await loading.value }
+        await restoreSaved()
         if let loading { return await loading.value }
         let task = Task { await loadFeeds(excludingShown: excludingShown) }
         loading = task
@@ -290,7 +514,7 @@ public final class SocialModel {
         do {
             let me = try await server.me()
             // Someone else signed in since the last load: nothing of the last account's may stay on screen.
-            if let old = self.me, old != me { forgetAccount() }
+            if let old = self.me ?? savedCopy?.username, old != me { forgetAccount() }
             self.me = me
             if blueskyAccount == nil { blueskyAccount = BlueskyAccount(store: blueskySessionStore(me)) }
             if closeFriends.isEmpty { closeFriends = rememberedCloseFriends(of: me) }
@@ -299,6 +523,10 @@ public final class SocialModel {
             let followed = try await everyoneFollowed(by: me)
             followingSet = Set(followed.map(\.username))
             mutedAuthors = Set(followed.filter(\.muted).map { $0.username.lowercased() })
+            if !savedOnly.isEmpty {
+                let known = Set((followingSet + [me]).map { $0.lowercased() })
+                privateFeed.removeAll { savedOnly.contains($0.id) && !known.contains($0.author.lowercased()) }
+            }
             tags = (try? await server.topTags()) ?? tags
             settings = (try? await server.settings()) ?? settings
             if settings.privateAccount { followRequests = (try? await server.followRequests()) ?? followRequests }
@@ -307,7 +535,17 @@ public final class SocialModel {
             try await loadFollowing(forHome: excludingShown)
             outcome = forYouOutcome
             await bluesky
-            phase = .ready
+            switch outcome {
+            case .done: phase = .ready
+            case .offline: phase = forYou.isEmpty && following.isEmpty ? .failed("You’re offline") : .offline
+            case .failed(let message): phase = .failed(message)
+            }
+            if outcome == .done {
+                if !readerLooking { showNewPosts() }
+                recheckSaved()
+            }
+            applyWaiting()
+            if outcome == .done { await drainWaiting() }
             if !excludingShown { await removeLeftoverMedia() }
         } catch where error.isStop {
             // What was showing stays.
@@ -316,7 +554,7 @@ public final class SocialModel {
         } catch let error as SocialError {
             outcome = Self.refreshFailure(error)
             switch error {
-            case .offline: phase = forYou.isEmpty && following.isEmpty ? .failed(error.message) : .offline
+            case .offline: phase = forYou.isEmpty && following.isEmpty ? .failed("You’re offline") : .offline
             case .signedOut:
                 forgetAccount()
                 phase = .unavailable(error.message)
@@ -333,7 +571,22 @@ public final class SocialModel {
 
     /// Drops everything that was the signed-in account's: its feeds, its private posts, its lists of
     /// friends and follows, its settings and what For You has shown it.
+    func clearPostActions() {
+        interruptedPost = nil
+        setAsideTimer?.cancel()
+        setAside = nil
+        postUndoTimer?.cancel()
+        postUndo = nil
+    }
+
     func forgetAccount() {
+        clearPostActions()
+        eraseSaved()
+        friendsFailed = false
+        savedOnly = []
+        clearWaiting()
+        restoredHomeCopy = nil
+        restoredPicture = nil
         mediaCache = [:]
         photoCopyStates = [:]
         mediaOrder = []
@@ -341,6 +594,7 @@ public final class SocialModel {
         stories = []
         privateStories = []
         pendingStories = [:]
+        storyPlaces = [:]
         me = nil
         forYou = []
         following = []
@@ -357,9 +611,14 @@ public final class SocialModel {
         savingToReader = []
         clearComposerDraft()
         opened = [:]
+        if !cachedCommentsByPost.isEmpty {
+            cachedCommentsByPost = [:]
+            alertRevision += 1
+        }
         savedPrivate = []
         blockedAuthors = []
         mutedAuthors = []
+        outgoingRequests = []
         followingSet = []
         followRequests = []
         saved = []
@@ -370,6 +629,8 @@ public final class SocialModel {
         photos = [:]
         requestedProfile = nil
         requestedPost = nil
+        requestedComment = nil
+        requestedFollowRequest = nil
         requestedPublicPost = nil
         requestedSearchPost = nil
         requestedSharedPost = nil
@@ -382,14 +643,21 @@ public final class SocialModel {
 
     @discardableResult
     func loadForYou(excludingShown: Bool = false) async -> RefreshOutcome {
+        await commitNotInterested()
         loadingCount += 1
         defer { loadingCount -= 1 }
         do {
             let posts = try await server.forYou(tag: tag)
-            forYou = excludingShown ? posts.filter { !seenThisSession.contains($0.id) } : posts
+            if holdsNewPosts, tag == nil {
+                noteWaiting(posts, beyond: forYou)
+                forYou = held(forYou, fresh: posts) { !mutedAuthors.contains($0.author.lowercased()) }
+            } else {
+                savedOnly.subtract(posts.map(\.id))
+                forYou = excludingShown ? posts.filter { !seenThisSession.contains($0.id) } : posts
+            }
             return .done
         } catch {
-            if case .ready = phase, !feedRefresher.isRefreshing, !error.isStop { notice = (error as? SocialError)?.message }
+            if case .ready = phase, loading == nil, !feedRefresher.isRefreshing, !error.isStop { notice = (error as? SocialError)?.message }
             return Self.refreshFailure(error)
         }
     }
@@ -398,15 +666,30 @@ public final class SocialModel {
         let publicPosts = try await server.following(before: nil)
         do {
             try await loadPrivate(reconcileMembership: !forHome)
+            friendsFailed = false
         } catch {
-            if !error.isStop { notice = "Friends posts didn't load: \((error as? SharedRoomError)?.message ?? "try again")." }
+            // Said on the feed with Try again, without how it works inside.
+            if !error.isStop { friendsFailed = true }
         }
         let encryptedPosts = privateFeed.filter { !mutedAuthors.contains($0.author.lowercased()) }
-        following = (publicPosts + encryptedPosts).sorted { $0.feedDate > $1.feedDate }.map { post in
-            guard post.audience != .everyone, savedPrivate.contains(post.id) else { return post }
+        let fresh = (publicPosts + encryptedPosts).sorted { $0.feedDate > $1.feedDate }.map { post in
             var post = post
+            guard post.audience != .everyone, savedPrivate.contains(post.id) else { return post }
             post.saved = true
             return post
+        }
+        // Friends posts still only saved stay as they are until their room has been read.
+        savedOnly.subtract(publicPosts.map(\.id))
+        if holdsNewPosts {
+            let known = Set((followingSet + [me].compactMap { $0 }).map { $0.lowercased() })
+            noteWaiting(fresh, beyond: following)
+            following = held(following, fresh: fresh) { post in
+                // A Friends post its room no longer has is gone, and a repost can't be checked.
+                post.audience == .everyone && post.repostedBy == nil && known.contains(post.author.lowercased())
+                    && !mutedAuthors.contains(post.author.lowercased())
+            }
+        } else {
+            following = fresh
         }
         if !forHome { await loadStories() }
     }
@@ -421,11 +704,18 @@ public final class SocialModel {
         // Only those of someone you no longer follow go.
         if timelines.isEmpty, (!privateFeed.isEmpty || !privateStories.isEmpty) {
             let known = Set((followingSet + [me]).map { $0.lowercased() })
-            privateFeed.removeAll { !known.contains($0.author.lowercased()) }
+            privateFeed.removeAll { !known.contains($0.author.lowercased()) || (savedOnly.contains($0.id) && !mayStillRead($0, as: me)) }
             privateStories.removeAll { !known.contains($0.author.lowercased()) }
             return
         }
-        privateFeed = timelines.flatMap(\.posts)
+        let read = timelines.flatMap(\.posts)
+        let rooms = Set(timelines.map(\.room))
+        // A saved post whose room wasn't read this time stays, as long as this person is still let in.
+        let unread = privateFeed.filter {
+            savedOnly.contains($0.id) && !rooms.contains($0.room ?? "") && followingSet.contains($0.author) && mayStillRead($0, as: me)
+        }
+        savedOnly.subtract(read.map(\.id))
+        privateFeed = read + unread
         privateStories = timelines.flatMap(\.stories)
         guard reconcileMembership else { return }
         friends = Set(try await server.friends())
@@ -437,6 +727,22 @@ public final class SocialModel {
         }
     }
 
+    /// The server has answered for a saved post, or says it's no longer this person's to see.
+    func checked(_ post: SocialPost) {
+        update(post.id) { shown in
+            let reposter = shown.repostedBy
+            shown = post
+            shown.repostedBy = reposter
+        }
+    }
+
+    func gone(_ id: UUID) {
+        forYou.removeAll { $0.id == id }
+        following.removeAll { $0.id == id }
+        saved.removeAll { $0.id == id }
+        opened[id] = nil
+    }
+
     /// Opens a #tag's page: For You filtered to it. Whatever is open, a post or a profile, gives way (the home
     /// view watches `tagRequests`).
     public func showTag(_ name: String) {
@@ -445,7 +751,11 @@ public final class SocialModel {
         tagRequests += 1
     }
 
-    public func refresh() async { await load() }
+    public func refresh() async {
+        await commitNotInterested()
+        showNewPosts()
+        await load()
+    }
 
     private func loadPhotos() async {
         guard let profiles else { return }
@@ -455,12 +765,20 @@ public final class SocialModel {
         }
     }
 
+    /// Faces for people named on screen who wrote none of the feed, such as commenters.
+    func loadFaces(of names: [String]) async {
+        let wanted = Set(names).filter { photos[$0] == nil }
+        guard !wanted.isEmpty, let profiles, let found = try? await profiles.profiles(of: Array(wanted), photos: [:]) else { return }
+        for (name, profile) in found { if let photo = profile.photo { photos[name] = photo } }
+    }
+
     public var posts: [SocialPost] { feed == .forYou ? mixedForYou : mixedFollowing }
 
     /// The home tile: the newest from people you follow, else what For You has. Nil until Social has
     /// loaded, so the tile never claims it's empty while it's loading.
     public var glance: ModuleGlance? {
-        guard phase == .ready || phase == .offline else { return nil }
+        if let copy = visibleHomeCopy { return ModuleGlance(lines: [copy.headline]) }
+        guard phase == .ready || phase == .offline || savedShowing else { return nil }
         let source = following.filter { $0.author != me }.isEmpty ? forYou : following.filter { $0.author != me }
         guard !source.isEmpty else { return ModuleGlance(lines: ["Nothing new yet"], isQuiet: true) }
         return ModuleGlance(lines: source.prefix(4).map { "\(Handle.display($0.author)): \($0.headline)" })
@@ -480,9 +798,52 @@ public final class SocialModel {
         try? await server.markSeen(batch, notInterested: false)
     }
 
+    /// A post taken away as not interesting, held for a few seconds so it can be put back.
+    private(set) var setAside: (post: SocialPost, index: Int?, token: UUID)?
+    private var setAsideTimer: Task<Void, Never>?
+    nonisolated static var undoSeconds: Double { NoticeDuration.undo }
+
     public func notInterested(_ post: SocialPost) async {
+        guard post.audience == .everyone, post.bluesky == nil, !lookingOnly(post.id) else { return }
+        await commitNotInterested()
+        let index = forYou.firstIndex { $0.id == post.id }
         forYou.removeAll { $0.id == post.id }
-        do { try await server.markSeen([post.id], notInterested: true) } catch { notice = (error as? SocialError)?.message }
+        let token = UUID()
+        setAside = (post, index, token)
+        setAsideTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.undoSeconds))
+            guard !Task.isCancelled, self?.setAside?.token == token else { return }
+            await self?.commitNotInterested()
+        }
+    }
+
+    /// Puts it back. The server was never told.
+    func undoNotInterested() {
+        guard let held = setAside else { return }
+        setAside = nil
+        setAsideTimer?.cancel()
+        guard let index = held.index, !forYou.contains(where: { $0.id == held.post.id }),
+              !blockedAuthors.contains(held.post.author.lowercased()), !mutedAuthors.contains(held.post.author.lowercased()) else { return }
+        forYou.insert(held.post, at: min(index, forYou.count))
+    }
+
+    /// Tells the server, once the chance to undo has passed or the feed is about to be read again.
+    func commitNotInterested() async {
+        guard let held = setAside else { return }
+        setAside = nil
+        setAsideTimer = nil
+        do { try await server.markSeen([held.post.id], notInterested: true) } catch { notice = (error as? SocialError)?.message }
+    }
+
+    /// Mute and Block from a post's own menu, where only the username is known.
+    func muteAuthor(_ username: String) async -> Bool {
+        do { return await setMuted(true, try await profile(username)) }
+        catch { notice = Self.message(error); return false }
+    }
+
+    func blockAuthor(_ username: String) async -> Bool {
+        do { return await setBlocked(true, try await profile(username)) }
+        catch { notice = Self.message(error); return false }
     }
 
     // MARK: Posting
@@ -499,7 +860,9 @@ public final class SocialModel {
     private var pendingPostMedia: (id: UUID, author: String, media: [PostMedia])?
 
     /// Returns the acknowledged post so the composer can open it immediately.
-    func submitPost(_ audience: Audience, title: String, body: String, attachments: [Attachment], submissionID: UUID? = nil) async -> SocialPost? {
+    /// `mayWait` is for a press of Post: with no connection it is sealed here and sent once there is one.
+    func submitPost(_ audience: Audience, title: String, body: String, attachments: [Attachment], submissionID: UUID? = nil,
+                    mayWait: Bool = false) async -> SocialPost? {
         publishingCount += 1
         defer { publishingCount -= 1 }
         let date = Date()
@@ -509,8 +872,11 @@ public final class SocialModel {
             notice = problem
             return nil
         }
+        if mayWait, cantSend, snapshotStore != nil {
+            return await queuePost(audience, title: cleanTitle, body: cleanBody, attachments: attachments, id: submissionID ?? UUID(), attempted: false)
+        }
         guard let me else {
-            notice = "Sign in again to post."
+            notice = savedShowing ? savedRefusal : "Sign in again to post."
             return nil
         }
         let tags = PostTags.find(in: cleanTitle + " " + cleanBody)
@@ -527,7 +893,7 @@ public final class SocialModel {
                 if audience.isEncrypted { (bytes, key) = try MediaSeal.seal(item.data) }
                 let path = try await server.uploadMedia(bytes, contentType: audience.isEncrypted ? "application/octet-stream" : item.contentType)
                 let stored = PostMedia(kind: item.kind, path: path, size: bytes.count, width: item.width, height: item.height,
-                                       duration: item.duration, key: key, store: .totality)
+                                       duration: item.duration, key: key, store: .totality, blur: await Self.blur(item))
                 uploaded.append(stored)
                 media.append(stored)
                 if item.kind != .video { remember(item.data, at: path) }
@@ -569,6 +935,7 @@ public final class SocialModel {
             let post = SocialPost(id: id, author: me, audience: audience, title: title, body: cleanBody,
                                   tags: tags, date: date, room: room, media: media)
             if pendingPostMedia?.id == submissionID { pendingPostMedia = nil }
+            showNewPosts()
             remember([post])
             return post
         } catch SocialError.postDeliveryUnknown, SharedRoomError.deliveryUnknown {
@@ -580,6 +947,9 @@ public final class SocialModel {
             if let submissionID, !media.isEmpty { pendingPostMedia = (submissionID, me, media) }
             notice = SocialError.missingPostReceipt.message
             return nil
+        } catch SocialError.offline where mayWait && snapshotStore != nil {
+            await removeMedia(uploaded)
+            return await queuePost(audience, title: cleanTitle, body: cleanBody, attachments: attachments, id: submissionID ?? UUID(), attempted: true)
         } catch {
             // Nothing half-posted stays on the server; what can't go now goes on a later load.
             await removeMedia(uploaded)
@@ -588,8 +958,51 @@ public final class SocialModel {
         }
     }
 
+    /// Sends a post that waited: the same ID, the same audience and the same words as were approved.
+    func send(_ item: WaitingSocial, attachments: [Attachment]) async throws {
+        var media: [PostMedia] = []
+        do {
+            for attachment in attachments {
+                var bytes = attachment.data
+                var key: String?
+                if item.audience.isEncrypted { (bytes, key) = try MediaSeal.seal(bytes) }
+                let path = try await server.uploadMedia(bytes, contentType: item.audience.isEncrypted ? "application/octet-stream" : attachment.contentType)
+                media.append(PostMedia(kind: attachment.kind, path: path, size: bytes.count, width: attachment.width,
+                                       height: attachment.height, duration: attachment.duration, key: key, store: .totality,
+                                       blur: await Self.blur(attachment)))
+            }
+            if let problem = MediaLimits.problem(media, encrypted: item.audience.isEncrypted) { throw SocialError.refused(problem) }
+            let title = item.title.isEmpty ? nil : item.title
+            let tags = PostTags.find(in: item.title + " " + item.body)
+            if item.audience == .everyone {
+                _ = try await server.publish(title: title, body: item.body, tags: tags, media: media, submissionID: item.id)
+            } else {
+                guard let privatePosts else { throw SocialError.offline }
+                if item.audience == .friends { try await privatePosts.setMembers(Set(try await server.friends()), of: .friends) }
+                _ = try await privatePosts.publishWithRoom(item.audience, title: title, body: item.body, tags: tags, media: media,
+                                                           date: item.date, submissionID: item.id)
+            }
+        } catch SocialError.missingPostReceipt {
+            // The server has it. Its files stay.
+        } catch {
+            // After an unclear answer the post may be there, so its files stay.
+            if error as? SocialError != .postDeliveryUnknown, error as? SharedRoomError != .deliveryUnknown { await removeMedia(media) }
+            throw error
+        }
+    }
+
+    func rememberWaiting(_ data: Data, at path: String) { remember(data, at: path) }
+
     public func articleSubscription(_ handle: String, subscribe: Bool? = nil) async throws -> Bool {
-        try await server.articleSubscription(handle, subscribe: subscribe)
+        #if DEBUG
+        if usesHomeSample {
+            if let subscribe {
+                if subscribe { sampleSubscriptions.insert(handle) } else { sampleSubscriptions.remove(handle) }
+            }
+            return sampleSubscriptions.contains(handle)
+        }
+        #endif
+        return try await server.articleSubscription(handle, subscribe: subscribe)
     }
 
     public func publishArticle(_ article: ArticleSubmission) async throws -> UUID {
@@ -614,7 +1027,7 @@ public final class SocialModel {
                 var key: String?
                 if audience.isEncrypted { (bytes, key) = try MediaSeal.seal(bytes) }
                 let path = try await server.uploadMedia(bytes, contentType: audience.isEncrypted ? "application/octet-stream" : cover.contentType)
-                media = [PostMedia(kind: .photo, path: path, size: bytes.count, width: cover.width, height: cover.height, key: key, store: .totality)]
+                media = [PostMedia(kind: .photo, path: path, size: bytes.count, width: cover.width, height: cover.height, key: key, store: .totality, blur: await Self.blur(cover))]
             }
 
             let tags = article.draft.normalizedTags ?? []
@@ -664,11 +1077,27 @@ public final class SocialModel {
             return data
         }
         if let found = mediaCache[item.path] { return found }
-        let stored = try await server.media(item)
-        let data = try item.key.map { try MediaSeal.open(stored, key: $0) } ?? stored
-        // Videos are too big to keep in memory; `videoFile` keeps them on disk instead.
-        if item.kind != .video { remember(data, at: item.path) }
-        return data
+        #if DEBUG
+        // A sample's pictures are drawn here, as Photos' and Home's are. Nothing is fetched.
+        if usesHomeSample, let scene = DebugSampleAssets.sceneOverride(for: item.path) {
+            if let drawn = DebugSampleAssets.picture(scene, side: 900) { return drawn }
+        }
+        #endif
+        // A post still to be sent has its pictures here only.
+        if item.path.hasPrefix("social.outbox."), let kept = await snapshotStore?.load(Data.self, key: item.path) { return kept }
+        // Thumbnails of a saved post aren't kept in memory, so the full picture loads once it's live.
+        if isSavedPicture(item), let small = await savedThumbnail(item) { return small }
+        do {
+            let stored = try await server.media(item)
+            let data = try item.key.map { try MediaSeal.open(stored, key: $0) } ?? stored
+            // Videos are too big to keep in memory; `videoFile` keeps them on disk instead.
+            if item.kind != .video { remember(data, at: item.path) }
+            keepThumbnail(data, of: item)
+            return data
+        } catch {
+            if !error.isStop, let small = await savedThumbnail(item) { return small }
+            throw error
+        }
     }
 
     /// A video ready to play from a file: fetched, opened on this device if it was sealed, and written to
@@ -687,7 +1116,54 @@ public final class SocialModel {
         while mediaOrder.count > Self.mediaCacheSize { mediaCache[mediaOrder.removeFirst()] = nil }
     }
 
+    // A published post can be retracted. Deletion waits so Undo preserves its ID, files and replies.
+    struct PostUndo {
+        let post: SocialPost
+        let deleting: Bool
+        let token = UUID()
+        let until = Date().addingTimeInterval(SocialModel.undoSeconds)
+    }
+    private(set) var postUndo: PostUndo?
+    private var postUndoTimer: Task<Void, Never>?
+
+    func offerUndo(_ post: SocialPost, deleting: Bool) {
+        guard post.author == me || isWaitingPost(post.id) else { return }
+        guard !deleting || !lookingOnly(post.id), sendingWaiting != post.id else { return }
+        let prior = postUndo
+        postUndoTimer?.cancel()
+        let pending = PostUndo(post: post, deleting: deleting)
+        postUndo = pending
+        if let prior, prior.deleting, prior.post.id != post.id {
+            Task { [weak self] in
+                guard let self, self.me == prior.post.author else { return }
+                await self.delete(prior.post)
+            }
+        }
+        postUndoTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(Self.undoSeconds)) } catch { return }
+            await self?.finishPostUndo(pending.token, undo: false)
+        }
+    }
+
+    func finishPostUndo(_ token: UUID, undo: Bool) async {
+        guard let pending = postUndo, pending.token == token else { return }
+        postUndo = nil
+        postUndoTimer = nil
+        guard pending.deleting != undo else {
+            if isWaitingPost(pending.post.id) { await drainWaiting() }
+            return
+        }
+        let post = pending.post
+        guard post.author == me || isWaitingPost(post.id) else { return }
+        if sendingWaiting == post.id { notice = "This post is already sending."; return }
+        let queued = isWaitingPost(post.id)
+        await delete(post)
+        if queued && !waiting.isEmpty { await drainWaiting() }
+    }
+
     public func delete(_ post: SocialPost) async {
+        if isWaitingPost(post.id) { return await cancelWaiting(post.id) }
+        if lookingOnly(post.id) { return }
         guard deletingPostIDs.insert(post.id).inserted else { return }
         defer { deletingPostIDs.remove(post.id) }
         do {
@@ -719,7 +1195,14 @@ public final class SocialModel {
     }
 
     public func toggleLike(_ post: SocialPost) async {
-        if let ref = post.bluesky { return await toggleBlueskyLike(self.post(post.id) ?? post, ref: ref) }
+        if isWaitingPost(post.id) { return }
+        if let ref = post.bluesky {
+            if lookingOnly(post.id) { return }
+            return await toggleBlueskyLike(self.post(post.id) ?? post, ref: ref)
+        }
+        let post = self.post(post.id) ?? post
+        if mustWait(post.id) { return await queueLike(post, attempted: false) }
+        if lookingOnly(post.id) { return }
         let liked = !post.liked
         update(post.id) { $0.liked = liked; $0.likes += liked ? 1 : -1 }
         do {
@@ -727,6 +1210,7 @@ public final class SocialModel {
             if liked && post.audience == .everyone { nudge(post.author) }
         } catch {
             update(post.id) { $0.liked = !liked; $0.likes += liked ? -1 : 1 }
+            if snapshotStore != nil, Self.isConnectionLoss(error) { return await queueLike(post, attempted: true) }
             notice = Self.message(error)
         }
     }
@@ -737,6 +1221,7 @@ public final class SocialModel {
     /// Following as "You reposted" at once. Friends and Close-friends posts never get here: they can't be
     /// reposted, and neither can your own.
     public func toggleRepost(_ post: SocialPost) async {
+        if lookingOnly(post.id) { return }
         let post = self.post(post.id) ?? post
         if let ref = post.bluesky { return await toggleBlueskyRepost(post, ref: ref) }
         guard post.canRepost(by: me) else {
@@ -774,7 +1259,10 @@ public final class SocialModel {
         return privatePosts?.comments(on: post) ?? []
     }
 
-    public func comment(_ text: String, on post: SocialPost, replyingTo parent: UUID?) async -> Bool {
+    public func comment(_ text: String, on post: SocialPost, replyingTo parent: UUID?, mayWait: Bool = false) async -> Bool {
+        if isWaitingPost(post.id) { return false }
+        let queues = mayWait && post.bluesky == nil && mustWait(post.id)
+        if !queues, lookingOnly(post.id) { return false }
         if post.bluesky != nil {
             // A selected parent must include the original Bluesky URI and CID.
             guard parent == nil else { return false }
@@ -785,22 +1273,55 @@ public final class SocialModel {
             notice = body.isEmpty ? "Write a comment first." : "That comment is too long."
             return false
         }
+        if queues { return await queueComment(body, on: post, replyingTo: parent, id: UUID(), attempted: false) }
         let before = self.post(post.id)?.comments ?? post.comments
+        let id = UUID()
         do {
             if post.audience == .everyone {
                 try await server.comment(body, on: post.id, replyingTo: parent)
                 nudge(post.author)
             } else {
-                try await privatePosts?.comment(body, on: post, replyingTo: parent)
+                try await privatePosts?.comment(body, on: post, replyingTo: parent, id: id)
                 try? await loadFollowing()
             }
             // Reading the room back may have counted it already.
             update(post.id) { $0.comments = max($0.comments, before + 1) }
             return true
         } catch {
+            if mayWait, snapshotStore != nil, Self.isConnectionLoss(error) {
+                return await queueComment(body, on: post, replyingTo: parent, id: id, attempted: true)
+            }
             notice = Self.message(error)
             return false
         }
+    }
+
+    /// Only the comment's author or the post's owner may delete it, for everyone.
+    public func canDelete(_ comment: SocialComment, on post: SocialPost) -> Bool {
+        guard let me, post.bluesky == nil else { return false }
+        return comment.author.lowercased() == me.lowercased() || post.author.lowercased() == me.lowercased()
+    }
+
+    /// Returns the comments that are left, or nil when nothing was removed.
+    public func deleteComment(_ comment: SocialComment, on post: SocialPost, from list: [SocialComment]) async -> [SocialComment]? {
+        guard canDelete(comment, on: post), !lookingOnly(post.id) else { return nil }
+        do {
+            if post.audience == .everyone {
+                try await server.deleteComment(comment.id)
+            } else {
+                guard let privatePosts else { throw SocialError.offline }
+                try await privatePosts.deleteComment(comment.id, on: post)
+                try? await loadFollowing()
+            }
+        } catch {
+            notice = Self.message(error)
+            return nil
+        }
+        // Its replies go with it.
+        let left = list.filter { $0.id != comment.id && $0.parent != comment.id }
+        setCachedComments(left, for: post.id)
+        update(post.id) { $0.comments = left.count }
+        return left
     }
 
     func update(_ id: UUID, _ change: (inout SocialPost) -> Void) {
@@ -817,6 +1338,7 @@ public final class SocialModel {
     }
 
     public func post(_ id: UUID) -> SocialPost? {
+        if let mine = waitingPost(id) { return mine }
         let found = forYou.first { $0.id == id } ?? following.first { $0.id == id } ?? saved.first { $0.id == id }
             ?? blueskyPosts.first { $0.id == id } ?? blueskyFollowing.first { $0.id == id } ?? opened[id]
         return found?.bluesky == nil || blueskyOn ? found : nil
@@ -833,9 +1355,19 @@ public final class SocialModel {
         return privatePosts.rooms.localMembership(in: room, for: viewer) == true
     }
 
+    private func roomPost(_ id: UUID) -> SocialPost? {
+        _ = alertRevision // Rooms aren't observed themselves. This redraws the page when one changes.
+        return privatePosts?.timelines.values.lazy.compactMap { $0.posts.first { $0.id == id } }.first
+    }
+
     func postForDetail(_ id: UUID) -> SocialPost? {
-        guard !deletedPostIDs.contains(id), let post = post(id), !blockedAuthors.contains(post.author.lowercased()) else { return nil }
+        if let mine = waitingPost(id) { return mine }
+        // An alert can open a post the feeds filter out. It's read from its room each time, never copied, so a
+        // change or removal there shows here.
+        guard !deletedPostIDs.contains(id), let post = post(id) ?? roomPost(id), !blockedAuthors.contains(post.author.lowercased()) else { return nil }
         if post.audience == .everyone { return post }
+        // A saved Friends post can be opened while this person is still let into its room.
+        if savedOnly.contains(id), let viewer = me ?? savedCopy?.username, mayStillRead(post, as: viewer) { return post }
         guard let me, canShowPrivatePost(post, to: me) else { return nil }
         return post
     }
@@ -926,12 +1458,15 @@ public final class SocialModel {
             try Task.checkCancellation()
             let text = "\(post.headline) \(post.body) \(post.author)"
             guard terms.allSatisfy({ SearchText.find($0, in: text) != nil }) else { return nil }
-            return SearchHit(module: .social, itemID: post.id.uuidString, title: post.headline, detail: Handle.display(post.author), date: post.feedDate)
+            return SearchHit(module: .social, itemID: post.id.uuidString, title: post.headline,
+                             detail: Handle.display(post.author) + (post.bluesky == nil ? "" : " · Bluesky"), date: post.feedDate)
         }
     }
 
     /// Posts opened from a profile, which aren't in either feed.
-    private var opened: [UUID: SocialPost] = [:]
+    var opened: [UUID: SocialPost] = [:] {
+        didSet { if opened.keys != oldValue.keys { alertRevision += 1 } }
+    }
 
     func resetBlueskyViewer() {
         blueskyFollowing = []
@@ -962,6 +1497,14 @@ public final class SocialModel {
     // MARK: People
 
     public func profile(_ username: String) async throws -> SocialProfile {
+        #if DEBUG
+        if usesHomeSample {
+            if case .failed(let message) = phase { throw SocialError.failed(message) }
+            if let profile = sampleProfiles[username] { return profile }
+            if let person = samplePeople.first(where: { $0.username == username }) { return person.profile }
+            return SocialProfile(username: username, displayName: nil, bio: nil)
+        }
+        #endif
         guard let profile = try await server.profile(username) else { throw SocialError.noSuchPerson(username) }
         if photos[username] == nil, let found = try? await profiles?.profile(of: username), let photo = found.photo {
             photos[username] = photo
@@ -975,6 +1518,9 @@ public final class SocialModel {
     /// never shows, not even as a gap. The first page reads the rooms again, so it isn't left to whatever
     /// the feed last managed to read.
     public func posts(by username: String, before: Date? = nil) async throws -> [SocialPost] {
+        #if DEBUG
+        if usesHomeSample { return before == nil ? samplePosts[username] ?? [] : [] }
+        #endif
         if before == nil {
             do { try await loadPrivate() } catch {
                 if !error.isStop { notice = "Friends posts didn't load: \((error as? SharedRoomError)?.message ?? "try again")." }
@@ -1011,16 +1557,38 @@ public final class SocialModel {
 
     private static func same(_ a: String, _ b: String) -> Bool { a.lowercased() == b.lowercased() }
 
-    private func nudge(_ username: String) {
+    func nudge(_ username: String) {
         guard let me, !Self.same(username, me) else { return }
         onActivity?([username.lowercased()])
     }
 
     public func setFollowing(_ follow: Bool, _ username: String) async -> Bool {
+        if me == nil, savedShowing { notice = savedRefusal; return false }
         do {
+            #if DEBUG
+            if usesHomeSample {
+                var person = try await profile(username)
+                person.requested = follow && person.privateAccount
+                person.iFollow = follow && !person.privateAccount
+                sampleProfiles[username] = person
+                if let i = samplePeople.firstIndex(where: { $0.username == username }) {
+                    samplePeople[i].iFollow = person.iFollow
+                    samplePeople[i].requested = person.requested
+                }
+                return true
+            }
+            #endif
+            let viewer = me
             try await server.setFollowing(follow, username)
+            let current = follow ? (try? await server.profile(username)) : nil
+            guard viewer == me else { return false }
+            outgoingRequests.remove(username)
             if follow {
-                followingSet.insert(username)
+                if current?.iFollow == true { followingSet.insert(username) }
+                else {
+                    followingSet.remove(username)
+                    if current?.requested == true { outgoingRequests.insert(username) }
+                }
             } else {
                 followingSet.remove(username)
                 following.removeAll { Self.same($0.repostedBy?.handle ?? $0.author, username) }
@@ -1111,6 +1679,9 @@ public final class SocialModel {
 
     /// Close friends are chosen from the people you follow. They're the members of your Close-friends room.
     public func setCloseFriends(_ people: Set<String>) async -> Bool {
+        #if DEBUG
+        if usesHomeSample { closeFriends = people; return true }
+        #endif
         guard let privatePosts, privateReason == nil else {
             notice = privateReason
             return false
@@ -1152,22 +1723,72 @@ public final class SocialModel {
         followRequests = found
     }
 
-    public func answerRequest(_ username: String, approve: Bool) async {
+    var requestLog: ActivityLog?
+    private var answering: Set<String> = []
+
+    @discardableResult
+    public func answerRequest(_ username: String, approve: Bool, event: UUID? = nil) async -> Bool {
+        guard answering.insert(username).inserted else { return false }
+        defer { answering.remove(username) }
+        let account = accountID
         do {
-            if approve { try await server.approveFollower(username) } else { try await server.removeFollower(username) }
+            #if DEBUG
+            if usesHomeSample {
+                guard sampleRequests[username] == event, sampleRequests[username] != nil else { return false }
+                sampleRequests[username] = nil
+                sampleProfiles[username]?.followsMe = approve
+            } else {
+                try await answerPending(username, approve: approve, event: event, account: account)
+            }
+            #else
+            try await answerPending(username, approve: approve, event: event, account: account)
+            #endif
+            guard accountID == account else { return false }
             followRequests.removeAll { $0 == username }
+            invalidateSharedAudience()
+            if let log = requestLog, log.owner == account {
+                for entry in log.entries where entry.module == .social && entry.target.kind == "request"
+                    && entry.target.item == username && (event == nil || entry.target.event == event?.uuidString) {
+                    log.resolveRequest(entry.id, profile: NotificationTarget(module: .social, kind: "profile", item: username, owner: account))
+                }
+            }
+            return true
         } catch {
-            notice = Self.message(error)
+            if account == accountID { notice = Self.message(error) }
+            return false
         }
+    }
+
+    private func answerPending(_ username: String, approve: Bool, event: UUID?, account: String?) async throws {
+        guard try await server.followRequests().contains(username) else {
+            followRequests.removeAll { $0 == username }
+            throw SocialError.refused("This request is no longer here.")
+        }
+        if let event, try await server.pendingRequest(username, id: event) == false {
+            throw SocialError.refused("This request is no longer here.")
+        }
+        guard accountID == account, !Task.isCancelled else { throw CancellationError() }
+        if approve { try await server.approveFollower(username) }
+        else if let event { try await server.declineRequest(username, id: event) }
+        else { try await server.removeFollower(username) }
     }
 
     /// Stops someone following you. They aren't told; they just stop seeing a private account's posts.
     /// They also leave your encrypted Friends room and your Close friends straight away, so your next
     /// Friends or Close-friends post doesn't reach them.
     public func removeFollower(_ username: String) async -> Bool {
+        #if DEBUG
+        if usesHomeSample {
+            sampleProfiles[username]?.followsMe = false
+            if let i = samplePeople.firstIndex(where: { $0.username == username }) { samplePeople[i].followsMe = false }
+            return true
+        }
+        #endif
         do { try await server.removeFollower(username) } catch { notice = Self.message(error); return false }
+        invalidateSharedAudience()
+        friends.remove(username)
         if let privatePosts, privateReason == nil {
-            friends = Set((try? await server.friends()) ?? Array(friends.subtracting([username])))
+            friends = Set((try? await server.friends()) ?? Array(friends))
             if closeFriends.contains(username) { _ = await setCloseFriends(closeFriends.subtracting([username])) }
             if (try? await privatePosts.members(.friends))?.contains(username) == true {
                 try? await privatePosts.setMembers(friends, of: .friends)
@@ -1178,6 +1799,9 @@ public final class SocialModel {
 
     /// Muting hides their posts from your feeds. They aren't told.
     public func setMuted(_ muted: Bool, _ profile: SocialProfile) async -> Bool {
+        #if DEBUG
+        if usesHomeSample { sampleProfiles[profile.username] = profile; sampleProfiles[profile.username]?.muted = muted; return true }
+        #endif
         guard let id = profile.id else { return false }
         do {
             try await server.setMuted(muted, id)
@@ -1201,6 +1825,12 @@ public final class SocialModel {
     /// Blocking is Totality-wide: neither of you sees the other's posts, likes, comments or follows, and it
     /// covers Messages too. They aren't told. Blocking also takes them out of your encrypted rooms.
     public func setBlocked(_ blocked: Bool, _ profile: SocialProfile) async -> Bool {
+        #if DEBUG
+        if usesHomeSample {
+            if blocked { blockedAuthors.insert(profile.username) } else { blockedAuthors.remove(profile.username) }
+            return true
+        }
+        #endif
         guard let id = profile.id else { return false }
         let account = me ?? ""
         do {
@@ -1253,10 +1883,23 @@ public final class SocialModel {
         await loadForYou()
     }
 
+    /// "Block them too" is offered for anyone but yourself. A Bluesky account isn't a Totality one.
+    func canBlock(_ username: String) -> Bool {
+        me != nil && !Self.same(username, me ?? "") && !username.contains(".")
+    }
+
+    func blockAfterReport(_ username: String) async -> Bool {
+        guard let profile = try? await profile(username) else { return false }
+        return await setBlocked(true, profile)
+    }
+
     /// Sends a report to Totality's moderator. It names the person, and the post or comment when there is one.
     /// Friends and Close-friends posts are end-to-end encrypted, so the moderator gets only the person's
     /// name and the reason, never the post.
     public func report(_ username: String, post: SocialPost?, comment: SocialComment?, reason: ReportReason) async -> Bool {
+        #if DEBUG
+        if usesHomeSample { return true }
+        #endif
         let publicPost = post?.audience == .everyone ? post?.id : nil
         do {
             try await server.report(username, post: publicPost, comment: publicPost == nil ? nil : comment?.id, reason: reason.rawValue)
@@ -1366,6 +2009,7 @@ public final class SocialModel {
     // MARK: Saves
 
     public func toggleSaved(_ post: SocialPost) async {
+        if lookingOnly(post.id) { return }
         if let ref = post.bluesky { return await toggleBlueskySaved(self.post(post.id) ?? post, ref: ref) }
         guard post.audience == .everyone else {
             toggleSavedPrivate(post)
@@ -1396,7 +2040,12 @@ public final class SocialModel {
         }
     }
 
-    public func loadSaved() async { _ = await reloadSaved(reportNotice: true) }
+    public func loadSaved() async {
+        #if DEBUG
+        if usesHomeSample { savedLoaded = true; return }
+        #endif
+        _ = await reloadSaved(reportNotice: true)
+    }
 
     private func reloadSaved(reportNotice: Bool) async -> RefreshOutcome {
         defer { savedLoaded = true }
@@ -1407,8 +2056,10 @@ public final class SocialModel {
                 let bluesky = await savedBluesky(turn: turn)
                 if isCurrentBluesky(turn) { onServer += bluesky }
             }
+            await loadSavedBlueskyLinks()
             let mine = (following + privateFeed).filter { $0.audience != .everyone && savedPrivate.contains($0.id) }
             var seen = Set<UUID>()
+            savedOnly.subtract(onServer.map(\.id))
             saved = (onServer + mine.map { var p = $0; p.saved = true; return p }).filter { seen.insert($0.id).inserted }
             return .done
         } catch {

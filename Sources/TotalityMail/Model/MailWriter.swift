@@ -2,7 +2,7 @@ import Foundation
 import TotalityCore
 import UniformTypeIdentifiers
 
-/// Writes a draft as an RFC 5322 message: plain text in UTF-8, quoted-printable, with any attachments
+/// Writes UTF-8 plain text and optional HTML as quoted-printable MIME parts, with any attachments
 /// alongside as base64. Lines end in CRLF, every header line stays under 998 bytes, and no value the
 /// person typed can end a header early or start a new one.
 public enum MailWriter {
@@ -58,26 +58,59 @@ public enum MailWriter {
         }
         headers.append("MIME-Version: 1.0")
 
-        let text = quotedPrintable(draft.body)
-        var out = headers.joined(separator: "\r\n") + "\r\n"
-        if draft.attachments.isEmpty {
-            out += "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" + text + "\r\n"
-            return Data(out.utf8)
+        let plain = "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n"
+            + quotedPrintable(draft.body, protectMarkup: true) + "\r\n"
+        var others: [String] = []
+        if let html = MailHTMLWriter.render(draft.body) {
+            others.append("Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n"
+                + quotedPrintable(html) + "\r\n")
         }
+        // Gmail and Outlook show their Yes and No only for a calendar part of the message that says its method.
+        for attachment in draft.attachments {
+            guard let method = calendarMethod(attachment) else { continue }
+            others.append("Content-Type: \(calendarType(method))\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+                + base64(attachment.data) + "\r\n")
+        }
+        let body: String
+        if others.isEmpty {
+            body = plain
+        } else {
+            let alt = "totality-alt-" + message.uuidString.lowercased()
+            body = "Content-Type: multipart/alternative; boundary=\"\(alt)\"\r\n\r\n"
+                + ([plain] + others).map { "--\(alt)\r\n" + $0 }.joined() + "--\(alt)--\r\n"
+        }
+        var out = headers.joined(separator: "\r\n") + "\r\n"
+        guard !draft.attachments.isEmpty else { return Data((out + body).utf8) }
         let boundary = "totality-" + message.uuidString.lowercased()
         out += "Content-Type: multipart/mixed; boundary=\"\(boundary)\"\r\n\r\n"
-        out += "--\(boundary)\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n"
-        out += text + "\r\n"
+        out += "--\(boundary)\r\n" + body
         for attachment in draft.attachments {
             out += "--\(boundary)\r\n"
-            out += "Content-Type: \(mimeType(attachment));\r\n" + parameter("name", attachment.name) + "\r\n"
+            let type = calendarMethod(attachment).map(calendarType) ?? mimeType(attachment)
+            out += "Content-Type: \(type);\r\n" + parameter("name", attachment.name) + "\r\n"
             out += "Content-Disposition: attachment;\r\n" + parameter("filename", attachment.name) + "\r\n"
             out += "Content-Transfer-Encoding: base64\r\n\r\n"
-            out += attachment.data.base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed])
+            out += base64(attachment.data)
             out += "\r\n"
         }
         out += "--\(boundary)--\r\n"
         return Data(out.utf8)
+    }
+
+    private static func base64(_ data: Data) -> String {
+        data.base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed])
+    }
+
+    /// The method, when this attachment is an invitation or an answer to one.
+    static func calendarMethod(_ attachment: MailDraftAttachment) -> String? {
+        let parts = attachment.mimeType.lowercased().split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.first == "text/calendar", let named = parts.first(where: { $0.hasPrefix("method=") }) else { return nil }
+        let method = named.dropFirst(7).uppercased()
+        return ["REQUEST", "REPLY", "CANCEL"].contains(method) ? method : nil
+    }
+
+    static func calendarType(_ method: String) -> String {
+        "text/calendar; method=\(method); charset=UTF-8"
     }
 
     public static func messageID(_ message: UUID) -> String {
@@ -168,6 +201,7 @@ public enum MailWriter {
     }
 
     static func mimeType(_ attachment: MailDraftAttachment) -> String {
+        if calendarMethod(attachment) != nil { return "text/calendar" }
         let given = attachment.mimeType.lowercased()
         let parts = given.split(separator: "/", omittingEmptySubsequences: false)
         let token = Set("abcdefghijklmnopqrstuvwxyz0123456789!#$&-^_.+".utf8)
@@ -180,7 +214,7 @@ public enum MailWriter {
     /// Lines end in CRLF and stay within 76 characters, with soft breaks where a line runs longer.
     /// Spaces at the end of a line, a leading dot, and a leading "From " are encoded, so nothing on the
     /// way can change them.
-    static func quotedPrintable(_ text: String) -> String {
+    static func quotedPrintable(_ text: String, protectMarkup: Bool = false) -> String {
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
             .split(separator: "\n", omittingEmptySubsequences: false)
         return lines.map { line -> String in
@@ -193,6 +227,7 @@ public enum MailWriter {
                 switch byte {
                 case 0x20, 0x09: literal = !isLast
                 case 0x3D: literal = false
+                case 0x3C where protectMarkup: literal = false
                 case 0x2E where index == 0: literal = false
                 case 0x46 where index == 0 && bytes.starts(with: Array("From ".utf8)): literal = false
                 case 0x21...0x7E: literal = true
@@ -208,5 +243,102 @@ public enum MailWriter {
             }
             return out
         }.joined(separator: "\r\n")
+    }
+}
+
+/// Converts simple Markdown-like formatting written in the mail composer into sanitized HTML for
+/// `multipart/alternative` email alongside the plain-text fallback (MAIL-08 / GAP-17).
+/// Returns `nil` when the message has no formatting so plain emails remain single-part `text/plain`.
+enum MailHTMLWriter {
+    static func render(_ plain: String) -> String? {
+        guard hasFormatting(plain) else { return nil }
+        let normalized = plain.replacingOccurrences(of: "\r\n", with: "\n")
+        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var htmlParts: [String] = []
+        var inList = false
+
+        func closeList() {
+            if inList {
+                htmlParts.append("</ul>")
+                inList = false
+            }
+        }
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+                if !inList {
+                    htmlParts.append("<ul>")
+                    inList = true
+                }
+                let item = String(trimmed.dropFirst(2))
+                htmlParts.append("<li>\(inline(item))</li>")
+            } else if trimmed.hasPrefix("> ") {
+                closeList()
+                let quote = String(trimmed.dropFirst(2))
+                htmlParts.append("<blockquote>\(inline(quote))</blockquote>")
+            } else if trimmed.isEmpty {
+                closeList()
+                htmlParts.append("<br>")
+            } else {
+                closeList()
+                htmlParts.append("<p>\(inline(line))</p>")
+            }
+        }
+        closeList()
+        return "<!doctype html><html><body>\(htmlParts.joined(separator: "\n"))</body></html>"
+    }
+
+    private static func hasFormatting(_ text: String) -> Bool {
+        text.range(of: #"\*[^*\r\n]+\*"#, options: .regularExpression) != nil
+            || text.contains("\n- ")
+            || text.hasPrefix("- ")
+            || text.contains("\n* ")
+            || text.hasPrefix("* ")
+            || text.contains("\n> ")
+            || text.hasPrefix("> ")
+            || (text.contains("](") && text.contains("["))
+    }
+
+    private static func escape(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+    }
+
+    private static func inline(_ raw: String) -> String {
+        // Never run emphasis replacements over generated href attributes.
+        guard let links = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\(((?:https?://|mailto:)[^)\s]+)\)"#) else {
+            return emphasis(raw)
+        }
+        let source = raw as NSString
+        var cursor = 0
+        var result = ""
+        for match in links.matches(in: raw, range: NSRange(location: 0, length: source.length)) {
+            result += emphasis(source.substring(with: NSRange(location: cursor, length: match.range.location - cursor)))
+            let url = escape(source.substring(with: match.range(at: 2)))
+            let label = emphasis(source.substring(with: match.range(at: 1)))
+            result += "<a href=\"\(url)\">\(label)</a>"
+            cursor = NSMaxRange(match.range)
+        }
+        return result + emphasis(source.substring(from: cursor))
+    }
+
+    private static func emphasis(_ raw: String) -> String {
+        var out = escape(raw)
+        // **bold**
+        out = out.replacingOccurrences(
+            of: #"\*\*([^*]+)\*\*"#,
+            with: "<strong>$1</strong>",
+            options: .regularExpression
+        )
+        // *italic*
+        out = out.replacingOccurrences(
+            of: #"(?<!\*)\*([^*]+)\*(?!\*)"#,
+            with: "<em>$1</em>",
+            options: .regularExpression
+        )
+        return out
     }
 }

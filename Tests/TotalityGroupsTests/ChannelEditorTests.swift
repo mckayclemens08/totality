@@ -93,6 +93,24 @@ import TotalityCore
         }
     }
 
+    @Test func notificationsSheetChoicesMuteAndUnmute() async throws {
+        let rooms = FakeRooms()
+        let mutes = Mutes()
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = GroupsModel(rooms: rooms, defaults: defaults, muting: mutes)
+        let id = try #require(await model.create(name: "Studio North", template: .empty, showStatus: false))
+        let group = try #require(model.group(id))
+        let channel = try #require(model.channels(of: group).first { $0.kind == .text })
+        await model.setMuteLevel(.nothing, for: group)
+        #expect(model.muteLevel(of: group) == .nothing)
+        #expect(mutes.muted.contains(channel.room))
+        await model.setMuteLevel(.everything, for: group)
+        #expect(model.muteLevel(of: group) == .everything)
+        #expect(!mutes.muted.contains(channel.room))
+    }
+
     @Test func groupMuteSurvivesReloadAndPreservesIndividualChoices() async throws {
         let rooms = FakeRooms()
         let mutes = Mutes()

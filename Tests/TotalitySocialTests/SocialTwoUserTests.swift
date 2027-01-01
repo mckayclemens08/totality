@@ -57,6 +57,19 @@ import TotalityCore
         #expect(jonah.following.count == 1)
     }
 
+    @Test("The Friends pill leaves public posts to Following (SOC-19)")
+    func theFriendsPillShowsOnlyWhatFriendsShared() async throws {
+        let maya = device("maya"), jonah = device("jonah")
+        for (a, b) in [(jonah, "maya"), (maya, "jonah")] { await a.load(); #expect(await a.setFollowing(true, b)) }
+        await maya.load()
+        #expect(await maya.publish(.friends, title: "", body: "The spare key is under the fern."))
+        #expect(await maya.publish(.everyone, title: "Trailhead at dawn", body: "Frost on the boardwalk."))
+        await jonah.load()
+        #expect(jonah.followingPosts(friendsOnly: true).map(\.body) == ["The spare key is under the fern."])
+        #expect(Set(jonah.followingPosts(friendsOnly: false).map(\.body))
+            == ["The spare key is under the fern.", "Frost on the boardwalk."])
+    }
+
     @Test func friendsPostsReachOnlyFriends() async throws {
         let maya = device("maya"), jonah = device("jonah"), priya = device("priya")
         // Jonah and Maya follow each other; Priya follows Maya but Maya doesn't follow back.
@@ -548,5 +561,51 @@ extension SocialTwoUserTests {
         #expect(snapshot.filtering { hit in
             UUID(uuidString: hit.itemID).flatMap { priya.searchablePost($0) } != nil
         }.groups.isEmpty)
+    }
+}
+
+extension SocialTwoUserTests {
+    @Test func aPrivateRequestNeverGrantsSearchAndRevocationDropsBothLists() async throws {
+        let ana = device("ana"), eli = device("eli")
+        await ana.load()
+        await eli.load()
+        #expect(await ana.setFollowing(true, "eli"))
+        #expect(await ana.save(SocialSettings(privateAccount: true)))
+        #expect(await eli.setFollowing(true, "ana"))
+        #expect(!eli.followingSet.contains("ana"))
+        #expect(eli.outgoingRequests.contains("ana"))
+        let list = FollowList(social: eli, username: "ana", showingFollowers: true)
+        await list.reload(query: "eli")
+        #expect(list.people.isEmpty && list.restricted)
+        #expect(list.profile?.following == 1)
+        await ana.answerRequest("eli", approve: true)
+        for followers in [true, false] {
+            list.showingFollowers = followers
+            await list.reload(query: "@eli")
+            #expect(list.people.map(\.username) == ["eli"])
+        }
+        let directory = SocialFollowerDirectory(server: world.person("ana"), username: { "ana" })
+        #expect(try await directory.followers(among: ["eli"]) == ["eli"])
+        #expect(await ana.removeFollower("eli"))
+        for followers in [false, true] {
+            list.showingFollowers = followers
+            await list.reload(query: "@eli")
+            #expect(list.restricted && list.people.isEmpty && list.photos.isEmpty && !list.hasMore)
+        }
+        #expect(try await directory.followers(matching: "@eli", limit: 10).isEmpty)
+    }
+
+    @Test func subscribedMailStopsAtTheFirstTap() async throws {
+        let ana = device("ana"), eli = device("eli")
+        await ana.load()
+        await eli.load()
+        #expect(try await eli.articleSubscription("ana") == false)
+        #expect(try await eli.articleSubscription("ana", subscribe: true))
+        let first = try await ana.publishArticle(.init(title: "Mountain light", markdown: "Snow at dawn.", draft: .init(), audience: .everyone))
+        #expect(world.mail["eli"] == [first])
+        #expect(try await eli.articleSubscription("ana", subscribe: false) == false)
+        _ = try await ana.publishArticle(.init(title: "Last light", markdown: "The descent.", draft: .init(), audience: .everyone))
+        #expect(world.mail["eli"] == [first])
+        #expect(world.mail["ana"] == nil)
     }
 }

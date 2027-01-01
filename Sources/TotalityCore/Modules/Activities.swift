@@ -38,7 +38,20 @@ public protocol ActivityProvider: ContentHandler {
     func activities(from start: Date, to end: Date) async -> [ActivityItem]
 }
 
+/// A module that copies recorded activities to the phone's health store, and says which ones got there.
+public protocol ActivitySaveReporter: ContentHandler {
+    /// True only after a write succeeded.
+    func hasSaved(activity id: String) async -> Bool
+}
+
 extension ModuleRegistry {
+    public func isActivityInHealth(_ id: String) async -> Bool {
+        for reporter in handlers.compactMap({ $0 as? any ActivitySaveReporter }) where await reporter.hasSaved(activity: id) {
+            return true
+        }
+        return false
+    }
+
     /// Every finished activity from `start` up to `end`, from every module that records some.
     public func activities(from start: Date, to end: Date) async -> [ActivityItem] {
         var items: [ActivityItem] = []

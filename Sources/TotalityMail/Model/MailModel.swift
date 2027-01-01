@@ -1,3 +1,4 @@
+import TotalityUI
 import Foundation
 import Observation
 import TotalityCore
@@ -24,10 +25,30 @@ public final class MailModel {
         case noAccount, waitingForBackup, keyConflict
     }
 
-    public private(set) var phase = Phase.loading(nil)
-    public private(set) var mailbox = Mailbox() {
+    /// Confirm only the copies shown when the sheet opened. A restore or new arrival may race it.
+    func deleteTrashed(_ rows: [MailConversation]) async {
+        let approved = Set(rows.flatMap(\.messages).map(\.id))
+        let current = mailbox.messages.filter { approved.contains($0.id) && $0.marks.folder == .trash }
+        guard !current.isEmpty else { return }
+        endSelecting()
+        await eraseNow(Set(current.map(\.id)))
+    }
+
+    public internal(set) var phase = Phase.loading(nil) {
+        didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
+    }
+    public internal(set) var mailbox = Mailbox() {
         // Any change, in place or whole, drops the lists grouped from the old one.
-        didSet { grouped.removeAll(keepingCapacity: true) }
+        didSet {
+            grouped.removeAll(keepingCapacity: true)
+            if mailbox.outsideAccounts.map(\.id) != oldValue.outsideAccounts.map(\.id)
+                || !mailbox.messages.elementsEqual(oldValue.messages, by: {
+                    $0.id == $1.id && $0.conversationID == $1.conversationID
+                        && $0.outsideAccount?.id == $1.outsideAccount?.id && $0.marks.folder == $1.marks.folder
+                }) {
+                alertRevision += 1
+            }
+        }
     }
     /// Conversations already grouped from `mailbox`, by what was asked for. Grouping 6,000 messages
     /// takes about 23 ms (76 ms with a search), and a render asks up to three times.
@@ -36,6 +57,8 @@ public final class MailModel {
         let place: MailPlace
         let query: String
         let filter: MailAccountFilter
+        var filters: Set<InboxFilter> = []
+        var selecting = false
     }
     public private(set) var isOffline = false
     /// Which outside account is downloading, and how far it's got. Nil when none is.
@@ -44,12 +67,31 @@ public final class MailModel {
     public private(set) var download: MailDownload?
     /// Totality's server is being asked for new mail, behind what's already showing.
     public private(set) var isChecking = false
-    private(set) var checkedMailbox = false
+    private(set) var checkedMailbox = false {
+        didSet { if checkedMailbox != oldValue { alertRevision += 1 } }
+    }
     /// Totality's server couldn't be reached on the last check, while stored mail stayed on screen.
     public private(set) var checkFailed = false
     /// Checks in a row that were offline or failed. Syncs are quiet, so a problem is mentioned only once
     /// it has lasted this many.
     public private(set) var troubledChecks = 0
+    /// Message IDs confirmed permanently erased from this mailbox.
+    public private(set) var deletedMessageIDs: Set<UUID> = [] {
+        didSet { if deletedMessageIDs != oldValue { alertRevision += 1 } }
+    }
+    /// True once outside accounts have been enumerated on a non-offline refresh, even when empty,
+    /// so disconnecting the last outside account still resolves its alerts as `.gone`.
+    public private(set) var outsideAccountsKnown = false {
+        didSet { if outsideAccountsKnown != oldValue { alertRevision += 1 } }
+    }
+    /// Monotonic revision advanced only when alert-relevant Mail state actually changes.
+    public private(set) var alertRevision = 0
+    /// Optional authoritative server lookup for whether a missing message ID still exists.
+    @ObservationIgnored public var authoritativeMessageExists: (@Sendable (UUID) async -> Bool?)?
+
+    public func markMessageDeleted(_ id: UUID) {
+        deletedMessageIDs.insert(id)
+    }
     public static let lastingChecks = 3
     public var problemHasLasted: Bool { troubledChecks >= Self.lastingChecks }
     /// Outside syncs in a row that came back with a problem.
@@ -58,20 +100,129 @@ public final class MailModel {
     public var lastingOutsideProblems: [String] { troubledOutside >= Self.lastingChecks ? outsideProblems : [] }
     /// What went wrong with outside accounts on the last download, one line each.
     public private(set) var outsideProblems: [String] = []
-    @ObservationIgnored private var isDownloadingOutside = false
+    private(set) var isDownloadingOutside = false
     /// The sync under way, which anything else asking for one waits on.
     @ObservationIgnored private var syncing: Task<Void, Never>?
     /// Searching outside accounts for older mail: nil until asked, then how it went for `query`.
     public private(set) var outsideSearch: OutsideSearchState?
     public private(set) var undo: MailUndo?
+    /// Drafts and folders waiting out their Undo.
+    @ObservationIgnored public private(set) var heldDrafts = HeldDeletions("mail.draft")
+    @ObservationIgnored public private(set) var heldFolders = HeldDeletions("mail.folder")
+    var lastDeliveryMessageID: UUID?
+    var lastDelivery: [MailDeliveryRow] = []
+
+    /// What the last send saved about each address, or nothing. Once someone else has answered in the
+    /// conversation, nothing is still waiting for a reply.
+    func sentStatus(for message: MailMessage) -> [MailDeliveryRow] {
+        guard lastDeliveryMessageID == message.id else { return [] }
+        let mine = [mailbox.address, message.outsideAccount?.address].compactMap { $0 }
+        let answered = mailbox.messages.contains { other in
+            other.conversationID == message.conversationID && other.date > message.date
+                && !mine.contains { MailDraft.isMe(other.from, $0) }
+        }
+        return answered ? lastDelivery.filter { $0.status != .waiting } : lastDelivery
+    }
     public var notice: String?
+    private var expiredGmail: [UUID: String] = [:]
+    private(set) var reconnecting: UUID?
+
+    #if DEBUG
+    public func applyDebugSavedInbox(failed: Bool) {
+        guard !hasDebugMailbox else { return }
+        applyDebugSample()
+        checkFailed = failed
+        isOffline = !failed
+    }
+
+    var debugToday: Date?
+    var hasDebugMailbox = false
+    var openedDebugList = false
+    var debugDestination: MailDebugDestination?
+    var sampleArticleID: UUID?
+    var sampleFiles: [UUID: Data] = [:]
+    var sampleRepair: OutsideAccountLabel?
+    #endif
+
+    var gmailRepairs: [OutsideAccountLabel] {
+        #if DEBUG
+        if let sampleRepair, mailbox.outsideAccounts.contains(sampleRepair) { return [sampleRepair] }
+        #endif
+        guard outside != nil else { return [] }
+        return mailbox.outsideAccounts.filter { $0.provider == .gmail && expiredGmail[$0.id] != nil }
+    }
+
+    var otherOutsideProblems: [String] {
+        let shown = gmailRepairs.compactMap { expiredGmail[$0.id] }
+        return outsideProblems.filter { !shown.contains($0) }
+    }
+
+    func reconnectGmail(_ id: UUID, signingIn web: @escaping OutsideWebSignIn) async {
+        #if DEBUG
+        if sampleRepair?.id == id {
+            sampleRepair = nil
+            return
+        }
+        #endif
+        guard !isDownloadingOutside, reconnecting == nil, let outside, gmailRepairs.contains(where: { $0.id == id }) else { return }
+        reconnecting = id
+        defer { reconnecting = nil }
+        await outside.load()
+        guard let account = outside.accounts.first(where: { $0.id == id && $0.provider == .gmail }) else {
+            notice = "Couldn’t open this Gmail account. Try again."
+            return
+        }
+        guard await outside.allowChanges(account, signingIn: web) else {
+            if let problem = outside.notice { notice = problem }
+            return
+        }
+        await downloadOutside(afterSignIn: true)
+    }
+
     public var place = MailPlace.inbox {
-        didSet { endSelecting() }
+        didSet { inboxFilters = [] }
     }
     public var query = ""
+    var searchingMail = false
+
+    func closeListPage() {
+        if isSelecting { endSelecting() }
+        else if searchingMail {
+            query = ""
+            searchingMail = false
+            outsideSearch = nil
+        } else { place = .inbox }
+    }
+
+    var pushedConversationID: UUID?
+
+    public var showsInboxControls: Bool {
+        pushedConversationID == nil && !isSelecting && !searchingMail && place != .folder(.trash)
+    }
+
+    var selectionTitle: String { "\(selected.count) selected" }
+
+    func selectRange(from first: UUID, through last: UUID, addingTo initial: Set<UUID>) {
+        let rows = conversations
+        guard let start = rows.firstIndex(where: { $0.id == first }),
+              let end = rows.firstIndex(where: { $0.id == last }) else { return }
+        isSelecting = true
+        let range = initial.union(rows[min(start, end)...max(start, end)].map(\.id))
+        selection = range.intersection(conversations.map(\.id))
+    }
+
+    func listedConversation(_ id: UUID) -> MailConversation? {
+        if place == .inbox && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let messages = mailbox.messages.filter { $0.conversationID == id && place.shows($0) }
+            return messages.isEmpty ? nil : MailConversation(id: id, messages: messages)
+        }
+        return mailbox.conversation(id, in: place)
+    }
     /// A conversation the home page asked to open. Mail opens it in the Inbox and clears this.
     public var requestedConversation: UUID?
-    var requestedMessage: MailMessageReference?
+    public var requestedMessage: MailMessageReference?
+    var requestedDraftID: UUID?
+    public var requestedMailboxID: UUID?
     /// A reply the home page asked for. Mail opens compose with it started and clears this; it still
     /// sends only on the person's press.
     public var requestedReply: UUID?
@@ -141,6 +292,58 @@ public final class MailModel {
         self.store = store
         self.now = now
         outside = (store as? any OutsideAccountStore).map { OutsideAccountsModel(store: $0) }
+        wireHeld()
+    }
+
+    func use(_ drafts: HeldDeletions, _ folders: HeldDeletions) {
+        heldDrafts = drafts
+        heldFolders = folders
+        wireHeld()
+    }
+
+    private func wireHeld() {
+        heldDrafts.delete = { [weak self] id in
+            guard let self, mailboxIsCurrent, let id = UUID(uuidString: id) else { return false }
+            #if DEBUG
+            if hasDebugMailbox {
+                mailbox.drafts.removeAll { $0.id == id }
+                return true
+            }
+            #endif
+            do {
+                try await store.discard(draft: id)
+            } catch {
+                notice = "That draft didn't delete. Mail will try again."
+                return false
+            }
+            mailbox.drafts.removeAll { $0.id == id }
+            draftsChanged()
+            return true
+        }
+        heldFolders.delete = { [weak self] id in
+            guard let self, mailboxIsCurrent, phase == .ready else { return false }
+            if let folder = mailbox.settings.folders.first(where: { $0.id.uuidString == id }) { await remove(folder) }
+            return true
+        }
+    }
+
+    /// What the screens list: the ones on their way out aren't there.
+    public var shownDrafts: [MailDraft] { mailbox.drafts.filter { !heldDrafts.hides($0.id.uuidString) } }
+    public func isShown(_ folder: MailFolder) -> Bool {
+        guard case .own(let id) = folder else { return true }
+        return !heldFolders.hides(id.uuidString)
+    }
+
+    public func discardWithUndo(_ draft: MailDraft) {
+        guard mailboxIsCurrent else { return }
+        heldDrafts.hold(draft.id.uuidString, said: "Draft discarded")
+    }
+
+    /// Its mail goes to Archive once Undo is over.
+    public func removeWithUndo(_ folder: MailOwnFolder) {
+        guard mailboxIsCurrent else { return }
+        if place == .folder(.own(folder.id)) { place = .inbox }
+        heldFolders.hold(folder.id.uuidString, said: "Removed “\(folder.name)”")
     }
 
     /// A message selection names one local message, independent of its thread and the inbox filter.
@@ -149,10 +352,32 @@ public final class MailModel {
     }
 
     /// Whose mail the list shows. Only the folders split by account; other places show everyone's.
-    public var accountFilter = MailAccountFilter.all
+    public var accountFilter = MailAccountFilter.all {
+        didSet { endSelecting() }
+    }
+
+    enum InboxFilter: String, CaseIterable {
+        case unread = "Unread", starred = "Starred", file = "Has a file"
+
+        func includes(_ conversation: MailConversation) -> Bool {
+            switch self {
+            case .unread: conversation.isUnread
+            case .starred: conversation.isStarred
+            case .file: conversation.hasAttachments
+            }
+        }
+    }
+
+    var inboxFilters: Set<InboxFilter> = [] {
+        didSet { endSelecting() }
+    }
+
+    func toggleInboxFilter(_ filter: InboxFilter) {
+        if !inboxFilters.insert(filter).inserted { inboxFilters.remove(filter) }
+    }
 
     public var conversations: [MailConversation] {
-        let key = GroupedKey(place: place, query: query, filter: shownFilter)
+        let key = GroupedKey(place: place, query: query, filter: shownFilter, filters: inboxFilters, selecting: isSelecting)
         if let known = grouped[key] { return known }
         let fresh = conversations(in: mailbox)
         grouped[key] = fresh
@@ -165,9 +390,21 @@ public final class MailModel {
     }
 
     private func conversations(in mailbox: Mailbox) -> [MailConversation] {
-        let all = mailbox.conversations(in: place, matching: query)
-        guard case .folder = place, shownFilter != .all else { return all }
-        return all.filter { $0.messages.contains(where: shownFilter.includes) }
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        var all = place == .inbox && !term.isEmpty
+            ? mailbox.searchableConversations().filter { $0.matches(term) }
+            : mailbox.conversations(in: place, matching: term)
+        #if DEBUG
+        if isSelecting, let sampleArticleID { all.removeAll { $0.id == sampleArticleID } }
+        #endif
+        guard case .folder = place else { return all }
+        let account = shownFilter
+        let filters = place == .inbox ? inboxFilters : []
+        guard account != .all || !filters.isEmpty else { return all }
+        return all.filter { conversation in
+            (account == .all || conversation.messages.contains(where: account.includes))
+                && filters.allSatisfy { $0.includes(conversation) }
+        }
     }
 
     /// The filter, or All once the account it picked has gone.
@@ -197,14 +434,17 @@ public final class MailModel {
     /// What's saved on the device, shown without touching the network, so the tile has mail the moment
     /// the launch screen goes. Does nothing once Mail has something to show.
     public func showStored() async {
+        #if DEBUG
+        guard !hasDebugMailbox else { return }
+        #endif
         guard phase != .ready, let cached = await store.cached(), phase != .ready else { return }
         mailbox = merged(cached, here: Since())
         phase = .ready
     }
 
-    /// Starts the check the Mail tile waits on, if nothing has and Mail isn't loaded. Safe to call again.
+    /// Showing the stored inbox makes the tile ready before the first live check.
     public func warmForHome() async {
-        guard phase != .ready, !isChecking else { return }
+        guard mailboxIsCurrent, !isChecking, phase != .ready || !checkedMailbox else { return }
         await refresh()
     }
 
@@ -224,8 +464,12 @@ public final class MailModel {
         }
         let unread = homeUnread
         let count = unread == 0 ? "No unread mail" : unread == 1 ? "1 unread" : "\(unread) unread"
-        let senders = glanceConversations.map { $0.sender(me: mailbox.address).displayName }
-        return ModuleGlance(lines: [count] + senders, isQuiet: unread == 0)
+        let shown = glanceConversations
+        let senders = shown.map { $0.sender(me: mailbox.address).displayName }
+        let targets: [NotificationTarget?] = shown.isEmpty ? [] : [nil] + shown.map {
+            NotificationTarget(module: .mail, kind: "conversation", item: $0.id.uuidString)
+        }
+        return ModuleGlance(lines: [count] + senders, isQuiet: unread == 0, lineTargets: targets)
     }
 
     private var glanceConversations: [MailConversation] {
@@ -248,17 +492,24 @@ public final class MailModel {
     public func request(_ conversation: UUID, in place: MailPlace) {
         requestedMessage = nil
         self.place = place
+        searchingMail = false
         query = ""
         requestedConversation = conversation
     }
 
     public func request(_ reference: MailMessageReference) {
         guard let message = messageForAsk(reference) else {
-            notice = "This message is no longer here."
+            // Retain across cache misses so subsequent syncs resolve the exact email (HOME-18, cause 3).
+            requestedMessage = reference
             return
         }
         request(message.conversationID, in: .folder(message.marks.folder))
         requestedMessage = reference
+    }
+
+    public func dismissRequestedMessage() {
+        requestedMessage = nil
+        requestedMailboxID = nil
     }
 
     /// Mail in the home search: every conversation on this device outside Spam and Trash, matched the
@@ -286,16 +537,34 @@ public final class MailModel {
     }
 
     static let searchLimit = 50
-    public var today: Date { now() }
+    public var today: Date {
+        #if DEBUG
+        if let debugToday { return debugToday }
+        #endif
+        return now()
+    }
 
     /// How many changes are still on their way.
     public var waiting: Int {
         Set(waitingMarks.keys).union(waitingErase).count + (settingsWait ? 1 : 0)
     }
 
-    /// Brings Mail up to date: on opening, on coming back to the app, on a timer while it's open, and on
-    /// a pull. One runs at a time, and asking while one is under way waits for it to finish.
+    func retryMailbox() async {
+        #if DEBUG
+        if hasDebugMailbox {
+            if phase == .failed { phase = .ready }
+            checkFailed = false
+            return
+        }
+        #endif
+        await refresh()
+    }
+
+    /// Concurrent checks wait for the same refresh.
     public func refresh() async {
+        #if DEBUG
+        guard !hasDebugMailbox else { return }
+        #endif
         if let syncing {
             await syncing.value
             return
@@ -309,6 +578,9 @@ public final class MailModel {
     /// Whatever changed here while the fetch was out stays changed. What's already on the device shows
     /// first, so nothing waits on the network.
     public func load() async {
+        #if DEBUG
+        guard !hasDebugMailbox else { return }
+        #endif
         var clock = MailClock("load")
         isChecking = true
         defer {
@@ -337,17 +609,29 @@ public final class MailModel {
             mailbox = merged(opening.mailbox, here: since[fetch] ?? Since())
             isOffline = opening.isOffline
             checkedMailbox = !opening.isOffline
+            if !opening.isOffline { outsideAccountsKnown = true }
             phase = .ready
             checkFailed = false
             troubledChecks = opening.isOffline ? troubledChecks + 1 : 0
             download = nil
             isChecking = false
             clock.mark("Totality mail")
+            await heldDrafts.finishLeftOver()
+            await heldFolders.finishLeftOver()
             await emptyTrash()
             if !isOffline { await sendWaiting() }
             clock.mark("waiting changes")
             await downloadOutside()
             clock.mark("outside accounts")
+            // Resolve any message reference that arrived before sync finished, requiring a mailbox match when specified (#6).
+            if let pendingRef = requestedMessage, requestedConversation == nil, let found = messageForAsk(pendingRef) {
+                if let wantedMailbox = requestedMailboxID {
+                    guard found.outsideAccount?.id == wantedMailbox else { return }
+                    requestedMailboxID = nil
+                }
+                request(found.conversationID, in: .folder(found.marks.folder))
+                requestedMessage = pendingRef
+            }
         } catch MailStoreError.noKey {
             phase = .noKey
         } catch MailStoreError.noAccount {
@@ -395,8 +679,8 @@ public final class MailModel {
 
     /// New mail from outside accounts, straight from each provider. Totality mail is already showing by
     /// now, so this never holds it up.
-    private func downloadOutside() async {
-        guard !isDownloadingOutside else { return }
+    private func downloadOutside(afterSignIn: Bool = false) async {
+        guard !isDownloadingOutside, reconnecting == nil || afterSignIn else { return }
         isDownloadingOutside = true
         defer {
             isDownloadingOutside = false
@@ -408,6 +692,7 @@ public final class MailModel {
         guard let result = await store.downloadOutside(progress: { [weak self] download in
             Task { @MainActor in self?.outsideDownload = download }
         }) else {
+            expiredGmail = [:]
             outsideProblems = []
             troubledOutside = 0
             return
@@ -415,6 +700,7 @@ public final class MailModel {
         var fresh = merged(result.mailbox, here: since[fetch] ?? Since())
         fresh.isFull = mailbox.isFull
         mailbox = fresh
+        expiredGmail = result.expiredGmail
         outsideProblems = result.problems
         troubledOutside = result.problems.isEmpty ? 0 : troubledOutside + 1
     }
@@ -424,6 +710,12 @@ public final class MailModel {
     public func searchOutside() async {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, outsideSearch?.isSearching != true else { return }
+        #if DEBUG
+        if hasDebugMailbox {
+            outsideSearch = OutsideSearchState(query: query, isSearching: false)
+            return
+        }
+        #endif
         let before = Set(mailbox.messages.map(\.id))
         outsideSearch = OutsideSearchState(query: query, isSearching: true)
         let fetch = UUID()
@@ -564,6 +856,7 @@ public final class MailModel {
     }
 
     private func eraseNow(_ ids: Set<UUID>) async {
+        deletedMessageIDs.formUnion(ids)
         mailbox.remove(ids)
         for fetch in since.keys { since[fetch]?.erased.formUnion(ids) }
         await erase(ids)
@@ -666,6 +959,18 @@ public final class MailModel {
 
     // MARK: Images and attachments
 
+    func setAlwaysLoadPictures(_ enabled: Bool) async {
+        mailbox.settings.alwaysLoadPictures = enabled
+        settingsChanged()
+        await keep(mailbox.settings)
+    }
+
+    func unblockAddress(_ address: String) async {
+        guard mailboxIsCurrent, mailbox.settings.blockedSenders.remove(address) != nil else { return }
+        settingsChanged()
+        await keep(mailbox.settings)
+    }
+
     public func alwaysLoadImages(from sender: MailAddress) async {
         mailbox.settings.alwaysLoadImages.insert(sender.key)
         settingsChanged()
@@ -673,6 +978,9 @@ public final class MailModel {
     }
 
     public func data(of attachment: MailAttachment) async -> Data? {
+        #if DEBUG
+        if hasDebugMailbox { return sampleFiles[attachment.id] }
+        #endif
         do {
             return try await store.data(of: attachment.id)
         } catch MailStoreError.noKey {
@@ -738,24 +1046,37 @@ public final class MailModel {
     // MARK: Writing
 
     /// Written under new messages from here on. Messages already written keep what they have.
-    public func setSignature(_ signature: String) async {
+    public func setSignature(_ signature: String, for sender: OutsideAccountLabel? = nil) async {
         let signature = signature.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard signature != mailbox.settings.signature else { return }
-        mailbox.settings.signature = signature
+        guard signature != mailbox.settings.signature(for: sender) else { return }
+        if let sender {
+            mailbox.settings.outsideSignatures[sender.address.lowercased()] = signature
+        } else {
+            mailbox.settings.signature = signature
+        }
         settingsChanged()
         await keep(mailbox.settings)
     }
 
     /// Emptying an existing draft is an edit. Only Discard removes it.
     public func save(_ draft: MailDraft) async {
-        guard mailboxIsCurrent, !draft.isEmpty || mailbox.drafts.contains(where: { $0.id == draft.id }) else { return }
+        _ = await saveForReminder(draft)
+    }
+
+    func saveForReminder(_ draft: MailDraft) async -> Bool {
+        guard mailboxIsCurrent, !draft.isEmpty || mailbox.drafts.contains(where: { $0.id == draft.id }) else { return false }
         mailbox.drafts.removeAll { $0.id == draft.id }
         mailbox.drafts.insert(draft, at: 0)
         draftsChanged()
+        #if DEBUG
+        if hasDebugMailbox { return true }
+        #endif
         do {
             try await store.save(draft)
+            return mailboxIsCurrent && mailbox.drafts.contains(where: { $0.id == draft.id })
         } catch {
             notice = "Your draft didn't save. Copy anything you need before leaving it."
+            return false
         }
     }
 
@@ -763,6 +1084,9 @@ public final class MailModel {
         guard mailboxIsCurrent else { return }
         mailbox.drafts.removeAll { $0.id == draft.id }
         draftsChanged()
+        #if DEBUG
+        guard !hasDebugMailbox else { return }
+        #endif
         do {
             try await store.discard(draft: draft.id)
         } catch {
@@ -774,8 +1098,13 @@ public final class MailModel {
     /// press. Whoever didn't get it stays on the draft, which is still here, and the result says why.
     public func send(_ draft: MailDraft) async throws -> MailSendResult {
         guard mailboxIsCurrent, !Task.isCancelled else { throw MailStoreError.noAccount }
+        #if DEBUG
+        guard !hasDebugMailbox else { throw MailStoreError.noAccount }
+        #endif
         let result = try await store.send(draft)
         guard mailboxIsCurrent else { return result }
+        lastDeliveryMessageID = result.sent
+        lastDelivery = result.recipients.map { MailDeliveryRow(subject: draft.subject, recipient: $0) }
         mailbox.drafts.removeAll { $0.id == draft.id }
         if let remaining = result.remaining { mailbox.drafts.insert(remaining, at: 0) }
         draftsChanged()
@@ -790,6 +1119,9 @@ public final class MailModel {
     // MARK: The store
 
     private func keep(_ marks: [UUID: MailMarks]) async {
+        #if DEBUG
+        guard !hasDebugMailbox else { return }
+        #endif
         guard !marks.isEmpty else { return }
         do {
             try await store.save(marks)
@@ -802,6 +1134,9 @@ public final class MailModel {
     }
 
     private func keep(_ settings: MailSettings) async {
+        #if DEBUG
+        guard !hasDebugMailbox else { return }
+        #endif
         do {
             try await store.save(settings)
         } catch MailStoreError.offline {
@@ -813,6 +1148,9 @@ public final class MailModel {
     }
 
     private func erase(_ ids: Set<UUID>) async {
+        #if DEBUG
+        guard !hasDebugMailbox else { return }
+        #endif
         do {
             try await store.erase(ids)
         } catch MailStoreError.offline {

@@ -45,6 +45,7 @@ public final class TwoFactorModel {
     private let service: any TwoFactorService
     private let marks: UserDefaults
     private var isMoving = false
+    var setupActionTitle: String { isMoving ? "Move to this app" : "Turn on" }
     /// What to do once the recovery key is typed.
     private var afterRecoveryKey = Purpose.confirmRecoveryKey
     static let promptHiddenKey = "account.twoFactorPromptHidden"
@@ -55,7 +56,7 @@ public final class TwoFactorModel {
         self.backup = backup
         self.marks = marks
         promptHidden = marks.bool(forKey: Self.promptHiddenKey)
-        backup.onRecoveryKey = { [weak self] key in await self?.remember(key) }
+        backup.onRecoveryKey = { [weak self] key, account in await self?.remember(key, for: account) }
     }
 
     public var requiredBy: String? { managedPublicGroup?() }
@@ -100,6 +101,12 @@ public final class TwoFactorModel {
         }
     }
 
+    func openFromAccount(startsMove: Bool) async {
+        await load()
+        guard startsMove, !Task.isCancelled, case .on = phase, step == .status else { return }
+        await move()
+    }
+
     public func tryAgain() async {
         phase = .loading
         await load()
@@ -138,7 +145,9 @@ public final class TwoFactorModel {
             notice = AccountError.wrongRecoveryKey.message
             return
         }
-        await remember(key)
+        guard let account = await service.signedInAccountID() else { return }
+        await backup.keepTyped(typed)
+        await remember(key, for: account)
         if case .on = phase { ask(for: afterRecoveryKey) } else { await turnOn() }
     }
 
@@ -159,6 +168,13 @@ public final class TwoFactorModel {
             default: step = .makeRecoveryKey
             }
         }
+    }
+
+    /// A screenshot can replace the setup between the tap and the task running.
+    func submitSetupCode(_ typed: String, for setup: TwoFactorSetup) async {
+        guard !isWorking, step == .scan(setup), let code = Self.code(typed) else { return }
+        next()
+        await confirm(code)
     }
 
     public func next() {
@@ -230,6 +246,12 @@ public final class TwoFactorModel {
         step = .currentCode(purpose)
     }
 
+    /// Confirms a fresh authenticator code for sensitive actions outside two-factor setup (e.g., rotating the recovery key).
+    public func proveFreshCode(_ code: String) async throws {
+        guard let valid = Self.code(code) else { throw AccountError.wrongCode }
+        try await service.proveTwoFactor(code: valid)
+    }
+
     public func enterCurrentCode(_ code: String) async {
         guard case .currentCode(let purpose) = step, let code = Self.code(code) else { return }
         await work {
@@ -247,6 +269,10 @@ public final class TwoFactorModel {
                 // Finishes a move that stopped here.
                 notice = await removeOld()
             case .turnOff:
+                guard requiredBy == nil, case .on = phase else {
+                    step = .status
+                    return
+                }
                 try await service.turnOffTwoFactor(code: code)
                 phase = .off
                 step = .status
@@ -293,8 +319,8 @@ public final class TwoFactorModel {
     }
 
     /// Keeps the public half of the key made from the recovery key on this device. It isn't secret.
-    private func remember(_ recovery: RecoveryKey) async {
-        guard let key = try? TwoFactorResetKey(recovery).publicKey, let account = await service.signedInAccountID() else { return }
+    private func remember(_ recovery: RecoveryKey, for account: String) async {
+        guard let key = try? TwoFactorResetKey(recovery).publicKey, await service.signedInAccountID() == account else { return }
         var known = marks.dictionary(forKey: Self.resetKeysKey) as? [String: String] ?? [:]
         known[account] = key
         marks.set(known, forKey: Self.resetKeysKey)

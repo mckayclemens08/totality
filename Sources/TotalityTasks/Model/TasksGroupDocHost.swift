@@ -116,10 +116,13 @@ private struct TasksGroupDocView: View {
     let postMutation: GroupDocEventPoster
     let postComment: GroupDocCommentPoster
 
-    @State private var list: TaskList?
-    @State private var tasks: [SharedTask]
+    @State private var state: SharedListState
+    @State private var renaming: Renaming?
+    @State private var newName = ""
+    @State private var removing: SharedTask?
+    @State private var dating: SharedTask?
+    @State private var date = Date()
     @State private var comments: [GroupDocComment]
-    @State private var isComplete: Bool
     @State private var isClosed: Bool
     @State private var isVoided: Bool
     @State private var accessLost = false
@@ -142,12 +145,19 @@ private struct TasksGroupDocView: View {
         self.postMutation = postMutation
         self.postComment = postComment
         let built = SharedListState.build(room: room, history: replay.sanitizedHistory)
-        _list = State(initialValue: built.list)
-        _tasks = State(initialValue: built.liveTasks)
+        _state = State(initialValue: built)
         _comments = State(initialValue: replay.comments)
-        _isComplete = State(initialValue: built.isComplete)
         _isClosed = State(initialValue: built.isClosed || replay.isClosed)
         _isVoided = State(initialValue: replay.isVoided)
+    }
+
+    private var list: TaskList? { state.list }
+    private var tasks: [SharedTask] { state.liveTasks }
+    private var isComplete: Bool { state.isComplete }
+    /// What's being renamed: the list, or one of its tasks.
+    private enum Renaming: Equatable {
+        case list
+        case task(UUID)
     }
 
     private var canEdit: Bool {
@@ -161,7 +171,7 @@ private struct TasksGroupDocView: View {
     var body: some View {
         let theme = Theme.current
         ScrollView {
-            VStack(alignment: .leading, spacing: Space.s4) {
+            LazyVStack(alignment: .leading, spacing: Space.s4) {
                 if accessLost {
                     ProblemCard(
                         "No access",
@@ -195,6 +205,10 @@ private struct TasksGroupDocView: View {
                         }
                         Spacer(minLength: 0)
                         if canEdit {
+                            HeaderButton("Rename", systemImage: "pencil") {
+                                newName = list?.displayName ?? ""
+                                renaming = .list
+                            }
                             HeaderPill("New task", systemImage: "plus", isProminent: true) {
                                 newTaskTitle = ""
                                 addingTask = true
@@ -215,10 +229,22 @@ private struct TasksGroupDocView: View {
                         VStack(spacing: Space.s2) {
                             ForEach(tasks) { sharedTask in
                                 taskRow(sharedTask)
+                                    .reorderable(sharedTask.id, enabled: canEdit && !isBusy) { moved in
+                                        Task { await send(state.movePosts(moved, onto: sharedTask.id, at: Date())) }
+                                    }
                             }
                         }
                     }
 
+                    if !state.activity.isEmpty {
+                        SectionLabel("Activity")
+                        ForEach(state.activity.reversed()) { entry in
+                            if let item = state.tasks[entry.taskID] {
+                                Text(SharedActivityText.describe(entry, title: item.task.displayTitle, who: entry.actor, name: { $0 }))
+                                    .font(Typeface.callout)
+                            }
+                        }
+                    }
                     if !comments.isEmpty || canComment {
                         commentsSection
                     }
@@ -237,17 +263,29 @@ private struct TasksGroupDocView: View {
         .sheet(isPresented: $addingTask) {
             newTaskSheet
         }
+        .clearsBottomBar()
+        .confirmationDialog("Remove this task for everyone?", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }
+        ), presenting: removing) { task in
+            Button("Remove", role: .destructive) { Task { await removeTask(task) } }
+        }
         .onChange(of: replay) { take(replay) }
+        .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { what in
+            TextField("Name", text: $newName)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") { rename(what) }
+        }
+        .sheet(item: $dating) { task in
+            dateSheet(task)
+        }
     }
 
     /// Someone else changed the list while it's open.
     private func take(_ replay: GroupDocReplay) {
         guard !accessLost else { return }
         let built = SharedListState.build(room: room, history: replay.sanitizedHistory)
-        list = built.list
-        tasks = built.liveTasks
+        state = built
         comments = replay.comments
-        isComplete = built.isComplete
         isClosed = built.isClosed || replay.isClosed
         isVoided = replay.isVoided
     }
@@ -279,16 +317,35 @@ private struct TasksGroupDocView: View {
                     .font(Typeface.headline)
                     .strikethrough(task.isCompleted)
                     .foregroundStyle(task.isCompleted ? theme.textSecondary.color : theme.textPrimary.color)
-                if let assignee = sharedTask.assignee, !assignee.isEmpty {
-                    Text(assignee)
+                let words = [assignee(of: sharedTask), task.when.map { TaskText.deadline($0, today: TaskDay(Date(), in: .current), in: .current) }]
+                    .compactMap { $0 }.joined(separator: " · ")
+                if !words.isEmpty {
+                    Text(words)
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                 }
             }
             Spacer(minLength: 0)
             if canEdit {
+                HeaderMenu("Edit \(task.displayTitle)", systemImage: "ellipsis") {
+                    Button("Rename", systemImage: "pencil") {
+                        newName = task.title
+                        renaming = .task(sharedTask.id)
+                    }
+                    Menu("Assign to", systemImage: "person.crop.circle.badge.plus") {
+                        ForEach(state.members.filter({ $0.role.canEdit && !$0.isInvited }), id: \.username) { member in
+                            Button(member.username) { assign(sharedTask.id, to: member.username) }
+                        }
+                        Button("Nobody") { assign(sharedTask.id, to: nil) }
+                    }
+                    Button("Date", systemImage: "calendar") {
+                        date = task.when?.start(in: .current) ?? Date()
+                        dating = sharedTask
+                    }
+                }
+                .disabled(isBusy)
                 Button {
-                    Task { await removeTask(sharedTask) }
+                    removing = sharedTask
                 } label: {
                     Image(systemName: "trash")
                         .font(Typeface.caption)
@@ -331,77 +388,92 @@ private struct TasksGroupDocView: View {
         .presentationDetents([.medium])
     }
 
-    private func addTask() async {
-        guard canEdit, !isBusy, let list else { return }
-        let trimmed = newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+    /// The name shown for who has a task; someone who can't edit any more no longer holds it.
+    private func assignee(of task: SharedTask) -> String? {
+        state.members.isEmpty ? task.assignee : state.assignee(of: task)
+    }
+
+    private func dateSheet(_ task: SharedTask) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    DateTimeField("Date", selection: $date, displayedComponents: .date)
+                        .look(.month)
+                    if task.task.when != nil {
+                        HeaderPill("No date") { setDay(nil, on: task.id) }
+                    }
+                }
+                .padding(Space.s4)
+            }
+            .background(Backdrop())
+            .sheetHeader("Date", close: "Cancel", onClose: { dating = nil }) {
+                HeaderPill("Set", isProminent: true) { setDay(TaskDay(date, in: .current), on: task.id) }
+                    .disabled(isBusy)
+            }
+        }
+        .presentationDetents([.large])
+    }
+
+    private func setDay(_ day: TaskDay?, on id: UUID) {
+        dating = nil
+        let post = state.changePost(id, at: Date()) { $0.when = day }
+        Task { await send([post].compactMap { $0 }) }
+    }
+
+    private func assign(_ id: UUID, to username: String?) {
+        let post = state.assignPost(id, to: username, at: Date())
+        Task { await send([post].compactMap { $0 }) }
+    }
+
+    private func rename(_ what: Renaming) {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        let post = switch what {
+        case .list: state.renamePost(name, at: Date())
+        case .task(let id): state.changePost(id, at: Date()) { $0.title = name }
+        }
+        Task { await send([post].compactMap { $0 }) }
+    }
+
+    /// Posts changes one at a time, showing each as it goes. False when one didn't go.
+    @discardableResult
+    private func send(_ posts: [SharedPost]) async -> Bool {
+        guard canEdit, !isBusy, !posts.isEmpty else { return false }
         isBusy = true
         defer { isBusy = false }
-        let now = Date()
-        let nextOrder = (tasks.map(\.task.order).max() ?? 0) + 1
-        let item = TaskItem(title: trimmed, place: .anytime, listID: list.id, order: nextOrder, createdAt: now)
         do {
             errorMessage = nil
-            let payload = try SharedPost(kind: .task, task: item).encoded()
-            try await postMutation(payload)
-            tasks.append(SharedTask(task: item, assignee: nil, assignedAt: .distantPast, assignedBy: nil, addedBy: "You"))
-            addingTask = false
-            newTaskTitle = ""
-        } catch SharedRoomError.notAllowed {
-            wipeLocalStateForAccessLoss()
+            for post in posts {
+                try await postMutation(try post.encoded())
+                state.showSent(post)
+            }
+            return true
         } catch {
             if case .notAllowed = error as? SharedRoomError {
                 wipeLocalStateForAccessLoss()
             } else {
                 errorMessage = error.localizedDescription
             }
+            return false
+        }
+    }
+
+    private func addTask() async {
+        guard let post = state.addPost(newTaskTitle, at: Date()) else { return }
+        if await send([post]) {
+            addingTask = false
+            newTaskTitle = ""
         }
     }
 
     private func toggleTask(_ sharedTask: SharedTask) async {
-        guard canEdit, !isBusy else { return }
-        isBusy = true
-        defer { isBusy = false }
         let now = Date()
-        var updated = sharedTask.task
-        updated.completedAt = updated.isCompleted ? nil : now
-        updated.noteChanges(from: sharedTask.task, at: now)
-        do {
-            errorMessage = nil
-            let payload = try SharedPost(kind: .task, task: updated).encoded()
-            try await postMutation(payload)
-            if let index = tasks.firstIndex(where: { $0.id == updated.id }) {
-                tasks[index].task = updated
-            }
-        } catch SharedRoomError.notAllowed {
-            wipeLocalStateForAccessLoss()
-        } catch {
-            if case .notAllowed = error as? SharedRoomError {
-                wipeLocalStateForAccessLoss()
-            } else {
-                errorMessage = error.localizedDescription
-            }
-        }
+        let post = state.changePost(sharedTask.id, at: now) { $0.completedAt = $0.isCompleted ? nil : now }
+        await send([post].compactMap { $0 })
     }
 
     private func removeTask(_ sharedTask: SharedTask) async {
-        guard canEdit, !isBusy else { return }
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            errorMessage = nil
-            let payload = try SharedPost(kind: .removeTask, taskID: sharedTask.id).encoded()
-            try await postMutation(payload)
-            tasks.removeAll { $0.id == sharedTask.id }
-        } catch SharedRoomError.notAllowed {
-            wipeLocalStateForAccessLoss()
-        } catch {
-            if case .notAllowed = error as? SharedRoomError {
-                wipeLocalStateForAccessLoss()
-            } else {
-                errorMessage = error.localizedDescription
-            }
-        }
+        await send([SharedPost(kind: .removeTask, taskID: sharedTask.id)])
     }
 
     private func sendComment(_ text: String) async -> Bool {
@@ -435,8 +507,9 @@ private struct TasksGroupDocView: View {
     private func wipeLocalStateForAccessLoss() {
         accessLost = true
         addingTask = false
-        list = nil
-        tasks = []
+        state = SharedListState(room: room)
+        renaming = nil
+        dating = nil
         comments = []
         newTaskTitle = ""
         errorMessage = nil

@@ -40,7 +40,7 @@ let package = Package(
         .target(name: "TotalityCore", dependencies: [
             .product(name: "Sodium", package: "swift-sodium"),
         ]),
-        .target(name: "TotalityUI", dependencies: ["TotalityCore"], resources: [.copy("Resources/Fonts")]),
+        .target(name: "TotalityUI", dependencies: ["TotalityCore"], resources: [.copy("Resources/Fonts"), .copy("Resources/Scenes")]),
         .target(name: "TotalityReader", dependencies: [
             "TotalityCore", "TotalityUI",
             .product(name: "FluidAudio", package: "FluidAudio"),
@@ -84,12 +84,17 @@ let package = Package(
         .testTarget(name: "TotalitySocialTests", dependencies: ["TotalitySocial"]),
         .testTarget(name: "TotalityWeatherTests", dependencies: ["TotalityWeather"]),
         .testTarget(name: "TotalityClockTests", dependencies: ["TotalityClock"]),
-        .testTarget(name: "TotalityGroupsTests", dependencies: ["TotalityGroups"]),
+        .testTarget(name: "TotalityGroupsTests", dependencies: ["TotalityGroups", "TotalityReader"]),
         .testTarget(name: "TotalityContactsTests", dependencies: ["TotalityContacts"]),
         .testTarget(name: "TotalityHikingTests", dependencies: ["TotalityHiking"]),
         .testTarget(name: "TotalityHealthTests", dependencies: ["TotalityHealth"]),
         .testTarget(name: "TotalityAITests", dependencies: ["TotalityAI"]),
         .testTarget(name: "TotalityMusicTests", dependencies: ["TotalityMusic"]),
         .testTarget(name: "TotalityNewsTests", dependencies: ["TotalityNews"]),
+        .testTarget(name: "TotalityAlertMatrixTests", dependencies: [
+            "TotalityCore", "TotalityMessages", "TotalityGroups", "TotalityMail",
+            "TotalitySocial", "TotalityCalendar", "TotalityTasks", "TotalityReader",
+            "TotalityWeather", "TotalityClock", "TotalityHealth", "TotalityAI",
+        ]),
     ]
 )

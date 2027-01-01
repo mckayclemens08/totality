@@ -27,6 +27,16 @@ public enum AccountError: Error, Equatable {
     case twoFactorUnavailable
     case oldAuthenticatorStillWorks
     case moveNotFinished
+    /// No such account, no key on file, or the wrong key. The server never says which.
+    case resetRefused
+    /// The new password is set, but signing in with it didn't finish.
+    case passwordReset
+    /// The new password was sent and no answer came back.
+    case resetUnsure
+    /// The server does not yet support replacing an existing recovery key atomically.
+    case recoveryReplacementUnavailable
+    /// Replacing a recovery key with two-factor on requires a fresh TOTP code.
+    case freshCodeNeeded
 }
 
 extension AccountError {
@@ -34,7 +44,7 @@ extension AccountError {
     public var message: String {
         switch self {
         case .wrongPassword: "That username and password don't match."
-        case .usernameTaken: "That username is taken. Try another."
+        case .usernameTaken: "That username is taken."
         case .weakPassword: "Choose a harder password."
         case .backupExists: "Your account already has a recovery key."
         case .rateLimited: "Too many tries. Wait a while, then try again."
@@ -52,7 +62,54 @@ extension AccountError {
         case .twoFactorUnavailable: "Two-factor can’t be turned on yet. Nothing changed."
         case .oldAuthenticatorStillWorks: "Your new codes work, but the old ones still do too. Move to another app again to stop them."
         case .moveNotFinished: "Your new codes work, but your recovery key isn’t confirmed for them yet. Your old codes keep working until you confirm it."
+        case .resetRefused: "That username and recovery key don’t match. If they’re right, open the newest Totality on a device that’s still signed in, then try again."
+        case .passwordReset: "Your new password is saved. Sign in with it."
+        case .resetUnsure: "Totality couldn’t tell if your password changed. Try signing in with the new one, then the old one."
+        case .recoveryReplacementUnavailable: "Replacing your recovery key isn’t available yet. Your current key is unchanged."
+        case .freshCodeNeeded: "Enter a new code from your authenticator app to replace your recovery key."
         }
+    }
+}
+
+/// A registered phone or Mac on this account, for Account → Devices (ACC-07).
+public struct AccountDevice: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let name: String
+    public let platform: String
+    public let isThisDevice: Bool
+    public let createdAt: Date?
+    public let binding: UUID?
+    public let matrixDevice: String?
+    public var displayName: String {
+        "\(isThisDevice ? "This " : "")\(name) · \(id.uuidString.prefix(6))"
+    }
+
+    public init(id: UUID, name: String, platform: String, isThisDevice: Bool, createdAt: Date? = nil,
+                binding: UUID? = nil, matrixDevice: String? = nil) {
+        self.id = id
+        self.name = name
+        self.platform = platform
+        self.isThisDevice = isThisDevice
+        self.createdAt = createdAt
+        self.binding = binding
+        self.matrixDevice = matrixDevice
+    }
+}
+
+/// Summary row for Account → Connected accounts.
+public struct ConnectedAccountSummary: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let detail: String
+    public let status: String
+    public let icon: String
+
+    public init(id: String, name: String, detail: String, status: String, icon: String) {
+        self.id = id
+        self.name = name
+        self.detail = detail
+        self.status = status
+        self.icon = icon
     }
 }
 
@@ -61,6 +118,8 @@ public protocol AccountService: Sendable {
     func currentUsername() async -> String?
     func signUp(username: Username, password: String) async throws
     func signIn(username: Username, password: String) async throws
+    /// Replaces a forgotten password. Nobody is signed in, and this signs nobody in.
+    func resetPassword(username: Username, recoveryKey: RecoveryKey, newPassword: String) async throws
     func registerDevice() async throws
     func signOut() async throws -> SignOutResult
     func loadProfile() async throws -> Profile
@@ -80,8 +139,11 @@ public protocol AccountService: Sendable {
     /// Reads and saves the sign-in-linked Home grid layout per device kind (no recovery key needed).
     func fetchHomeLayout(deviceKind: String) async throws -> SyncedHomeLayout?
     func saveHomeLayout(_ layout: SyncedHomeLayout, deviceKind: String) async throws
+    /// Registers the public reset key through a temporary sign-in for this owner.
+    func enrollReset(owner: String, key: String, password: String, code: String) async throws -> Bool
     /// Decision A9 (X43): re-authenticates with the current password, updates the password, and optionally
     /// signs out every other session (default true). Passwords are never stored or logged.
+    func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool, code: String) async throws
     func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool) async throws
     /// Decision B9: signs out every other device/session without ending the current one.
     func signOutOtherDevices() async throws
@@ -91,9 +153,30 @@ public protocol AccountService: Sendable {
     func cancelSignIn() async
     /// Whether this device's session was ended somewhere else. False when it can't tell, as when offline.
     func sessionEnded() async -> Bool
+    /// Lists registered devices for Account → Devices (ACC-07).
+    func listDevices() async throws -> [AccountDevice]
+    /// Removes a registered device entry.
+    func removeDevice(id: UUID) async throws
+    func revokeDevice(id: UUID, binding: UUID, finish: Bool) async throws
+    /// Schedules account deletion after the 7-day grace period (GAP-05 / D5).
+    func requestAccountDeletion(username: Username) async throws -> AccountDeletionStatus
+    /// Cancels a pending account deletion request during the 7-day grace period.
+    func cancelAccountDeletion() async throws
+    /// Checks whether an account deletion request is currently scheduled.
+    func fetchAccountDeletionStatus() async throws -> AccountDeletionStatus?
 }
 
 public extension AccountService {
+    func enrollReset(owner: String, key: String, password: String, code: String) async throws -> Bool { throw AccountError.failed }
+    func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool, code: String) async throws {
+        try await changePassword(currentPassword: currentPassword, newPassword: newPassword, signOutOthers: signOutOthers)
+    }
+    func listDevices() async throws -> [AccountDevice] { [] }
+    func removeDevice(id: UUID) async throws { throw AccountError.failed }
+    func revokeDevice(id: UUID, binding: UUID, finish: Bool) async throws { throw AccountError.failed }
+    func requestAccountDeletion(username: Username) async throws -> AccountDeletionStatus { throw AccountError.failed }
+    func cancelAccountDeletion() async throws { throw AccountError.failed }
+    func fetchAccountDeletionStatus() async throws -> AccountDeletionStatus? { nil }
     func fetchHomeLayout(deviceKind: String) async throws -> SyncedHomeLayout? { nil }
     func saveHomeLayout(_ layout: SyncedHomeLayout, deviceKind: String) async throws {}
     func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool) async throws {
@@ -102,6 +185,7 @@ public extension AccountService {
     func signOutOtherDevices() async throws {
         throw AccountError.failed
     }
+    func resetPassword(username: Username, recoveryKey: RecoveryKey, newPassword: String) async throws { throw AccountError.failed }
     func finishSignIn(code: String) async throws { throw AccountError.failed }
     func finishSignIn(recoveryKey: RecoveryKey) async throws { throw AccountError.failed }
     func cancelSignIn() async {}
@@ -215,22 +299,47 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
         try await client.auth.setSession(accessToken: session.accessToken, refreshToken: session.refreshToken)
     }
 
-    public func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool) async throws {
+    private func provePassword(_ password: String, code: String, on side: SupabaseClient) async throws -> Session {
+        guard let raw = await currentUsername(), let name = Username(raw) else { throw AccountError.wrongPassword }
+        let checked = try await side.auth.signIn(email: name.address, password: password, captchaToken: await botCheck())
+        do {
+            guard try await client.auth.session.user.id == checked.user.id else { throw AccountError.signInEnded }
+            let factors = checked.user.confirmedFactors
+            if factors.isEmpty { return checked }
+            guard !code.isEmpty else { throw AccountError.codeNeeded }
+            return try await verify(code, on: side, factors: factors).session
+        } catch {
+            try? await side.auth.signOut(scope: .local)
+            throw error
+        }
+    }
+
+    public func enrollReset(owner: String, key: String, password: String, code: String) async throws -> Bool {
         try await mapErrors {
-            guard let raw = await currentUsername(), let name = Username(raw) else {
-                throw AccountError.wrongPassword
-            }
-            // Decision A9: require fresh re-authentication with the current password before changing it.
-            // Passwords go only to the account server over HTTPS and are never stored or logged.
             let side = sideClient()
-            let checked = try await side.auth.signIn(email: name.address, password: currentPassword, captchaToken: await botCheck())
-            if checked.user.confirmedFactors.isEmpty {
-                try await adopt(checked)
-            } else {
-                // With two-factor on, a password-only session can't change the password. This device's own,
-                // which gave a code, can.
+            let session = try await provePassword(password, code: code, on: side)
+            do {
+                guard UUID(uuidString: owner) == session.user.id else { throw AccountError.signInEnded }
+                let match: Bool = try await side.rpc("set_password_reset_key", params: ["p_owner": owner, "p_key": key]).execute().value
                 try? await side.auth.signOut(scope: .local)
+                return match
+            } catch {
+                try? await side.auth.signOut(scope: .local)
+                throw error
             }
+        }
+    }
+
+    public func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool) async throws {
+        try await changePassword(currentPassword: currentPassword, newPassword: newPassword, signOutOthers: signOutOthers, code: "")
+    }
+
+    public func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool, code: String) async throws {
+        try await mapErrors {
+            let checked = try await provePassword(currentPassword, code: code, on: sideClient())
+            guard try await client.auth.session.user.id == checked.user.id else { throw AccountError.signInEnded }
+            try await adopt(checked)
+            try await registerDevice()
             _ = try await client.auth.update(user: UserAttributes(password: newPassword))
             if signOutOthers {
                 do {
@@ -251,10 +360,138 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
         }
     }
 
-    /// Adds this device once. The row-level rules tie it to the signed-in user.
+    public func listDevices() async throws -> [AccountDevice] {
+        try await mapErrors {
+            let owner = try await client.auth.session.user.id
+            let key = try DeviceKey.publicKey(in: deviceStore)
+            let localHex = "\\x" + key.map { String(format: "%02x", $0) }.joined()
+            func fetch(_ columns: String) async throws -> [DeviceRow] {
+                try await client.from("devices").select(columns)
+                    .eq("owner_id", value: owner.uuidString.lowercased())
+                    .order("created_at", ascending: false).execute().value
+            }
+            let columns = "id, name, platform, device_pub, created_at"
+            let rows: [DeviceRow]
+            do {
+                rows = try await fetch(columns + ", native_binding, native_matrix")
+            } catch let error as PostgrestError where error.code == "42703" {
+                rows = try await fetch(columns)
+            }
+            return rows.map { row in
+                AccountDevice(
+                    id: row.id,
+                    name: row.name,
+                    platform: row.platform,
+                    isThisDevice: row.device_pub == localHex,
+                    createdAt: row.created_at.flatMap(Self.parseISO8601),
+                    binding: row.native_binding, matrixDevice: row.native_matrix
+                )
+            }
+        }
+    }
+
+    public func removeDevice(id: UUID) async throws {
+        try await mapErrors {
+            let owner = try await client.auth.session.user.id
+            func remove(legacyServer: Bool) async throws -> [Registered] {
+                let request = client.from("devices").delete()
+                    .eq("id", value: id.uuidString.lowercased())
+                    .eq("owner_id", value: owner.uuidString.lowercased())
+                if !legacyServer { _ = request.is("native_binding", value: nil) }
+                return try await request.select("id").execute().value
+            }
+            let removed: [Registered]
+            do {
+                removed = try await remove(legacyServer: false)
+            } catch let error as PostgrestError where error.code == "42703" {
+                removed = try await remove(legacyServer: true)
+            }
+            guard removed.first?.id == id else { throw AccountError.failed }
+        }
+    }
+
+    public func revokeDevice(id: UUID, binding: UUID, finish: Bool) async throws {
+        struct Request: Encodable {
+            let p_id: UUID
+            let p_binding: UUID
+            let p_finish: Bool
+        }
+        try await mapErrors {
+            let params = Request(p_id: id, p_binding: binding, p_finish: finish)
+            _ = try await client.rpc("revoke_native_device", params: params).execute()
+        }
+    }
+
+    public func requestAccountDeletion(username: Username) async throws -> AccountDeletionStatus {
+        guard let status = try await callDeletionFunction(method: "POST", body: ["action": "request", "username": username.value]) else {
+            throw AccountError.failed
+        }
+        return status
+    }
+
+    public func cancelAccountDeletion() async throws {
+        guard try await callDeletionFunction(method: "POST", body: ["action": "cancel"]) == nil else {
+            throw AccountError.failed
+        }
+    }
+
+    public func fetchAccountDeletionStatus() async throws -> AccountDeletionStatus? {
+        try await callDeletionFunction(method: "GET", body: nil)
+    }
+
+    private func callDeletionFunction(method: String, body: [String: String]?) async throws -> AccountDeletionStatus? {
+        try await mapErrors {
+            let token = try await accessToken()
+            let url = config.url.appendingPathComponent("functions/v1/delete-account")
+            var request = URLRequest(url: url)
+            request.httpMethod = method
+            request.timeoutInterval = 15
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue(config.publishableKey, forHTTPHeaderField: "apikey")
+            if let body {
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try JSONEncoder().encode(body)
+            }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let status = (response as? HTTPURLResponse)?.statusCode else { throw AccountError.failed }
+            if status == 204 { return nil }
+            guard status == 200 else { throw AccountError.failed }
+            return try Self.decodeDeletionStatus(data)
+        }
+    }
+
+    static func decodeDeletionStatus(_ data: Data) throws -> AccountDeletionStatus {
+        struct Payload: Decodable {
+            let scheduledFor: String
+            let completedSteps: [AccountDeletionStep]
+            let pendingSteps: [AccountDeletionStep]
+        }
+        let payload = try JSONDecoder().decode(Payload.self, from: data)
+        guard let date = parseISO8601(payload.scheduledFor) else { throw AccountError.failed }
+        return AccountDeletionStatus(
+            scheduledFor: date, completedSteps: payload.completedSteps, pendingSteps: payload.pendingSteps
+        )
+    }
+
+    public func bindNativeDevice(owner: UUID, matrix: String?) async throws {
+        let key = try DeviceKey.publicKey(in: deviceStore)
+        var params = [
+            "p_owner": owner.uuidString.lowercased(),
+            "p_key": "\\x" + key.map { String(format: "%02x", $0) }.joined(),
+            "p_name": await Self.deviceName, "p_platform": Self.platform
+        ]
+        params["p_matrix"] = matrix
+        _ = try await client.rpc("bind_native_device", params: params).execute()
+    }
+
+    /// Older servers still accept the original registration before the migration lands.
     public func registerDevice() async throws {
         try await mapErrors {
             let owner = try await client.auth.session.user.id
+            do {
+                try await bindNativeDevice(owner: owner, matrix: nil)
+                return
+            } catch let error as PostgrestError where error.code == "PGRST202" {}
             let key = try DeviceKey.publicKey(in: deviceStore)
             let encoded = "\\x" + key.map { String(format: "%02x", $0) }.joined()
             let existing: [Registered] = try await client.from("devices")
@@ -630,6 +867,16 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
         let id: UUID
     }
 
+    private struct DeviceRow: Decodable {
+        let id: UUID
+        let name: String
+        let platform: String
+        let device_pub: String
+        let created_at: String?
+        let native_binding: UUID?
+        let native_matrix: String?
+    }
+
     private struct NewDevice: Encodable {
         let owner_id: UUID
         let name: String
@@ -637,12 +884,41 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
         let device_pub: String
     }
 
-    // The model name only. A device's own name often holds its owner's real name.
-    @MainActor private static var deviceName: String {
+    // Hardware model name only (never the user's personal device name, which often holds their real name).
+    @MainActor static var deviceName: String {
+        var sysinfo = utsname()
+        uname(&sysinfo)
+        let machine = withUnsafePointer(to: &sysinfo.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) { String(cString: $0) }
+        }
+        return readableModelName(machine)
+    }
+
+    static func readableModelName(_ identifier: String) -> String {
+        let known: [String: String] = [
+            "iPhone14,2": "iPhone 13 Pro", "iPhone14,3": "iPhone 13 Pro Max",
+            "iPhone14,4": "iPhone 13 mini", "iPhone14,5": "iPhone 13",
+            "iPhone14,6": "iPhone SE", "iPhone14,7": "iPhone 14",
+            "iPhone14,8": "iPhone 14 Plus", "iPhone15,2": "iPhone 14 Pro",
+            "iPhone15,3": "iPhone 14 Pro Max", "iPhone15,4": "iPhone 15",
+            "iPhone15,5": "iPhone 15 Plus", "iPhone16,1": "iPhone 15 Pro",
+            "iPhone16,2": "iPhone 15 Pro Max", "iPhone17,1": "iPhone 16 Pro",
+            "iPhone17,2": "iPhone 16 Pro Max", "iPhone17,3": "iPhone 16",
+            "iPhone17,4": "iPhone 16 Plus", "iPhone17,5": "iPhone 16e",
+        ]
+        if let mapped = known[identifier] { return mapped }
+        if identifier == "arm64" || identifier == "x86_64" {
+            #if canImport(UIKit)
+            return UIDevice.current.userInterfaceIdiom == .pad ? "iPad Simulator" : "iPhone Simulator"
+            #else
+            return "Mac"
+            #endif
+        }
         #if canImport(UIKit)
-        UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        if identifier.hasPrefix("iPhone") || identifier.hasPrefix("iPad") { return identifier }
+        return UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
         #else
-        "Mac"
+        return "Mac"
         #endif
     }
 
@@ -692,6 +968,8 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
         case let error as PostgrestError where error.code == "PT401":
             // gate.check_session refused a session that never gave its code.
             return .signInEnded
+        case let error as PostgrestError where error.code == "PT403":
+            return .freshCodeNeeded
         default:
             return .failed
         }

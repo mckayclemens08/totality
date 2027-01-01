@@ -15,6 +15,9 @@ struct ContactEditor: View {
     @State private var birthdayDate: Date
     @State private var knowsYear: Bool
     @State private var newLabel = ""
+    @State private var expanded = false
+    @State private var editingBirthday = false
+    @State private var linking = false
     @State private var choosingPhoto = false
     @State private var isSaving = false
     @State private var matchedIdentity: ContactIdentity?
@@ -24,6 +27,7 @@ struct ContactEditor: View {
     @State private var saveError: String?
     @State private var retry = 0
     @State private var openMatch: ContactCard?
+    @State private var showsBothNames: Bool
 
     init(model: ContactsModel, original: ContactCard?, seed: ContactSeed? = nil, onDone: @escaping (ContactCard?) -> Void) {
         self.model = model
@@ -33,10 +37,12 @@ struct ContactEditor: View {
         let start = if let seed {
             Self.prefilled(seed, at: model.now)
         } else {
-            original ?? ContactCard(phones: [.init(label: "Mobile", value: "")], emails: [.init(label: "Email", value: "")], createdAt: model.now)
+            original ?? ContactCard(phones: [.init(label: "Mobile", value: "")], createdAt: model.now)
         }
+        _expanded = State(initialValue: seed != nil)
         _initialCard = State(initialValue: start)
         _card = State(initialValue: start)
+        _showsBothNames = State(initialValue: !start.fitsOneNameField)
         _hasBirthday = State(initialValue: start.birthday != nil)
         _knowsYear = State(initialValue: start.birthday?.year != nil)
         let birthday = start.birthday.flatMap { Birthdays.date(of: $0, in: $0.year ?? 2000, calendar: model.calendar) }
@@ -48,132 +54,57 @@ struct ContactEditor: View {
         return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    if isSuggested { duplicateCheck }
-                    else { photo }
-                    section("Name") {
-                        field("First name", text: $card.givenName)
-                        field("Last name", text: $card.familyName)
-                        field("Nickname", text: $card.nickname)
-                        field("Company", text: $card.company)
-                    }
-                    if isSuggested, let handle = card.handle {
-                        section("Username") {
-                            Text(handle)
-                                .font(Typeface.body)
-                                .foregroundStyle(theme.textPrimary.color)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .itemCard()
+                    if original == nil { duplicateCheck }
+                    else if let saveError { Text(saveError).foregroundStyle(theme.danger.color) }
+                    photo
+                    if expanded {
+                        section("Name") {
+                            field("First name", text: $card.givenName)
+                            field("Last name", text: $card.familyName)
+                            field("Nickname", text: $card.nickname)
+                            field("Company", text: $card.company)
                         }
-                    }
-                    if !isSuggested { phoneFields }
-                    section("Email") {
-                        ForEach($card.emails) { $email in
-                            labelled($email.label, value: $email.value, prompt: "Email address", kind: .email) {
-                                card.emails.removeAll { $0.id == email.id }
-                            }
-                        }
-                        TileButton("Add email", systemImage: "plus") { card.emails.append(.init(label: "Email", value: "")) }
-                    }
-                    if isSuggested {
                         phoneFields
-                    }
-                    section("Address") {
-                        ForEach($card.addresses) { $place in
-                            VStack(alignment: .leading, spacing: Space.s2) {
-                                HStack(spacing: Space.s2) {
-                                    TextField("Label", text: $place.label, prompt: .prompt("Label")).raisedField()
-                                    removeButton { card.addresses.removeAll { $0.id == place.id } }
-                                }
-                                TextField("Street", text: $place.street, prompt: .prompt("Street"), axis: .vertical).raisedField()
-                                TextField("City", text: $place.city, prompt: .prompt("City")).raisedField()
-                                HStack(spacing: Space.s2) {
-                                    TextField("State", text: $place.region, prompt: .prompt("State")).raisedField()
-                                    TextField("Postcode", text: $place.postcode, prompt: .prompt("Postcode")).raisedField()
-                                }
-                                TextField("Country", text: $place.country, prompt: .prompt("Country")).raisedField()
+                    } else {
+                        section("Name") {
+                            if showsBothNames {
+                                field("First name", text: $card.givenName)
+                                field("Last name", text: $card.familyName)
+                            } else {
+                                field("Name", text: Binding(get: { card.fullNameInput }, set: {
+                                    if !card.setFullName($0, over: initialCard) { showsBothNames = true }
+                                }))
                             }
                         }
-                        TileButton("Add address", systemImage: "plus") { card.addresses.append(.init()) }
-                    }
-                    section("Birthday") {
-                        GlassGroup {
-                            VStack(spacing: Space.s3) {
-                                Toggle("Add a birthday", isOn: Binding(
-                                    get: { hasBirthday },
-                                    set: { value in withMotion(Motion.snappy) { hasBirthday = value } }
-                                ))
-                                if hasBirthday {
-                                    DateTimeField("Day", selection: $birthdayDate, displayedComponents: .date).showingYear(knowsYear)
-                                    Toggle("I know the year", isOn: Binding(
-                                        get: { knowsYear },
-                                        set: { value in
-                                            knowsYear = value
-                                            // Without a year, 29 February has to be on offer.
-                                            if !value { birthdayDate = Birthdays.withoutYear(birthdayDate, calendar: model.calendar) }
-                                        }
-                                    ))
-                                }
-                            }
-                            .tint(theme.accent.color)
-                            .padding(.vertical, Space.s1)
-                        }
-                    }
-                    section("Labels") {
-                        if !card.labels.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: Space.s2) {
-                                    ForEach(card.labels, id: \.self) { label in
-                                        FilterPill("\(label)  ✕", isSelected: true) { card.labels.removeAll { $0 == label } }
-                                            .accessibilityLabel("Remove label \(label)")
-                                    }
-                                }
-                                .padding(Space.s2)
+                        ForEach($card.phones) { $phone in
+                            section(phone.label.isEmpty ? "Phone" : phone.label) {
+                                TextField("Phone number", text: $phone.value)
+                                    #if os(iOS)
+                                    .keyboardType(.phonePad)
+                                    #endif
+                                    .raisedField()
                             }
                         }
-                        let unused = model.labels.filter { label in !card.labels.contains { $0.caseInsensitiveCompare(label) == .orderedSame } }
-                        if !unused.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: Space.s2) {
-                                    ForEach(unused, id: \.self) { label in
-                                        FilterPill(label, isSelected: false) { card.labels.append(label) }
-                                    }
-                                }
-                                .padding(Space.s2)
-                            }
-                        }
-                        HStack(spacing: Space.s2) {
-                            TextField("New label, such as Family", text: $newLabel, prompt: .prompt("New label, such as Family"))
-                                .onSubmit(addLabel)
-                                .raisedField()
-                            TileButton("Add", systemImage: "tag") { addLabel() }
-                                .disabled(newLabel.trimmingCharacters(in: .whitespaces).isEmpty)
-                        }
                     }
-                    section("Notes") {
-                        TextField("Your notes, such as what you talked about", text: $card.notes, prompt: .prompt("Your notes, such as what you talked about"), axis: .vertical)
-                            .lineLimit(3...10)
-                            .raisedField(.block)
-                        Text(isSuggested ? "Saved in Totality’s encrypted Contacts. Never written to iPhone Contacts."
-                             : "Notes stay in Totality. They're never written to iPhone Contacts.")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
+                    birthdayFields
+                    moreFields
+                    if expanded { details }
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .sheetHeader(original == nil ? "New contact" : "Edit contact", close: "Cancel", isCloseDisabled: isSaving, onClose: {
+            .sheetHeader(original == nil ? "New contact" : "Edit", close: "Back", isCloseDisabled: isSaving, onClose: {
                 if hasChanges { confirmingDiscard = true }
                 else { onDone(nil) }
             }) {
-                HeaderPill("Save", isProminent: true) { Task { await save() } }
+                HeaderButton("Save", systemImage: "checkmark") { Task { await save() } }
                     .disabled(isSaving || isBlank || !duplicateCheckPassed)
             }
             .photoChooser(isPresented: $choosingPhoto) { media in
                 if case .photo(let data, _)? = media.first, let safe = SafeAvatar.prepare(data) {
                     card.photo = safe
                 } else {
-                    model.notice = "That photo couldn't be used. Try a JPEG or PNG."
+                    saveError = "That photo couldn’t be used. Try a JPEG or PNG."
                 }
             }
         }
@@ -183,8 +114,11 @@ struct ContactEditor: View {
             Button("Discard changes", role: .destructive) { onDone(nil) }
             Button("Cancel", role: .cancel) {}
         }
-        .task(id: MatchLookup(identity: identity, retry: retry)) { if isSuggested { await checkMatches() } }
-        .sheet(item: $openMatch) { card in
+        .task(id: MatchLookup(identity: identity, retry: retry)) { if original == nil { await checkMatches() } }
+        .sheet(isPresented: $linking) {
+            LinkSheet(onDraft: { card.username = $0.username }, model: model, card: card) { linking = false }
+        }
+        .contactPage(item: $openMatch) { card in
             ContactCardView(model: model, id: card.id) { openMatch = nil }
         }
     }
@@ -197,7 +131,7 @@ struct ContactEditor: View {
     private var identity: ContactIdentity { ContactIdentity(card) }
 
     private var duplicateCheckPassed: Bool {
-        !isSuggested || (matchedIdentity == identity && Set(matches.map(\.id)).isSubset(of: acknowledged))
+        original != nil || (matchedIdentity == identity && Set(matches.map(\.id)).isSubset(of: acknowledged))
     }
 
     static func prefilled(_ seed: ContactSeed, at date: Date) -> ContactCard {
@@ -261,6 +195,8 @@ struct ContactEditor: View {
         matchError = false
         acknowledged = []
         do {
+            if !isSuggested { try await Task.sleep(for: Motion.typingPause) }
+            try Task.checkCancellation()
             let found = try await model.possibleMatches(checked)
             guard !Task.isCancelled, identity == checked else { return }
             matches = found
@@ -287,19 +223,183 @@ struct ContactEditor: View {
     }
 
     private var photo: some View {
-        VStack(spacing: Space.s2) {
-            PersonFace(photo: card.photo, name: card.name == "No name" ? "?" : card.name, diameter: Space.s8 + Space.s4)
-            HStack(spacing: Space.s2) {
-                Button { choosingPhoto = true } label: {
-                    PhotoPickLabel(title: card.photo == nil ? "Add photo" : "Change photo")
+        Menu {
+            Button(card.photo == nil ? "Add photo" : "Change photo", systemImage: "photo") { choosingPhoto = true }
+            if card.photo != nil {
+                Button("Remove photo", systemImage: "xmark", role: .destructive) { card.photo = nil }
+            }
+        } label: {
+            ContactFace(model: model, card: card, diameter: Space.s8 + Space.s6 - Space.s1)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityLabel("Contact photo")
+    }
+
+    @ViewBuilder private var birthdayFields: some View {
+        let theme = Theme.current
+        if !editingBirthday && !expanded {
+            section("Birthday") {
+                Button {
+                    editingBirthday = true
+                    if !hasBirthday { hasBirthday = true }
+                } label: {
+                    Text(editedCard.birthday.map { Birthdays.shown($0, in: model.calendar) } ?? "Add a birthday")
+                        .frame(maxWidth: .infinity, alignment: .leading).raisedField()
                 }
                 .buttonStyle(SoftPress())
-                if card.photo != nil {
-                    TileButton("Remove", systemImage: "xmark") { card.photo = nil }
+            }
+        } else {
+            section("Birthday") {
+                GlassGroup {
+                    VStack(spacing: Space.s3) {
+                        Toggle("Add a birthday", isOn: Binding(
+                            get: { hasBirthday },
+                            set: { value in withMotion(Motion.snappy) { hasBirthday = value } }
+                        ))
+                        if hasBirthday {
+                            DateTimeField("Day", selection: $birthdayDate, displayedComponents: .date).showingYear(knowsYear)
+                            Toggle("I know the year", isOn: Binding(
+                                get: { knowsYear },
+                                set: { value in
+                                    knowsYear = value
+                                    // Without a year, 29 February has to be on offer.
+                                    if !value { birthdayDate = Birthdays.withoutYear(birthdayDate, calendar: model.calendar) }
+                                }
+                            ))
+                        }
+                    }
+                    .tint(theme.accent.color)
+                    .padding(.vertical, Space.s1)
                 }
             }
         }
-        .frame(maxWidth: .infinity)
+    }
+
+    private var moreFields: some View {
+        RowsCard {
+            Menu {
+                addPhoneChoices
+                Menu("Add email", systemImage: "envelope") {
+                    ForEach(["Home", "Work", "Other"], id: \.self) { kind in
+                        Button(kind) {
+                            card.emails.append(.init(label: kind, value: ""))
+                            expanded = true
+                        }
+                    }
+                }
+                Button("Add address", systemImage: "house") {
+                    card.addresses.append(.init())
+                    expanded = true
+                }
+                Button(expanded ? "Show fewer fields" : "Edit all fields, notes and labels", systemImage: "square.and.pencil") {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(spacing: Space.s3) {
+                    Image(systemName: "plus")
+                    Text("Add phone, email or address")
+                    Spacer()
+                }
+                .frame(minHeight: Space.s7)
+                .contentShape(Rectangle())
+            }
+            Divider()
+            Button { linking = true } label: {
+                HStack {
+                    Text("Totality username")
+                    Spacer()
+                    Text(card.handle ?? "Link").font(Typeface.homeMusicArtist)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                }
+                .frame(minHeight: Space.s7)
+                .contentShape(Rectangle())
+            }
+            .contextMenu {
+                if card.username != nil { Button("Unlink profile") { card.username = nil } }
+            }
+        }
+        .font(Typeface.callout.weight(.semibold))
+    }
+
+    private var addPhoneChoices: some View {
+        Menu("Add phone", systemImage: "phone") {
+            ForEach(["Mobile", "Home", "Work", "Other"], id: \.self) { kind in
+                Button(kind) {
+                    card.phones.append(.init(label: kind, value: ""))
+                    expanded = true
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var details: some View {
+        let theme = Theme.current
+        section("Email") {
+            ForEach($card.emails) { $email in
+                labelled($email.label, value: $email.value, prompt: "Email address", kind: .email) {
+                    card.emails.removeAll { $0.id == email.id }
+                }
+            }
+            TileButton("Add email", systemImage: "plus") { card.emails.append(.init(label: "Email", value: "")) }
+        }
+        section("Address") {
+            ForEach($card.addresses) { $place in
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    HStack(spacing: Space.s2) {
+                        TextField("Label", text: $place.label, prompt: .prompt("Label")).raisedField()
+                        removeButton { card.addresses.removeAll { $0.id == place.id } }
+                    }
+                    TextField("Street", text: $place.street, prompt: .prompt("Street"), axis: .vertical).raisedField()
+                    TextField("City", text: $place.city, prompt: .prompt("City")).raisedField()
+                    HStack(spacing: Space.s2) {
+                        TextField("State", text: $place.region, prompt: .prompt("State")).raisedField()
+                        TextField("Postcode", text: $place.postcode, prompt: .prompt("Postcode")).raisedField()
+                    }
+                    TextField("Country", text: $place.country, prompt: .prompt("Country")).raisedField()
+                }
+            }
+            TileButton("Add address", systemImage: "plus") { card.addresses.append(.init()) }
+        }
+        section("Labels") {
+            if !card.labels.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Space.s2) {
+                        ForEach(card.labels, id: \.self) { label in
+                            FilterPill("\(label)  ✕", isSelected: true) { card.labels.removeAll { $0 == label } }
+                                .accessibilityLabel("Remove label \(label)")
+                        }
+                    }
+                    .padding(Space.s2)
+                }
+            }
+            let unused = model.labels.filter { label in !card.labels.contains { $0.caseInsensitiveCompare(label) == .orderedSame } }
+            if !unused.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Space.s2) {
+                        ForEach(unused, id: \.self) { label in
+                            FilterPill(label, isSelected: false) { card.labels.append(label) }
+                        }
+                    }
+                    .padding(Space.s2)
+                }
+            }
+            HStack(spacing: Space.s2) {
+                TextField("New label, such as Family", text: $newLabel, prompt: .prompt("New label, such as Family"))
+                    .onSubmit(addLabel)
+                    .raisedField()
+                TileButton("Add", systemImage: "tag") { addLabel() }
+                    .disabled(newLabel.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        section("Notes") {
+            TextField("Your notes, such as what you talked about", text: $card.notes, prompt: .prompt("Your notes, such as what you talked about"), axis: .vertical)
+                .lineLimit(3...10)
+                .raisedField(.block)
+            Text(isSuggested ? "Saved in Totality’s encrypted Contacts. Never written to iPhone Contacts."
+                 : "Notes stay in Totality. They're never written to iPhone Contacts.")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+        }
     }
 
     private var phoneFields: some View {
@@ -309,13 +409,14 @@ struct ContactEditor: View {
                     card.phones.removeAll { $0.id == phone.id }
                 }
             }
-            TileButton("Add phone", systemImage: "plus") { card.phones.append(.init(label: card.phones.isEmpty ? "Mobile" : "Home", value: "")) }
+            addPhoneChoices
         }
     }
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: Space.s2) {
-            SectionLabel(title)
+            Text(title).font(Typeface.homeMusicArtist).foregroundStyle(Theme.current.textSecondary.color)
+                .accessibilityAddTraits(.isHeader)
             content()
         }
     }
@@ -362,19 +463,6 @@ struct ContactEditor: View {
         newLabel = ""
     }
 
-    struct PhotoPickLabel: View {
-        let title: String
-
-        var body: some View {
-            Label(title, systemImage: "photo")
-                .font(Typeface.callout)
-                .foregroundStyle(Theme.current.accent.color)
-                .padding(.horizontal, Space.s3)
-                .padding(.vertical, Space.s2)
-                .neumorphic(.subtle, in: Capsule())
-        }
-    }
-
     private var hasChanges: Bool { editedCard != initialCard || !newLabel.isEmpty }
 
     private var editedCard: ContactCard {
@@ -391,11 +479,12 @@ struct ContactEditor: View {
     }
 
     private func save() async {
-        guard !isSaving, duplicateCheckPassed else { return }
+        guard !isSaving, !isBlank, duplicateCheckPassed else { return }
         isSaving = true
         defer { isSaving = false }
+        addLabel()
         let edited = editedCard
-        if isSuggested {
+        if original == nil {
             do {
                 let saved = try await model.saveSuggested(edited, acknowledged: acknowledged)
                 onDone(saved)
@@ -406,7 +495,50 @@ struct ContactEditor: View {
             }
         } else if let saved = await model.save(edited, over: original) {
             onDone(saved)
+        } else {
+            saveError = "That card couldn’t be saved. Try again."
         }
+    }
+}
+
+extension ContactCard {
+    var fullNameInput: String {
+        get { [givenName, familyName].filter { !$0.isEmpty }.joined(separator: " ") }
+        set { splitName(newValue) }
+    }
+
+    /// Whether one box says where the first name ends: splitting at the first space gives these names back.
+    var fitsOneNameField: Bool {
+        var again = self
+        again.splitName(fullNameInput)
+        return again.givenName == givenName && again.familyName == familyName
+    }
+
+    /// The one Name box. A card that already had both names keeps where they were split for as long as the
+    /// text still fits it. False when it can't be told, so the editor shows both boxes.
+    mutating func setFullName(_ text: String, over original: ContactCard) -> Bool {
+        // A field reporting what it already shows changes nothing.
+        guard text != fullNameInput else { return true }
+        let given = original.givenName, family = original.familyName
+        if text == original.fullNameInput {
+            (givenName, familyName) = (given, family)
+        } else if !given.isEmpty, !family.isEmpty, text.hasSuffix(" " + family) {
+            (givenName, familyName) = (String(text.dropLast(family.count + 1)), family)
+        } else if !given.isEmpty, !family.isEmpty, text.hasPrefix(given + " ") {
+            (givenName, familyName) = (given, String(text.dropFirst(given.count + 1)))
+        } else {
+            splitName(text)
+            return original.fullNameInput.isEmpty || text.split(separator: " ").count <= 2
+        }
+        return true
+    }
+
+    private mutating func splitName(_ text: String) {
+        let parts = text.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
+        givenName = parts.first.map(String.init) ?? ""
+        familyName = parts.dropFirst().first.map(String.init) ?? ""
+        // Keep the trailing space while the family name is being entered.
+        if parts.count == 2 && familyName.isEmpty { givenName += " " }
     }
 }
 

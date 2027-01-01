@@ -68,6 +68,7 @@ final class MessagesSender: PersonSender {
                 progress(result.sent)
             } else {
                 result.failed += 1
+                if messages.notice == MessagesModel.unconfirmedSend { result.unconfirmed += 1 }
                 result.problem = result.problem ?? messages.notice
             }
         }

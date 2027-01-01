@@ -76,13 +76,50 @@ extension ReaderModel {
 
     /// Looks up where the person is in the front item. The tile calls it as the front changes.
     public func loadHomePlace() async {
-        guard case .item(let item)? = frontOfShelf, let places else {
+        #if DEBUG
+        if isHomeSample { return }
+        #endif
+        guard let entry = frontOfShelf, let item = entry.coverItem, let places else {
+            if showingSavedCopy, homePlaceID == frontOfShelf?.id { return }
             homePlace = nil
+            homePlaceID = nil
+            homeReadingFraction = nil
             return
         }
-        let place = await places.place(of: item.id)
-        guard frontOfShelf?.id == item.id else { return }
-        homePlace = Self.whereYouAre(place)
+        let place: ReadingPlace?
+        if item.mime == "application/pdf" || BookPage.opens(item.mime) { place = await places.here(item.id) }
+        else { place = await places.place(of: item.id) }
+        guard !Task.isCancelled, frontOfShelf?.coverItem == item else { return }
+        if place == nil, showingSavedCopy, homePlaceID == item.id { return }
+        // Publish the page and progress together, after any local PDF read finishes.
+        var detail = Self.whereYouAre(place)
+        var progress: Double?
+        switch place?.spot {
+        case .book(_, let fraction)?, .doc(let fraction, _)?:
+            progress = min(max(fraction, 0), 1)
+        case .pdf(let page)?:
+            guard item.mime == "application/pdf" else { break }
+            let file: ReaderFile?
+            switch entry {
+            case .item: file = try? await vault.file(of: item.id)
+            case .drive: file = await drive?.keptCopy(forShelf: item.id)
+            }
+            if let file {
+                let pageCount = await Task.detached(priority: .utility) {
+                    LargePDF(file)?.pageCount ?? 0
+                }.value
+                if pageCount > 0 {
+                    let clamped = min(max(page + 1, 1), pageCount)
+                    detail = "Page \(clamped) of \(pageCount)"
+                    progress = Double(clamped) / Double(pageCount)
+                }
+            }
+        case nil: break
+        }
+        guard !Task.isCancelled, frontOfShelf?.coverItem == item else { return }
+        homePlaceID = item.id
+        homePlace = detail
+        homeReadingFraction = progress
     }
 
     /// Play on the tile: carries on, or starts Listen on the front item.
@@ -98,6 +135,8 @@ extension ReaderModel {
 
 struct LibraryImportOutcome: Identifiable {
     let id: Int
+    /// Kept so a failed file can be tried again.
+    let url: URL
     let name: String
     let failure: String?
 }
@@ -109,13 +148,23 @@ struct LibraryImportStep: Equatable, Sendable {
 }
 
 extension ReaderModel {
-    /// Reports every file to the folder that initiated the batch, keeping outcomes out of global alerts.
+    /// Reports every file to the folder that initiated the batch, keeping outcomes out of global alerts, and the
+    /// whole batch to the progress box. `retried` hears of one that the box tried again.
     func importLibraryFiles(
         _ urls: [URL], into folder: UUID?,
         progress: @escaping @MainActor @Sendable (LibraryImportStep) -> Void,
-        completed: (LibraryImportOutcome) -> Void
+        retried: @escaping @MainActor (LibraryImportOutcome) -> Void = { _ in },
+        completed: @MainActor (LibraryImportOutcome) -> Void
     ) async {
+        // One already on its way isn't started a second time, from the page or from the box.
+        let urls = urls.filter { importingFiles.insert($0).inserted }
+        defer { importingFiles.subtract(urls) }
+        guard let first = urls.first else { return }
+        let box = ImportBox(jobs: jobs, names: first.lastPathComponent, count: urls.count)
+        var failed: [URL] = []
         for (index, url) in urls.enumerated() {
+            await box.waitWhilePaused()
+            if box.isStopped { break }
             let name = url.lastPathComponent
             let report: @Sendable (Double) -> LibraryImportStep = { fraction in
                 LibraryImportStep(index: index, total: urls.count, file: ImportProgress(name: name, fraction: fraction))
@@ -124,7 +173,10 @@ extension ReaderModel {
             let failure: String?
             do {
                 try await importLibraryFile(url, name: name, into: folder) { fraction in
-                    Task { @MainActor in progress(report(fraction)) }
+                    Task { @MainActor in
+                        progress(report(fraction))
+                        box.share(fraction)
+                    }
                 }
                 failure = nil
             } catch let error as ReaderError {
@@ -132,7 +184,15 @@ extension ReaderModel {
             } catch {
                 failure = "The file couldn't be read."
             }
-            completed(LibraryImportOutcome(id: index, name: name, failure: failure))
+            if failure != nil { failed.append(url) }
+            box.went(failure == nil)
+            completed(LibraryImportOutcome(id: index, url: url, name: name, failure: failure))
+        }
+        let again = failed
+        box.settle { [weak self] in
+            Task { [weak self] in
+                await self?.importLibraryFiles(again, into: folder, progress: { _ in }, retried: retried) { retried($0) }
+            }
         }
         await load()
         if isSearching { await search() }

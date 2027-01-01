@@ -6,6 +6,7 @@ import TotalityUI
 struct GroupSearchView: View {
     let model: GroupsModel
     let group: Group
+    let openWiki: (WikiPagePlace) -> Void
     let openDocument: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
@@ -24,7 +25,7 @@ struct GroupSearchView: View {
     private var failed: Bool { !failures.sources.isEmpty }
     @FocusState private var typing: Bool
 
-    private var current: Group? { model.closed ? nil : model.group(group.room) }
+    private var current: Group? { model.closed ? nil : model.group(group.room) ?? model.savedGroup(group.room) }
 
     private func accessibleDocs(_ group: Group) -> [GroupDoc] {
         guard model.ownRole(in: group) != nil, model.rooms.membership(in: group.room) == .joined else { return [] }
@@ -32,6 +33,7 @@ struct GroupSearchView: View {
     }
 
     private func allowed(_ group: Group) -> [GroupChannel] {
+        if model.isSaved(group) { return model.shownChannels(of: group).filter { $0.kind != .voice && $0.kind != .text } }
         guard let role = model.ownRole(in: group), model.rooms.membership(in: group.room) == .joined else { return [] }
         return model.channels(of: group).filter {
             $0.kind != .voice && ($0.kind == .text || role >= .member)
@@ -41,13 +43,19 @@ struct GroupSearchView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
-            ModuleHeader("Search", backTitle: "Close", onBack: { dismiss() }) { EmptyView() }
+            ModuleHeader("Search \(group.name)", backTitle: "Close", onBack: { dismiss() }) {
+                if !recentQueries.isEmpty {
+                    HeaderMenu("More for search", systemImage: "ellipsis") {
+                        Button("Clear recent searches", systemImage: "clock.badge.xmark") { updateRecent(nil) }
+                    }
+                }
+            }
             .padding(.bottom, Space.s1)
             SearchBox("Search \(group.name)", text: $query)
                 .focused($typing)
                 .onSubmit { remember() }
             if failed {
-                StateBanner("Couldn't index \(failures.sources.joined(separator: ", ")).", systemImage: "exclamationmark.circle")
+                StateBanner("Couldn't search \(failures.sources.joined(separator: ", ")).", systemImage: "exclamationmark.circle")
                 HeaderPill("Try again") {
                     Task {
                         await model.load()
@@ -107,6 +115,10 @@ struct GroupSearchView: View {
         .onChange(of: current) {
             if current == nil { page = .init(); recentQueries = []; dismiss() }
         }
+        .onChange(of: current.map(allowed) ?? []) { before, now in
+            // A channel closed to this person while searching takes its results with it.
+            if !Set(before).isSubset(of: now) { page = .init(); attempt += 1 }
+        }
         .onReceive(NotificationCenter.default.publisher(for: GroupSearchStore.changed).receive(on: DispatchQueue.main)) { note in
             guard let source = note.object as? GroupSearchStore, source === store,
                   note.userInfo?["group"] as? String == group.room,
@@ -121,10 +133,10 @@ struct GroupSearchView: View {
             }
         }
         .sheet(item: $selection, onDismiss: { model.linkedReply = nil; attempt += 1 }) { row in
-            if let current, let channel = allowed(current).first(where: { $0.room == row.id.room }),
+            if let current, allowed(current).contains(where: { $0.room == row.id.room }),
                let id = UUID(uuidString: row.id.event) {
                 switch row.kind {
-                case .wiki: WikiDetail(model: model, group: current, channel: channel, id: id)
+                case .wiki: EmptyView()
                 case .calendar: GroupEventDetail(model: model, group: current, id: id)
                 case .forum:
                     ForumTopicView(model: model, group: current, forum: $forum,
@@ -139,14 +151,15 @@ struct GroupSearchView: View {
 
     @ViewBuilder private var recent: some View {
         if !recentQueries.isEmpty {
-            SectionLabel("Recent searches")
-            ForEach(recentQueries, id: \.self) { value in
-                Button { query = value; remember() } label: {
-                    Label(value, systemImage: "clock").font(Typeface.body).itemCard()
+            SectionLabel("Recent")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Space.s2) {
+                    ForEach(recentQueries, id: \.self) { value in
+                        FilterPill(value, isSelected: false) { query = value; remember() }
+                    }
                 }
-                .buttonStyle(SoftPress())
             }
-            HeaderPill("Clear recent searches") { updateRecent(nil) }
+            .scrollClipDisabled()
         } else if !indexing && !failed {
             EmptyCard("No recent searches", systemImage: "magnifyingglass")
         }
@@ -161,33 +174,53 @@ struct GroupSearchView: View {
                 HeaderPill("Clear search") { query = ""; typing = true }
             }
         }
-        ForEach(SearchRow.Kind.allCases, id: \.self) { kind in
-            let rows = (page.hits[kind] ?? []).filter { (kind == .documents ? docs : rooms).contains($0.id.room) }
-            if !rows.isEmpty {
-                Text(kind.rawValue).font(Typeface.headline).accessibilityAddTraits(.isHeader)
-                ForEach(rows) { row in
+        let found = SearchRow.Kind.allCases.flatMap { kind in
+            (page.hits[kind] ?? []).filter { (kind == .documents ? docs : rooms).contains($0.id.room) }
+        }
+        if !found.isEmpty {
+            LazyVStack(spacing: Space.s3) {
+                ForEach(found) { row in
                     Button { open(row) } label: {
-                        VStack(alignment: .leading, spacing: Space.s1) {
-                            HStack(spacing: Space.s2) {
-                                Text("\(row.label) · @\(row.author)")
-                                Spacer()
-                                Text(row.date, style: .date)
+                        HStack(spacing: Space.s3) {
+                            Image(systemName: Self.symbol(row.kind)).font(Typeface.body).fixedIcon()
+                                .frame(width: Space.s6).accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: Space.s1) {
+                                Text(row.label).font(Typeface.headline)
+                                Text(snippet(row.text, terms)).font(Typeface.caption).lineLimit(2)
                             }
-                            .font(Typeface.caption)
-                            .foregroundStyle(Theme.current.textSecondary.color)
-                            Text(snippet(row.text, terms)).font(Typeface.body)
+                            Spacer(minLength: Space.s2)
+                            if row.kind == .messages {
+                                Text(ActivitySections.when(row.date, now: .now)).font(Typeface.caption)
+                                    .foregroundStyle(Theme.current.textSecondary.color)
+                            } else {
+                                Image(systemName: "chevron.right").font(Typeface.caption).fixedIcon().accessibilityHidden(true)
+                            }
                         }
-                        .itemCard()
+                        .multilineTextAlignment(.leading)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(SoftPress())
-                }
-                if page.more.contains(kind) {
-                    HeaderPill("Show more") {
-                        limits[kind, default: 50] += 50
-                        Task { await refresh() }
-                    }
+                    .accessibilityHint("From @\(row.author)")
+                    if row.id != found.last?.id { Divider() }
                 }
             }
+            .itemCard()
+        }
+        ForEach(SearchRow.Kind.allCases.filter { page.more.contains($0) }, id: \.self) { kind in
+            HeaderPill("More \(kind.rawValue.lowercased())") {
+                limits[kind, default: 50] += 50
+                Task { await refresh() }
+            }
+        }
+    }
+
+    private static func symbol(_ kind: SearchRow.Kind) -> String {
+        switch kind {
+        case .messages: "number"
+        case .documents: "doc.text"
+        case .wiki: "book"
+        case .calendar: "calendar"
+        case .forum: "bubble"
         }
     }
 
@@ -223,7 +256,9 @@ struct GroupSearchView: View {
               row.expires.map({ $0 > .now }) ?? true,
               page.hits[row.kind]?.contains(where: { $0.id == row.id }) == true else { return }
         remember()
-        if row.kind == .messages {
+        if row.kind == .wiki, let id = UUID(uuidString: row.id.event) {
+            openWiki(WikiPagePlace(channel: channel, id: id))
+        } else if row.kind == .messages {
             dismiss()
             model.openSearchMessage?(channel.room, channel.name, row.id.event, row.parent)
         } else {
@@ -248,8 +283,8 @@ struct GroupSearchView: View {
         refreshID += 1
         let request = refreshID
         let result = await session.results(activeQuery, limits: limits)
-        guard request == refreshID, !Task.isCancelled, current != nil,
-              let store, model.searchStorage?() === store else { return }
+        guard request == refreshID, !Task.isCancelled, let current,
+              model.isSaved(current) || (store != nil && model.searchStorage?() === store) else { return }
         page = result
     }
 
@@ -259,6 +294,21 @@ struct GroupSearchView: View {
         refreshID += 1
         page = .init()
         defer { if !Task.isCancelled { indexing = false } }
+        if let current, model.isSaved(current) {
+            let worker = SearchSession(revision: 0)
+            session = worker
+            forum = model.savedForum(of: current)
+            for channel in allowed(current) {
+                switch channel.kind {
+                case .wiki, .adminWiki: if let wiki = model.shownWiki(channel, in: current) { await worker.add(wiki, channel: channel) }
+                case .calendar: if let calendar = model.shownCalendar(of: current) { await worker.add(calendar, channel: channel) }
+                case .forum: if let forum { await worker.add(forum, channel: channel) }
+                case .text, .voice, .doc: break
+                }
+            }
+            await refresh()
+            return
+        }
         guard let current, let storage = model.searchStorage?() else {
             recentQueries = []
             failures.record(group.name)
@@ -275,7 +325,9 @@ struct GroupSearchView: View {
             recentQueries = previous.recent
             if model.channelState(in: current) != .ready || current.listingIncomplete { failures.record(group.name) }
             for channel in current.channels where channel.kind != .voice && !channels.contains(channel) {
-                guard let role = model.ownRole(in: current), role >= .member,
+                // A channel closed to this person is no failure, and isn't named as one.
+                guard model.rooms.membership(in: channel.room) == .joined,
+                      let role = model.ownRole(in: current), role >= .member,
                       channel.kind != .adminWiki || role.manages else { continue }
                 failures.record(channel.name)
             }

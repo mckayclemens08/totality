@@ -37,17 +37,37 @@ public enum ContentKind: String, Codable, Sendable, CaseIterable {
     /// The places saved in Weather, names and coordinates, as one sealed record per person (issue 203).
     case weatherPlaces = "weather_places"
     /// The Clock's world cities, timer presets and stopwatch laps, as one sealed record per person (issue
-    /// 204). Alarms aren't in it: an alarm rings on the device that set it.
+    /// 204).
     case clockItems = "clock_items"
+    /// The Clock's alarms and bedtime schedule, synced sealed per person. Alarms arriving on a new device
+    /// start turned off until the person enables them there.
+    case clockAlarms = "clock_alarms"
     /// One card in Contacts: names, numbers, addresses, birthday, notes, labels, photo and any @username
     /// link, all sealed in the metadata (issue 205). Not the server's `contacts` table, which is the
     /// account graph and is left alone.
     case contact
-    /// One hike recorded in Hiking: its track and stats, sealed (issue 240). Kept on the iPhone only in v1,
-    /// so no server row has this kind yet; the kind names the hike in a `ContentRef` when it's shared.
+    /// People's call history, synced sealed as one record per person.
+    case callLog = "call_log"
+    /// One hike recorded in Hiking: its track and stats, sealed and synced across devices.
     case hike
+    /// A trail saved for offline use, sealed and synced.
+    case hikeTrail = "hike_trail"
+    /// Trail groups saved in Hiking, sealed and synced as one record.
+    case hikeGroups = "hike_groups"
+    /// A reusable trip template in Hiking, sealed and synced.
+    case hikeTemplate = "hike_template"
+    /// One earlier version of a Reader doc, sealed with its body in storage.
+    case docVersion = "doc_version"
+    /// The list of earlier versions for a Reader doc, sealed and synced.
+    case docVersions = "doc_versions"
+    /// Alerts set on Google Calendar events, sealed and synced per person (never sent to Google).
+    case calendarAlerts = "calendar_alerts"
     /// Sealed Music library catalog, playlists, and OpenSubsonic server metadata.
     case musicCatalog = "music_catalog"
+    /// Followed News publishers and saved stories, sealed and synced as one record per person.
+    case newsLibrary = "news_library"
+    /// Database automation rule definitions, sealed and synced as one record per person.
+    case dbRules = "db_rules"
     /// A device-only reference to a publisher URL. It never enters the content_objects enum.
     case newsArticle = "news_article"
     /// One of Health's own things: a workout, a routine, a day's food, a saved food or exercise, or the goals

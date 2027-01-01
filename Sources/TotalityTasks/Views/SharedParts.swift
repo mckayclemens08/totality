@@ -64,12 +64,12 @@ struct SharedTaskRow: View {
         let canTick = shared.canEdit(list.room)
         HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
             if canTick {
-                TickBox(isDone: item.isCompleted, title: item.displayTitle) {
+                TickBox(isDone: item.isCompleted, title: item.displayTitle, tint: TaskTint.of(item)) {
                     Task { await shared.toggle(item.id, in: list.room) }
                 }
                 .onFirstLine()
             } else {
-                TickMark(isDone: item.isCompleted).frame(width: Space.s6, height: Space.s6)
+                TickMark(isDone: item.isCompleted, tint: TaskTint.of(item)).frame(width: Space.s6, height: Space.s6)
                     .onFirstLine()
             }
             Button(action: onOpen) {
@@ -90,32 +90,16 @@ struct SharedTaskRow: View {
             .buttonStyle(SoftPress())
             .accessibilityLabel(label(assignee: assignee))
         }
-        .padding(.leading, Space.s3)
-        .padding(.trailing, Space.s4)
-        .padding(.vertical, Space.s4)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .padding(.vertical, Space.s3)
     }
 
-    @ViewBuilder private func chips(assignee: String?) -> some View {
-        let item = task.task
-        let comments = list.comments(on: item.id).count
-        let showsAny = showsList || item.when != nil || item.deadline != nil || comments > 0 || (!item.isCompleted && assignee == nil)
-        if showsAny, !item.isCompleted {
-            HStack(spacing: Space.s1) {
-                if showsList, let by = task.assignedBy {
-                    GlassChip("From \(shared.shortName(of: by))", isSelected: true)
-                }
-                if showsList { GlassChip(list.displayName) }
-                if let when = item.when {
-                    GlassChip(TaskText.day(when, today: model.today, in: model.calendar), isSelected: !showsList && when <= model.today)
-                }
-                if let deadline = item.deadline {
-                    GlassChip(TaskText.deadline(deadline, today: model.today, in: model.calendar), systemImage: "flag")
-                }
-                if comments > 0 { GlassChip("\(comments)", systemImage: "bubble.left") }
-                if !showsList, assignee == nil { GlassChip("Unassigned") }
-            }
-        }
+    private func chips(assignee: String?) -> some View {
+        let task = task.task
+        let name = assignee.map(shared.shortName(of:)) ?? "Unassigned"
+        let day = task.when.map { TaskText.day($0, today: model.today, in: model.calendar) }
+        let deadline = task.deadline.map { TaskText.deadline($0, today: model.today, in: model.calendar) }
+        return Text([name, day, deadline].compactMap { $0 }.joined(separator: " · "))
+            .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
     }
 
     private func label(assignee: String?) -> String {
@@ -139,11 +123,19 @@ struct AssignedToMeSection: View {
         let assigned = shared.assignedToMe
         if !assigned.isEmpty {
             VStack(alignment: .leading, spacing: Space.s3) {
-                SectionHeading(text: "Assigned to me")
                 ForEach(assigned, id: \.task.id) { entry in
-                    SharedTaskRow(shared: shared, list: entry.list, task: entry.task, model: model, showsList: true) {
-                        onOpen(entry.list.room, entry.task.id)
-                    }
+                    Button { onOpen(entry.list.room, entry.task.id) } label: {
+                        HStack(spacing: Space.s3) {
+                            if let by = entry.task.assignedBy { SharedFace(shared: shared, username: by, diameter: Space.s6) }
+                            VStack(alignment: .leading, spacing: Space.s1) {
+                                let from = entry.task.assignedBy.map { "From " + shared.shortName(of: $0) + ": " } ?? ""
+                                Text(from + entry.task.task.displayTitle).font(Typeface.headline)
+                                Text(entry.list.displayName).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                        }.itemCard()
+                    }.buttonStyle(SoftPress())
                 }
             }
         }

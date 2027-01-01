@@ -3,7 +3,39 @@ import Foundation
 /// What quick add understood in what was typed. Parsed on the device: nothing typed leaves it.
 public struct ParsedTask: Equatable, Sendable {
     public enum Part: String, Sendable, Equatable {
-        case when, time, deadline, tag, priority, place
+        case when, time, deadline, tag, priority, place, repeats, list
+    }
+
+    /// A repeat as typed, like "every 2 weeks after I finish".
+    public struct Repeats: Equatable, Sendable {
+        public var unit: RepeatRule.Unit
+        public var interval = 1
+        public var weekdays: Set<Int> = []
+        public var monthDays: Set<Int> = []
+        public var afterFinish = false
+
+        public func rule(start: TaskDay) -> RepeatRule {
+            let plain: RepeatRule.Kind = switch unit {
+            case .day: .daily
+            case .week: .weekly
+            case .month: .monthly
+            case .year: .yearly
+            }
+            let kind: RepeatRule.Kind = afterFinish ? .afterFinish : interval == 1 ? plain : .custom
+            return RepeatRule(kind: kind, interval: interval, customUnit: unit, weekdays: weekdays, monthDays: monthDays, start: start)
+        }
+
+        /// The first day it falls on, today included.
+        func first(from today: TaskDay, in calendar: Calendar) -> TaskDay {
+            guard !afterFinish, !weekdays.isEmpty || !monthDays.isEmpty else { return today }
+            for ahead in 0..<62 {
+                let day = today.adding(days: ahead, in: calendar)
+                if weekdays.contains(day.weekday(in: calendar)) { return day }
+                let last = RepeatRule.lastDay(year: day.year, month: day.month, in: calendar)
+                if monthDays.contains(where: { $0 == -1 ? day.day == last : day.day == min($0, last) }) { return day }
+            }
+            return today
+        }
     }
 
     /// One understood piece, where it sits in what was typed, so it can be highlighted.
@@ -20,19 +52,29 @@ public struct ParsedTask: Equatable, Sendable {
     public var tags: [String] = []
     public var priority: TaskItem.Priority = .none
     public var place: TaskItem.Place?
+    public var repeats: Repeats?
+    /// A list named with a slash, like "/House", when there is one of that name.
+    public var listName: String?
     public var pieces: [Piece] = []
 
     public init() {}
+
+    /// What a piece says, folded: how a removed piece is remembered, so it stays as typed.
+    public static func phrase(_ piece: Piece, in text: String) -> String {
+        Word.split(String(text[piece.range])).map(\.folded).joined(separator: " ")
+    }
 
     /// The task this makes, landing in `defaultPlace` when nothing typed said where.
     public func task(defaultPlace: TaskItem.Place, defaultWhen: TaskDay?, order: Double, now: Date) -> TaskItem {
         let place = place ?? defaultPlace
         let when = when ?? (place == .someday ? nil : defaultWhen)
-        return TaskItem(
+        var item = TaskItem(
             title: title, place: when == nil ? place : (place == .inbox ? .anytime : place), when: when,
             isEvening: when == nil ? false : isEvening, time: when == nil ? nil : time, deadline: deadline,
             tags: tags, priority: priority, order: order, createdAt: now
         )
+        if let repeats, let start = when { item.repeatRule = repeats.rule(start: start) }
+        return item
     }
 }
 
@@ -40,13 +82,20 @@ public struct ParsedTask: Equatable, Sendable {
 /// "Email Dr. Lee about thesis chapter 2 tomorrow 9am #school !high". Words it doesn't understand stay in
 /// the title. Each kind of thing is read once: a second date stays in the title as typed.
 public enum QuickAddParser {
-    public static func parse(_ text: String, now: Date, calendar: Calendar) -> ParsedTask {
+    /// `lists` are the names "/Name" can mean. `ignoring` are pieces the person removed: they stay in the title.
+    public static func parse(_ text: String, now: Date, calendar: Calendar, lists: [String] = [], ignoring: [String] = []) -> ParsedTask {
         let words = Word.split(text)
         var reader = Reader(words: words, today: TaskDay(now, in: calendar), calendar: calendar)
+        reader.lists = lists
+        reader.ignoring = ignoring.map { $0.split(separator: " ").map(String.init) }
         reader.run()
         var parsed = reader.result
         parsed.pieces.sort { $0.range.lowerBound < $1.range.lowerBound }
         parsed.title = title(of: text, without: parsed.pieces.map(\.range))
+        if let repeats = parsed.repeats, parsed.when == nil {
+            parsed.when = parsed.deadline ?? repeats.first(from: reader.today, in: calendar)
+            parsed.place = nil
+        }
         // A time with nothing to say which day goes on the deadline's day, or else today.
         if parsed.time != nil, parsed.when == nil, parsed.place != .someday {
             parsed.when = parsed.deadline ?? reader.today
@@ -57,12 +106,12 @@ public enum QuickAddParser {
     }
 
     /// Several tasks at once, one per line, as when a list is pasted.
-    public static func parseLines(_ text: String, now: Date, calendar: Calendar) -> [ParsedTask] {
+    public static func parseLines(_ text: String, now: Date, calendar: Calendar, lists: [String] = [], ignoring: [String] = []) -> [ParsedTask] {
         text.split(whereSeparator: \.isNewline).compactMap { line in
             let cleaned = line.trimmingCharacters(in: .whitespaces)
                 .replacingOccurrences(of: #"^([-*•]\s*(\[[ xX]\]\s*)?|\d+[.)]\s*)"#, with: "", options: .regularExpression)
             guard !cleaned.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-            return parse(cleaned, now: now, calendar: calendar)
+            return parse(cleaned, now: now, calendar: calendar, lists: lists, ignoring: ignoring)
         }
     }
 
@@ -93,6 +142,7 @@ public enum QuickAddParser {
 struct Word {
     let range: Range<String.Index>
     let folded: String
+    var endsInComma = false
 
     static func split(_ text: String) -> [Word] {
         var words: [Word] = []
@@ -118,7 +168,7 @@ struct Word {
             if last == "!" && folded.hasPrefix("!") { break }
             folded.removeLast()
         }
-        return Word(range: range, folded: folded)
+        return Word(range: range, folded: folded, endsInComma: text[range].hasSuffix(","))
     }
 }
 
@@ -127,6 +177,8 @@ private struct Reader {
     let today: TaskDay
     let calendar: Calendar
     var result = ParsedTask()
+    var lists: [String] = []
+    var ignoring: [[String]] = []
     private var index = 0
 
     init(words: [Word], today: TaskDay, calendar: Calendar) {
@@ -160,8 +212,26 @@ private struct Reader {
     private mutating func step() -> Int? {
         guard let first = word(0) else { return nil }
 
-        // Repeats come in a later step, so "every Monday" stays as typed rather than becoming one date.
-        if first == "every" || first == "each" { return 2 }
+        for phrase in ignoring where !phrase.isEmpty && phrase.indices.allSatisfy({ word($0) == phrase[$0] }) {
+            return phrase.count
+        }
+
+        if result.repeats == nil, let (repeats, used) = repetition() {
+            result.repeats = repeats
+            mark(used, as: .repeats)
+            return used
+        }
+        // A repeat that isn't understood, like "every second Monday", stays as typed rather than becoming one date.
+        if first == "every" || first == "each" {
+            // Its weekday stays with it.
+            return word(2).map { Self.weekdays[$0] != nil } == true ? 3 : 2
+        }
+
+        if result.listName == nil, first.hasPrefix("/"), let (name, used) = namedList() {
+            result.listName = name
+            mark(used, as: .list)
+            return used
+        }
 
         if first.hasPrefix("#"), result.tags.count < 20 {
             let tag = String(first.dropFirst()).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -204,6 +274,117 @@ private struct Reader {
             return used
         }
         return nil
+    }
+
+    private func namedList() -> (String, Int)? {
+        // The longest name first, so "/Spring garden" isn't taken for "/Spring".
+        for name in lists.sorted(by: { $0.count > $1.count }) {
+            var parts = Word.split(name).map(\.folded)
+            guard !parts.isEmpty else { continue }
+            parts[0] = "/" + parts[0]
+            if parts.indices.allSatisfy({ word($0) == parts[$0] }) { return (name, parts.count) }
+        }
+        return nil
+    }
+
+    private static let units: [String: RepeatRule.Unit] = [
+        "day": .day, "days": .day, "week": .week, "weeks": .week, "month": .month, "months": .month, "year": .year, "years": .year,
+    ]
+
+    /// "daily", "Mondays", "every 2 weeks after I finish", "every month on the 15th".
+    private func repetition() -> (ParsedTask.Repeats, Int)? {
+        guard let first = word(0) else { return nil }
+        var found: ParsedTask.Repeats
+        var used = 1
+        switch first {
+        case "daily", "everyday": found = .init(unit: .day)
+        case "weekly": found = .init(unit: .week)
+        case "monthly": found = .init(unit: .month)
+        case "yearly", "annually": found = .init(unit: .year)
+        case "weekdays": found = .init(unit: .week, weekdays: [2, 3, 4, 5, 6])
+        case "every", "each":
+            guard var next = word(1) else { return nil }
+            used = 2
+            var interval = 1
+            if next == "other" {
+                interval = 2
+            } else if let number = Int(next) ?? Self.counts[next], number > 0, number < 1000 {
+                interval = number
+            }
+            if next == "other" || Int(next) != nil || Self.counts[next] != nil {
+                guard let after = word(2) else { return nil }
+                next = after
+                used = 3
+            }
+            if let unit = Self.units[next] {
+                found = .init(unit: unit, interval: interval)
+            } else if next == "weekday" || next == "weekdays", interval == 1 {
+                found = .init(unit: .week, weekdays: [2, 3, 4, 5, 6])
+            } else if next == "weekend" {
+                found = .init(unit: .week, interval: interval, weekdays: [1, 7])
+            } else if let (days, count) = weekdayList(at: used - 1) {
+                found = .init(unit: .week, interval: interval, weekdays: days)
+                used += count - 1
+            } else {
+                return nil
+            }
+        default:
+            // "Mondays", "Tuesdays and Fridays"
+            guard first.hasSuffix("s"), Self.weekdays[String(first.dropLast())] != nil, let (days, count) = weekdayList(at: 0) else { return nil }
+            found = .init(unit: .week, weekdays: days)
+            used = count
+        }
+        if found.unit == .week, found.weekdays.isEmpty, word(used) == "on", let (days, count) = weekdayList(at: used + 1) {
+            found.weekdays = days
+            used += count + 1
+        }
+        if found.unit == .month, word(used) == "on", word(used + 1) == "the" {
+            if word(used + 2) == "last", word(used + 3) == "day" {
+                found.monthDays = [-1]
+                used += 4
+            } else if let day = word(used + 2).flatMap(Self.dayNumber) {
+                found.monthDays = [day]
+                used += 3
+            }
+        }
+        if word(used) == "after" {
+            if word(used + 1) == "i", word(used + 2) == "finish" {
+                found.afterFinish = true
+                used += word(used + 3) == "it" ? 4 : 3
+            } else if ["finishing", "completion"].contains(word(used + 1)) {
+                found.afterFinish = true
+                used += 2
+            }
+        }
+        // Counted from when it's done, a weekday or a day of the month means nothing.
+        if found.afterFinish {
+            found.weekdays = []
+            found.monthDays = []
+        }
+        return (found, used)
+    }
+
+    /// Weekdays joined by commas or "and", and how many words they took.
+    private func weekdayList(at offset: Int) -> (Set<Int>, Int)? {
+        func named(_ at: Int) -> Int? {
+            guard var name = word(at) else { return nil }
+            if name.hasSuffix("s"), Self.weekdays[String(name.dropLast())] != nil { name.removeLast() }
+            return Self.weekdays[name] ?? Self.shortWeekdays[name]
+        }
+        guard let first = named(offset) else { return nil }
+        var days: Set<Int> = [first]
+        var used = 1
+        while true {
+            if ["and", "&"].contains(word(offset + used)), let day = named(offset + used + 1) {
+                days.insert(day)
+                used += 2
+            } else if words[index + offset + used - 1].endsInComma, let day = named(offset + used) {
+                days.insert(day)
+                used += 1
+            } else {
+                return (days, used)
+            }
+        }
     }
 
     static let priorities: [String: TaskItem.Priority] = [

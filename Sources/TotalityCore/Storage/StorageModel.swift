@@ -126,6 +126,14 @@ public final class StorageModel {
     public private(set) var mailbox: StorageMeter?
     public private(set) var parts: [StoragePart] = []
 
+    /// Never treat a missing reading as zero or count local files against a server allowance.
+    public var combinedQuota: StorageQuota? {
+        guard let files = sealed.quota else { return nil }
+        guard let mailbox else { return files }
+        guard let mail = mailbox.quota else { return nil }
+        return StorageQuota(used: files.used + mail.used, limit: files.limit + mail.limit)
+    }
+
     private let sources: Sources
     private let defaults: UserDefaults
     private let now: @Sendable () -> Date

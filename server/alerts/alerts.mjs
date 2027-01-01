@@ -4,11 +4,17 @@
 // the push gateway and the Matrix guard keep. Those counts hold no names, addresses, tokens or rooms, so
 // an alert can't either. It sends a push through the push service and an email through the mail Worker.
 //
-// It's off until ALERT_EMAIL or ALERT_USERNAME is set in the server's .env, which is the only place either
-// one is kept. It logs nothing. The mail Worker also checks the server from outside, because this can't
+// Alerts are off until ALERT_EMAIL or ALERT_USERNAME is set in the server's .env, which is the only place
+// either one is kept.
+//
+// It's also the timer for account deletion: once an hour it asks the delete-account function to remove the
+// accounts whose seven days are over, if ACCOUNT_DELETION_CRON_SECRET is set (README.md). The database
+// decides who is due; reports send no identity and alerts carry only counts.
+//
+// It logs nothing. The mail Worker also checks the server from outside, because this can't
 // say anything while the whole machine is off.
 
-import { readFile } from 'node:fs/promises'
+import { readFile, statfs } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 
 const MINUTE = 60_000
@@ -39,6 +45,23 @@ export const SIGNS = [
 ]
 const WINDOW = 10 * MINUTE
 
+/** How full the disk gets before the owner is told. It has to fall under DISK_CLEAR to count as over, so a
+ *  disk sitting at the line doesn't send a pair of notes every few minutes. */
+export const DISK_FULL = 80
+export const DISK_CLEAR = 78
+
+/** Percent of the disk in use, counted as `df` does, or undefined when it can't be measured. Every store
+ *  is on the one disk that holds the backup status. This is the disk's room, not anyone's own limit. */
+export async function diskUsed(path = '/backup-status', stat = statfs) {
+  try {
+    const disk = await stat(path)
+    const used = disk.blocks - disk.bfree
+    return Math.ceil(used * 100 / (used + disk.bavail))
+  } catch {
+    return undefined
+  }
+}
+
 async function backupStatus() {
   try {
     return JSON.parse(await readFile('/backup-status/status.json', 'utf8')) ?? {}
@@ -50,10 +73,12 @@ async function backupStatus() {
 export class Watch {
   /** `check(url)` returns the health answer (an object, or null for plain text) and throws when a service
    *  isn't well. `tell({ title, body })` returns true once at least one way of sending worked. */
-  constructor({ services = SERVICES, signs = SIGNS, check, tell, clock = Date.now, backup = backupStatus }) {
-    Object.assign(this, { services, signs, check, tell, clock, backup })
+  constructor({ services = SERVICES, signs = SIGNS, check, tell, clock = Date.now, backup = backupStatus, disk = diskUsed }) {
+    Object.assign(this, { services, signs, check, tell, clock, backup, disk })
     this.down = new Map()
     this.told = new Map()
+    // Counts that were reported and haven't come down yet.
+    this.high = new Set()
     this.seen = new Map()
     this.day = { start: 0, count: 0 }
   }
@@ -70,6 +95,19 @@ export class Watch {
       for (const sign of this.signs) if (sign.service === name) await this.read(sign, sign.count(health))
     }))
     await this.checkBackup()
+    await this.checkDisk()
+  }
+
+  async checkDisk() {
+    const used = await this.disk()
+    if (!Number.isFinite(used)) return
+    // Numbers only. A note that couldn't be sent is tried again next minute.
+    const body = `${used}% of the server's disk is used.`
+    if (!this.diskFull) {
+      if (used >= DISK_FULL) this.diskFull = await this.say('The disk is filling up', body)
+    } else if (used < DISK_CLEAR && await this.say('The disk has room again', body)) {
+      this.diskFull = false
+    }
   }
 
   async checkBackup() {
@@ -109,8 +147,12 @@ export class Watch {
     kept.push({ at: now, value })
     this.seen.set(sign.title, kept)
     const more = value - kept[0].value
-    if (more < sign.most || now - (this.told.get(sign.title) ?? -Infinity) < QUIET) return
-    if (await this.say(sign.title, `${more} in the last ten minutes, at ${sign.service}.`)) this.told.set(sign.title, now)
+    // One note for each time it rises. It can't say so again until it has come down and gone up anew.
+    if (more < sign.most) return void this.high.delete(sign.title)
+    if (this.high.has(sign.title) || now - (this.told.get(sign.title) ?? -Infinity) < QUIET) return
+    if (!await this.say(sign.title, `${more} in the last ten minutes, at ${sign.service}.`)) return
+    this.high.add(sign.title)
+    this.told.set(sign.title, now)
   }
 
   async say(title, body) {
@@ -137,6 +179,115 @@ function howLong(ms) {
   if (minutes < 60) return minutes === 1 ? '1 minute' : `${minutes} minutes`
   const hours = Math.round(minutes / 60)
   return hours === 1 ? 'about an hour' : `about ${hours} hours`
+}
+
+const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
+
+/** Fixed Docker destinations only. Require an acknowledgement for exactly this store and identity. */
+export async function privateStep(job, secret, load = fetch) {
+  if (!secret || secret.length < 32) return false
+  const { ownerId: account, mxid, username, step } = job
+  if (!account || !mxid || !username) return false
+  const routes = new Map([
+    ['ownership', ['matrix-guard', '/internal/account-deletion/owned-groups/', 'matrix', 'mxid', mxid, 'GET']],
+    ['matrix_account', ['matrix-guard', '/internal/account-deletion/deactivate/', 'matrix', 'mxid', mxid, 'POST']],
+    ['sealed_files', ['blobs', '/blobs/admin/accounts/', 'blobs', 'account', account]],
+    ['social_media', ['social-media', '/social/media/admin/accounts/', 'social_media', 'account', account]],
+    ['mailbox', ['mail', '/mail/admin/mailboxes/', 'mailbox', 'account', account]],
+    ['profile_and_photo', ['profile', '/profile/admin/cards/', 'profile', 'username', username.toLowerCase()]],
+    ['push_tokens', ['push', '/push/admin/accounts/', 'push_tokens', 'account', account]],
+  ])
+  if (!routes.has(step)) return false
+  const [host, path, store, field, identity, method = 'DELETE'] = routes.get(step)
+  try {
+    const reply = await load(`http://${host}:8080${path}${encodeURIComponent(identity)}`, {
+      method, headers: { Authorization: `Bearer ${secret}` }, redirect: 'error', signal: AbortSignal.timeout(60000),
+    })
+    if (!reply.ok) return false
+    const ack = await reply.json()
+    if (ack.store !== store || ack[field] !== identity) return false
+    return step === 'ownership'
+      ? ack.ok === true && Array.isArray(ack.owned) && ack.owned.length === 0
+      : ack.deleted === true
+  } catch { return false }
+}
+
+/** Calls the account deletion worker once an hour. `say(title, body)` returns true once the owner was told. */
+export class DeletionTimer {
+  constructor({ url, secret, privateSecret, say, load = fetch, clock = Date.now, wait = 3 * MINUTE }) {
+    Object.assign(this, { url, secret, privateSecret, say, load, clock, wait })
+    this.started = -Infinity
+    this.worked = clock()
+    this.overdue = 0
+  }
+
+  /** Called every minute. One call at a time; after a failure the next one is an hour on, as usual. */
+  async tick() {
+    if (this.busy) return
+    this.busy = true
+    try {
+      if (this.clock() - this.started >= HOUR) await this.run()
+      await this.report()
+    } finally {
+      this.busy = false
+    }
+  }
+
+  async run() {
+    this.started = this.clock()
+    try {
+      const post = async body => {
+        const reply = await this.load(this.url, {
+          method: 'POST', headers: { Authorization: `Bearer ${this.secret}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(this.wait),
+        })
+        if (!reply.ok) throw new Error('worker unavailable')
+        return reply.json()
+      }
+      for (let count = 0; count < 25; count++) {
+        let { overdue, job } = await post({ action: 'run_due' })
+        if (!Number.isInteger(overdue) || overdue < 0) return
+        this.overdue = overdue
+        if (!job) break
+        const { claim, ownerId, mxid, username } = job
+        const seen = new Set()
+        while (job?.step) {
+          if (!claim || job.claim !== claim || job.ownerId !== ownerId || job.mxid !== mxid ||
+              job.username !== username || seen.has(job.step) || seen.size >= 7) return
+          seen.add(job.step)
+          const ok = await privateStep(job, this.privateSecret, this.load)
+          job = await post({ action: 'report', claim, step: job.step, ok })
+        }
+        if (!job?.failed && !job?.deleted) return
+      }
+      this.worked = this.clock()
+    } catch {}
+  }
+
+  // A note that couldn't be sent is tried again next minute.
+  async report() {
+    const quiet = this.clock() - this.worked >= DAY
+    if (quiet !== Boolean(this.toldQuiet)) {
+      const sent = quiet
+        ? await this.say('Account deletions are not running', 'The worker has not answered properly for a day.')
+        : await this.say('Account deletions are running again', 'The worker answered.')
+      if (sent) this.toldQuiet = quiet
+    }
+    if (this.overdue > 0 !== Boolean(this.toldOverdue)) {
+      const sent = this.overdue > 0
+        ? await this.say('Account deletions are overdue', `${this.overdue} more than a day past due.`)
+        : await this.say('No account deletion is overdue', 'The overdue ones are over.')
+      if (sent) this.toldOverdue = this.overdue > 0
+    }
+  }
+}
+
+/** The timer, or nothing when it isn't set up: no secret (or a short one), or no https address. */
+export function deletionTimer(env, say, load = fetch) {
+  const { SUPABASE_URL, ACCOUNT_DELETION_CRON_SECRET: secret } = env
+  if (!secret || secret.length < 32 || !SUPABASE_URL?.startsWith('https://')) return undefined
+  return new DeletionTimer({ url: `${SUPABASE_URL.replace(/\/$/, '')}/functions/v1/delete-account`, secret, privateSecret: env.ACCOUNT_DELETION_SECRET, say, load })
 }
 
 /** The ways of telling the owner that are set up. Each is tried, and one working is enough. */
@@ -190,4 +341,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const watch = new Watch({ check: checkHealth, tell: teller(ways) })
   // With nowhere to send, it stays up and does nothing, so the rest of the server isn't held back.
   setInterval(() => { if (ways.length) watch.round().catch(() => {}) }, MINUTE)
+  // The timer runs whether or not alerts are set up.
+  const deletions = deletionTimer(process.env, (title, body) => watch.say(title, body))
+  if (deletions) setInterval(() => { deletions.tick().catch(() => {}) }, MINUTE)
 }

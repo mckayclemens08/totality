@@ -64,10 +64,14 @@ public enum ChannelLabels {
 public struct ChannelAccess: Equatable, Sendable {
     public let level: Int
 
-    public init(level: Int) { self.level = level }
+    private let reactions: Bool
+    public init(level: Int, reactions: Bool = true) {
+        self.level = level
+        self.reactions = reactions
+    }
 
     public var canPost: Bool { ChannelPower.canPost(level: level) }
-    public var canReact: Bool { ChannelPower.canReact(level: level) }
+    public var canReact: Bool { reactions && ChannelPower.canReact(level: level) }
     public var canInvite: Bool { ChannelPower.canInvite(level: level) }
     public var isOwner: Bool { level >= ChannelPower.owner }
     public var title: String { isOwner ? "Owner" : canPost ? "Admin" : "Follower" }

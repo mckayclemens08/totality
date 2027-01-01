@@ -206,7 +206,101 @@ struct CalendarRoomTests {
 }
 
 @MainActor
+struct CalendarPageTests {
+    @Test func listLineDaysAndTabRouting() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let now = try #require(calendar.date(from: DateComponents(year: 2030, month: 3, day: 4, hour: 9)))
+        let start = try #require(calendar.date(from: DateComponents(year: 2030, month: 3, day: 6, hour: 18)))
+        var post = meeting(UUID())
+        (post.start, post.end) = (start, start.addingTimeInterval(26 * 3600))
+        var item = GroupCalendar.Item(id: UUID(), author: "sam", created: now, post: post)
+        item.answers = ["sam": .going, "ana": .going, "lee": .no]
+        let soon = item.line(now: now, calendar: calendar)
+        #expect(soon.hasPrefix(start.formatted(.dateTime.weekday(.wide))))
+        #expect(soon.hasSuffix("· 2 going"))
+        #expect(!soon.contains(":00"))
+        let far = item.line(now: now.addingTimeInterval(-30 * 86_400), calendar: calendar)
+        #expect(far.hasPrefix(start.formatted(.dateTime.month(.abbreviated).day())))
+        let month = try #require(calendar.dateInterval(of: .month, for: now))
+        #expect(GroupCalendarView.days(of: [item], in: month, calendar: calendar).map { calendar.component(.day, from: $0) }.sorted() == [6, 7])
+        #expect(GroupView.opensCalendar("!a", in: "!a"))
+        #expect(!GroupView.opensCalendar("!b", in: "!a"))
+        #expect(!GroupView.opensCalendar(nil, in: "!a"))
+    }
+
+#if DEBUG
+    @Test func samplePagesStayInMemory() {
+        #expect(DebugGroupsPreview.samplePages.isSuperset(of: ["gcal", "gevent"]))
+        for state in ["sample", "empty", "loading", "failed", "offline"] {
+            let model = DebugGroupsPreview.calendarModel(state: state)
+            #expect(String(describing: type(of: model.rooms)) == "PreviewGroupRooms")
+            #expect(model.snapshotStore == nil)
+        }
+    }
+#endif
+}
+
+@MainActor
 @Suite struct CalendarTwoUserTests {
+    /// Changing an event needs the right role in the room as it is now, not as it was last read.
+    @Test func onlyAuthorOrManagerChangesAnEvent() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio", template: .empty, showStatus: false))
+        let group = try #require(owner.group(room))
+        let id = UUID()
+        try await owner.send(meeting(id), in: group)
+        #expect(await owner.invite("sam", as: .admin, to: group))
+        rooms.me = "sam"
+        let admin = GroupsModel(rooms: rooms)
+        await admin.load()
+        await admin.accept(try #require(admin.invites.first))
+        let joined = try #require(admin.group(room))
+        try await admin.send(meeting(id, "Moved"), in: joined)
+        #expect(admin.calendars[room]?.items[id]?.post.title == "Moved")
+        // Made a member, while this phone still shows an admin.
+        rooms.rooms[room]?.levels["sam"] = GroupRole.member.rawValue
+        #expect(admin.ownRole(in: joined)?.manages == true)
+        await #expect(throws: SharedRoomError.notAllowed) { try await admin.send(meeting(id, "Again"), in: joined) }
+        await #expect(throws: SharedRoomError.notAllowed) { try await admin.send(CalendarPost(kind: .cancel, id: id), in: joined) }
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(owner.calendars[room]?.items[id]?.post.title == "Moved")
+    }
+
+    /// A reminder for an event that's gone never blocks the next one, and someone outside the group is shown nothing.
+    @Test func reminderRoutingPastMissingAndOutsider() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio", template: .empty, showStatus: false))
+        let group = try #require(owner.group(room))
+        let id = UUID()
+        try await owner.send(meeting(id), in: group)
+        func target(_ event: UUID, _ name: String) -> NotificationTarget {
+            NotificationTarget(module: .calendar, kind: "event", item: "group:\(room):\(event.uuidString)-2000000000", owner: name)
+        }
+        let router = AlertRouter()
+        router.activate(owner: "mckay")
+        router.register(owner)
+        router.request(target(UUID(), "mckay"))
+        #expect(await router.resolveNow() == .notHere)
+        router.request(target(id, "mckay"))
+        #expect(await router.resolveNow() == .opened)
+        #expect(owner.requestedCalendarEvent?.event == id.uuidString)
+
+        rooms.me = "sam"
+        let outsider = GroupsModel(rooms: rooms)
+        await outsider.load()
+        let other = AlertRouter()
+        other.activate(owner: "sam")
+        other.register(outsider)
+        other.request(target(id, "sam"))
+        #expect(await other.resolveNow() == .notHere)
+        #expect(outsider.requestedCalendarEvent == nil)
+        #expect(outsider.groupEvents(from: .distantPast, to: .distantFuture).isEmpty)
+    }
+
     @Test func memberGoingThenRemoved() async throws {
         let rooms = FakeRooms()
         let owner = GroupsModel(rooms: rooms)

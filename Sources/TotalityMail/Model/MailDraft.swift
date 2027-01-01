@@ -55,6 +55,17 @@ public struct MailDraft: Identifiable, Hashable, Codable, Sendable {
     public var origin: MailDraftOrigin?
     /// The outside account it goes from, through that provider. Nil is the Totality address.
     public var from: UUID?
+    /// Only replace a signature we inserted, never an identical line in quoted mail.
+    var generatedSignature: String?
+
+    /// A draft already addressed and written opens as it will read. One holding only the signature
+    /// still has to be written, so it opens to type in.
+    var opensAsPreview: Bool {
+        let words = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        let signatureAlone = generatedSignature.map { !$0.isEmpty && words == "-- \n" + $0 } ?? false
+        return !to.isEmpty && origin == nil && !body.isEmpty && !signatureAlone
+    }
+    var signatureTailCount: Int?
 
     public init(
         id: UUID = UUID(), to: [MailAddress] = [], cc: [MailAddress] = [], bcc: [MailAddress] = [], subject: String = "",

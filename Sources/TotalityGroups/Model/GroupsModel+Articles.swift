@@ -99,12 +99,16 @@ extension GroupsModel {
 
     func loadArticles(in shown: Group) async {
         let group = self.group(shown.room) ?? shown
+        #if DEBUG
+        // The made-up list the launch routes show has no server behind it.
+        if groupPages == nil, articlePages[group.room]?.phase == .on { return }
+        #endif
         guard let groupPages else {
             articlePages[group.room] = GroupArticles(phase: .failed(GroupPageError.unavailable.localizedDescription))
             return
         }
         do {
-            guard let (status, place) = try await page(of: group, groupPages) else {
+            guard let (status, place) = try await page(of: group, groupPages), status.articlesOn else {
                 articlePages[group.room] = GroupArticles(phase: .off)
                 return
             }
@@ -132,7 +136,13 @@ extension GroupsModel {
     @discardableResult
     func turnOnArticles(in shown: Group) async -> Bool {
         await changePage(of: shown) { group, service in
-            if try await self.ownPage(of: group, service) != nil { return }
+            if let page = try await self.ownPage(of: group, service) {
+                // It may be there only to list the group.
+                if try await service.status(of: [page])[page]?.articlesOn == false {
+                    try await (service as? any GroupListingService)?.turnOnArticles(page)
+                }
+                return
+            }
             let key = GroupPageRef.newKey()
             let page = try await service.create(name: group.name, binding: GroupPageRef.binding(key: key, to: group.room))
             do {
@@ -148,7 +158,19 @@ extension GroupsModel {
     @discardableResult
     func turnOffArticles(in shown: Group) async -> Bool {
         await changePage(of: shown) { group, service in
-            if let page = try await self.ownPage(of: group, service) { try await service.turnOff(page) }
+            if let page = try await self.ownPage(of: group, service) {
+                // A server from before public groups has no listings to ask about.
+                if let listings = service as? any GroupListingService, (try? await listings.listing(of: page)) != nil {
+                    try await listings.turnOffArticles(page)
+                } else {
+                    try await service.turnOff(page)
+                }
+                // A public group keeps its page, so the room keeps naming it.
+                if try await service.status(of: [page])[page] != nil {
+                    self.settledPages[group.room] = nil
+                    return
+                }
+            }
             self.settledPages[group.room] = nil
             // The server having no such page is what counts. The room catches up when it can.
             try? await self.rooms.post(GroupPost.articles(nil).encoded(), to: group.room)
@@ -243,7 +265,7 @@ extension GroupsModel {
         if found == .unsettled {
             return ArticleGroupChoice(id: group.room, name: group.name, detail: Self.unsettled(group), group: nil)
         }
-        guard let status, found != .elsewhere else {
+        guard let status, status.articlesOn, found != .elsewhere else {
             return ArticleGroupChoice(
                 id: group.room, name: group.name,
                 detail: isOwner ? "Articles are off. Turn them on in the group’s settings." : "Articles are off. \(owner) can turn them on.",
@@ -273,6 +295,7 @@ extension GroupsModel {
         guard !closed, phase == .ready, !settlingPages, let groupPages, let own = ownUsername?.lowercased() else { return }
         settlingPages = true
         defer { settlingPages = false }
+        await settleListings()
         let due = groups.filter { group in
             guard group.articles != nil, group.owner?.lowercased() == own, group.handover?.phase != .finished,
                   !stale.contains(group.room), !group.listingIncomplete else { return false }
@@ -356,6 +379,8 @@ extension GroupsModel {
             return false
         }
         let here = ref.binding(to: group.room)
+        // What's up, in words. A page only for the listing has no articles.
+        var what = listingOnlyPages.contains(ref.page.uuidString) ? "public listing" : "articles"
         do {
             var status = try await groupPages.status(of: [ref.page])[ref.page]
             if let offered = status, !offered.isOwner, offered.isOfferedToMe, offered.offeredBinding == here {
@@ -363,6 +388,7 @@ extension GroupsModel {
                 do { try await groupPages.accept(ref.page, binding: here) } catch GroupPageError.tooMany {}
                 status = try await groupPages.status(of: [ref.page])[ref.page]
             }
+            if let status { what = status.articlesOn ? "articles" : "public listing" }
             if let status {
                 switch await place(of: status, for: group) {
                 // Made for another group, so what's up there isn't this one's.
@@ -373,15 +399,15 @@ extension GroupsModel {
                 case .here, .earlier: break
                 }
                 guard status.mayPublish else {
-                    notice = "\(group.name)’s articles are still with its owner before you. Their phone has to open Totality first."
+                    notice = "\(group.name)’s \(what) \(what == "articles" ? "are" : "is") still with its owner before you. Their phone has to open Totality first."
                     return false
                 }
             }
             // What the phone can list may leave some out, so only the server's own word counts.
             if try await groupPages.close(ref.page, binding: status?.binding ?? here) { return true }
-            notice = "\(group.name)’s articles couldn’t be taken down. Try deleting again."
+            notice = "\(group.name)’s \(what) couldn’t be taken down. Try deleting again."
         } catch {
-            notice = "\(group.name)’s articles couldn’t be taken down. \(Self.describePage(error))"
+            notice = "\(group.name)’s \(what) couldn’t be taken down. \(Self.describePage(error))"
         }
         return false
     }

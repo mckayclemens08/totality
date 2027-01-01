@@ -19,20 +19,23 @@ public enum HealthReminders {
     /// Which reminders today still needs. Ones whose time has passed, or whose goal is met, aren't planned.
     public static func plan(
         goals: HealthGoals, intake: HealthIntake, steps: Int?, trainedToday: Bool,
-        allowed: (String) -> Bool, now: Date, calendar: Calendar = .current
+        allowed: (String) -> Bool, now: Date, calendar: Calendar = .current, evening: Int = 20 * 60
     ) -> [Planned] {
         func at(_ key: String) -> Date? {
-            guard let (hour, minute) = times[key],
+            let time = key == "workout" ? times[key] : (evening / 60, evening % 60)
+            guard let (hour, minute) = time,
                   let date = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: now), date > now else { return nil }
             return date
         }
         var planned: [Planned] = []
+        // One food reminder, not one for calories and another for protein.
         let energyLeft = Int((goals.kilocalories - intake.kilocalories).rounded())
-        if allowed("calories"), energyLeft > 0, let date = at("calories") {
-            planned.append(Planned(key: "calories", title: "Calorie goal", body: "\(energyLeft.formatted()) kcal left today", at: date))
-        }
         let proteinLeft = Int((goals.protein - intake.protein).rounded())
-        if allowed("protein"), goals.protein > 0, proteinLeft > 0, let date = at("protein") {
+        let wantsProtein = allowed("protein") && goals.protein > 0 && proteinLeft > 0
+        if allowed("calories"), energyLeft > 0, let date = at("calories") {
+            let protein = wantsProtein ? " · \(proteinLeft) g of protein to go" : ""
+            planned.append(Planned(key: "calories", title: "Food goal", body: "\(energyLeft.formatted()) kcal left today" + protein, at: date))
+        } else if wantsProtein, let date = at("protein") {
             planned.append(Planned(key: "protein", title: "Protein goal", body: "\(proteinLeft) g of protein to go", at: date))
         }
         // Steps only when Apple Health gives a number; no number isn't zero steps.
@@ -51,7 +54,7 @@ public enum HealthReminders {
     @MainActor public static var scheduler: @MainActor ([Planned]) async -> Void = { _ in }
 
     public static func cancelPending() {
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: times.keys.map { prefix + $0 })
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: times.keys.map { prefix + $0 } + [HealthRestAlert.id])
     }
 
     /// The Notifications page changed: a goal switched off doesn't ring tonight. One switched on is planned
@@ -93,10 +96,12 @@ public enum HealthReminders {
             guard owner == hub.owner, hub.accountRevision == revision, hub.preferences.isOn(.health),
                   let kind = NotificationHub.healthGoalKinds.first(where: { $0.key == item.key }),
                   hub.allows(kind) else { continue }
+            // Carry the occurrence date (ISO day string) so late taps after midnight land on the right day.
+            let dayStamp = String(Int(Calendar.current.startOfDay(for: item.at).timeIntervalSince1970))
             // A nudge about a goal, not a time the person set, so it waits for Focus to end.
             let request = AlertRequest.make(
                 id: id, title: item.title, from: NotificationWording.subtitle(for: .health), body: item.body, thread: "health.goals",
-                target: NotificationTarget(module: .health, kind: item.key, item: item.key, owner: owner), at: item.at,
+                target: NotificationTarget(module: .health, kind: item.key, item: dayStamp, owner: owner), at: item.at,
                 quiet: hub.preferences.isQuiet(at: item.at), comesThroughFocus: false, session: revision
             )
             do {
@@ -123,7 +128,8 @@ extension HealthModel {
             || activities.contains { Calendar.current.isDate($0.start, inSameDayAs: today) }
         let planned = settings.goalsSet ? HealthReminders.plan(
             goals: goals, intake: intake, steps: day?.steps, trainedToday: trained,
-            allowed: { key in NotificationHub.healthGoalKinds.first { $0.key == key }.map(hub.allows) ?? false }, now: today
+            allowed: { key in NotificationHub.healthGoalKinds.first { $0.key == key }.map(hub.allows) ?? false }, now: today,
+            evening: reminderMinutes
         ) : []
         await HealthReminders.scheduler(planned)
     }

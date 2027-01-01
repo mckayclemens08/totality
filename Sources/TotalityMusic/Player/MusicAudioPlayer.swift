@@ -63,15 +63,87 @@ public final class MusicAudioPlayer {
     public private(set) var artworkData: Data?
     @ObservationIgnored private var engineConfigured = false
 
+    @ObservationIgnored private var sessionObservers: [any NSObjectProtocol] = []
+
+    /// A call or another app's sound, or headphones pulled out, pauses; nothing resumes by itself.
+    private func watchAudioSession() {
+        #if os(iOS)
+        let center = NotificationCenter.default
+        sessionObservers = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+                let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                guard type == AVAudioSession.InterruptionType.began.rawValue else { return }
+                MainActor.assumeIsolated { self?.pause() }
+            },
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+                let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                guard reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+                MainActor.assumeIsolated { self?.pause() }
+            },
+        ]
+        #endif
+    }
+
     public init(defaults: UserDefaults = .standard) {
         listeningHistory = DeviceListeningHistory(defaults: defaults)
         registerTransport()
+        watchAudioSession()
+        installSeekCommand()
+    }
+
+    /// The player whose song is on the Lock Screen, for the one system-wide seek command.
+    private static weak var seekOwner: MusicAudioPlayer?
+    private static var seekCommandInstalled = false
+
+    /// Dragging the Lock Screen's or Control Center's line. Only our own files and servers: the services
+    /// that play themselves answer it themselves.
+    private func installSeekCommand() {
+        #if os(iOS)
+        guard !Self.seekCommandInstalled else { return }
+        Self.seekCommandInstalled = true
+        _ = MPRemoteCommandCenter.shared().changePlaybackPositionCommand.addTarget { @Sendable event in
+            guard let position = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime else {
+                return .commandFailed
+            }
+            Task { @MainActor in Self.seekOwner?.seekFromSystem(to: position) }
+            return .success
+        }
+        #endif
+    }
+
+    private func allowSystemSeek(_ allowed: Bool) {
+        #if os(iOS)
+        if allowed { Self.seekOwner = self }
+        MPRemoteCommandCenter.shared().changePlaybackPositionCommand.isEnabled = allowed
+        #endif
+    }
+
+    func seekFromSystem(to seconds: TimeInterval) {
+        guard transport.activeModule == .player, currentTrack != nil,
+              let ratio = Self.seekRatio(seconds, of: duration) else { return }
+        seek(to: ratio)
+        publishNowPlaying()
+    }
+
+    nonisolated static func seekRatio(_ seconds: TimeInterval, of duration: TimeInterval) -> Double? {
+        guard duration > 0, seconds.isFinite else { return nil }
+        return min(1, max(0, seconds / duration))
     }
 
     public var progress: Double {
         guard duration > 0 else { return 0 }
         return min(1, max(0, currentTime / duration))
     }
+
+    #if DEBUG
+    /// Shows a song as playing for sample screens. No sound, and nothing is counted.
+    func showSample(_ track: MusicTrack, at time: TimeInterval) {
+        currentTrack = track
+        duration = track.duration
+        currentTime = time
+        isPlaying = true
+    }
+    #endif
 
     public func playLocalFile(url: URL, track: MusicTrack, artwork: Data?) {
         stopPlayback(clearTrack: false)
@@ -104,13 +176,13 @@ public final class MusicAudioPlayer {
             pitchNode.rate = Float(speed)
             pitchNode.bypass = (speed == 1.0)
 
-            if !engine.isRunning {
-                try engine.start()
-            }
-
             transport.claimFocus(for: .player, summary: summary(for: track, playing: true))
             scheduleLocalSegment(fromFrame: 0, token: token)
-            playerNode.play()
+            guard startLocalPlayback() else {
+                generationToken = UUID()
+                playerNode.stop()
+                throw CocoaError(.fileReadUnknown)
+            }
             isPlaying = true
             listeningSample = ListeningSample(position: 0)
             startProgressTicker()
@@ -182,13 +254,12 @@ public final class MusicAudioPlayer {
                 isPlaying = true
             } else if audioFile != nil {
                 // Playing into an engine that isn't running stops the app.
-                guard startEngine() else {
+                guard startLocalPlayback() else {
                     errorMessage = currentTrack.map(Self.couldNotPlay)
                     transport.releaseFocus(for: .player)
                     return
                 }
                 errorMessage = nil
-                playerNode.play()
                 isPlaying = true
             }
             checkpointListening()
@@ -236,9 +307,7 @@ public final class MusicAudioPlayer {
             seekFrameOffset = targetFrame
             scheduleLocalSegment(fromFrame: targetFrame, token: token)
             if wasPlaying {
-                if startEngine() {
-                    playerNode.play()
-                } else {
+                if !startLocalPlayback() {
                     isPlaying = false
                     errorMessage = currentTrack.map(Self.couldNotPlay)
                     transport.releaseFocus(for: .player)
@@ -302,9 +371,22 @@ public final class MusicAudioPlayer {
 
     private static func couldNotPlay(_ track: MusicTrack) -> String { "Couldn't play \(track.title)." }
 
-    private func startEngine() -> Bool {
-        if !engine.isRunning { try? engine.start() }
-        return engine.isRunning
+    // Focus changes can interrupt the engine. Check it immediately before starting the node.
+    private func startLocalPlayback() -> Bool {
+        do {
+            if !engine.isRunning { try engine.start() }
+            guard engine.isRunning else { return false }
+            #if compiler(>=6.4)
+            if #available(iOS 27, macOS 27, *) {
+                try playerNode.playAudio()
+                return true
+            }
+            #endif
+            playerNode.play()
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func ensureEngineSetup() {
@@ -431,6 +513,7 @@ public final class MusicAudioPlayer {
 
     /// Shows playback this player doesn't run itself (Spotify) in the app-wide transport, or clears it.
     public func publishExternal(_ summary: NowPlayingSummary?) {
+        if summary != nil { allowSystemSeek(false) }
         guard let summary else {
             if currentTrack == nil || !isPlaying { transport.releaseFocus(for: .player) }
             return
@@ -501,5 +584,6 @@ public final class MusicAudioPlayer {
             info[MPMediaItemPropertyArtwork] = artwork
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        allowSystemSeek(duration > 0)
     }
 }

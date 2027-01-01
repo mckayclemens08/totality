@@ -11,52 +11,39 @@ struct HealthProgressView: View {
         let theme = Theme.current
         let units = model.units
         let weights = model.weighIns(in: span)
-        let volume = model.weeklyVolume()
+        let volume = model.weeklyVolume(weeks: 12)
         VStack(alignment: .leading, spacing: Space.s4) {
             VStack(alignment: .leading, spacing: Space.s3) {
                 SideBySide(alignment: .center, spacing: Space.s2) {
-                    SectionLabel("Body weight")
-                    FilterPills(HealthModel.Span.allCases, selection: $span) { $0.rawValue }
-                        .fixedSize()
-                }
-                if let last = weights.last {
-                    HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
-                        Text(units.massValue(last.kilograms).formatted())
-                            .font(Typeface.number)
+                    SectionLabel("Weight")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let last = weights.last {
+                        Text(units.wholeWeight(last.kilograms))
+                            .font(Typeface.headline)
                             .monospacedDigit()
                             .foregroundStyle(theme.textPrimary.color)
-                        Text(units.mass.symbol).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                        Spacer()
-                        if let first = weights.first, weights.count > 1 {
-                            let change = last.kilograms - first.kilograms
-                            Text("\(change < 0 ? "down" : "up") \(units.weight(abs(change))) since \(first.date.formatted(.dateTime.month(.abbreviated).day()))")
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
-                        }
+                    }
+                }
+                FilterPills(HealthModel.Span.allCases, selection: $span) { $0.rawValue }
+                if let last = weights.last {
+                    if let first = weights.first, weights.count > 1 {
+                        let change = last.kilograms - first.kilograms
+                        HealthNote("\(change < 0 ? "down" : "up") \(units.weight(abs(change))) since \(first.date.formatted(.dateTime.month(.abbreviated).day()))")
                     }
                     Chart(weights) { weigh in
                         LineMark(x: .value("Day", weigh.date), y: .value("Weight", units.massValue(weigh.kilograms)))
                             .interpolationMethod(.monotone)
-                            .foregroundStyle(theme.accent.color)
+                            .lineStyle(StrokeStyle(lineWidth: Space.s1, lineCap: .round))
+                            .foregroundStyle(theme.clay.color)
                         if weights.count < 40 {
                             PointMark(x: .value("Day", weigh.date), y: .value("Weight", units.massValue(weigh.kilograms)))
                                 .symbolSize(18)
-                                .foregroundStyle(theme.accent.color)
+                                .foregroundStyle(theme.clay.color)
                         }
                     }
                     .chartYScale(domain: .automatic(includesZero: false))
-                    .chartXAxis {
-                        AxisMarks { _ in
-                            AxisGridLine().foregroundStyle(theme.highlight.color)
-                            AxisValueLabel().foregroundStyle(theme.textSecondary.color)
-                        }
-                    }
-                    .chartYAxis {
-                        AxisMarks { _ in
-                            AxisGridLine().foregroundStyle(theme.highlight.color)
-                            AxisValueLabel().foregroundStyle(theme.textSecondary.color)
-                        }
-                    }
+                    .chartXAxis(.hidden)
+                    .chartYAxis(.hidden)
                     .frame(height: Metric.chart)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     HealthNote("From Apple Health · \(weights.count) weigh-in\(weights.count == 1 ? "" : "s")")
@@ -69,38 +56,33 @@ struct HealthProgressView: View {
             .itemCard()
 
             VStack(alignment: .leading, spacing: Space.s3) {
-                SectionLabel("Volume by week")
+                SectionLabel("Lifted each week")
                 if volume.allSatisfy({ $0.kilograms == 0 }) {
                     // Bare week numbers in an empty box read as broken (sim walkthrough 2026-12-14).
                     Text("No finished sets in the last few weeks")
                         .font(Typeface.callout)
                         .foregroundStyle(theme.textSecondary.color)
                 } else {
+                let values = volume.map { units.massValue($0.kilograms) }
+                let base = HealthModel.chartBase(values)
                 Chart(volume, id: \.week) { item in
-                    BarMark(x: .value("Week", item.week, unit: .weekOfYear), y: .value(units.mass.symbol, units.massValue(item.kilograms)))
-                        .foregroundStyle(theme.accent.color)
-                        .cornerRadius(4)
+                    BarMark(x: .value("Week", item.week, unit: .weekOfYear), yStart: .value("Start", base),
+                            yEnd: .value(units.mass.symbol, max(units.massValue(item.kilograms), base)))
+                        .foregroundStyle(item.week == volume.last?.week ? theme.teal.color : theme.chip.color)
+                        .cornerRadius(Space.s2)
                 }
-                .chartXAxis {
-                    AxisMarks(values: volume.map(\.week)) { _ in
-                        AxisValueLabel(format: .dateTime.day(), centered: true)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                }
-                .chartYAxis {
-                    AxisMarks { _ in
-                        AxisGridLine().foregroundStyle(theme.highlight.color)
-                        AxisValueLabel().foregroundStyle(theme.textSecondary.color)
-                    }
-                }
+                .chartXAxis(.hidden)
+                .chartYAxis(.hidden)
+                .chartYScale(domain: base...max(values.max() ?? 1, base + 1))
                 .frame(height: Metric.chartSmall)
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                HealthNote("\(units.mass.symbol) lifted")
+                let floor = base > 0 ? " · Bars start at \(Int(base).formatted()) \(units.mass.symbol)" : ""
+                HealthNote("\(units.wholeWeight(volume.last?.kilograms ?? 0)) this week\(floor)")
                 }
             }
             .itemCard()
 
-            SectionLabel("Personal records")
+            SectionLabel("Records")
             if model.bestLifts.isEmpty {
                 EmptyCard("No records yet", systemImage: "trophy")
             } else {
@@ -114,7 +96,7 @@ struct HealthProgressView: View {
                                     .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                             }
                             Spacer()
-                            Text(units.weight(lift.estimatedMax)).font(Typeface.headline).monospacedDigit().foregroundStyle(theme.textPrimary.color)
+                            Text(units.wholeWeight(lift.estimatedMax)).font(Typeface.headline).monospacedDigit().foregroundStyle(theme.textPrimary.color)
                         }
                         .padding(.vertical, Space.s3)
                     }

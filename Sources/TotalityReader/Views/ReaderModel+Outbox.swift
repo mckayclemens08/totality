@@ -31,9 +31,9 @@ extension ReaderModel: OutboxSource {
 
     public enum ConflictChoice: Sendable { case keepBoth, keepCopy, keepOriginal }
 
-    /// Whether choosing the copy's version is offered: only a note's words can move into the original.
+    /// Whether choosing the copy's version is offered: the original has to be here still, and the same kind of thing.
     public func canKeepCopy(_ copy: ReaderItem) -> Bool {
-        copy.kind == .note && items.contains { $0.id == copy.conflict?.original && $0.kind == .note }
+        (copy.kind == .note || copy.kind == .file) && items.contains { $0.id == copy.conflict?.original && $0.kind == copy.kind }
     }
 
     /// Settles a conflict. Keeping one version moves the other to Trash, where it can still be restored.

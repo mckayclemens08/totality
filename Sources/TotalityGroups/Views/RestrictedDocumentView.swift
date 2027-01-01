@@ -2,6 +2,17 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
+/// A time today, a weekday this week, a date before that.
+enum GroupDocDay {
+    static func text(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
+        if calendar.isDate(date, inSameDayAs: now) { return date.formatted(date: .omitted, time: .shortened) }
+        if let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day, days < 7 {
+            return date.formatted(.dateTime.weekday(.wide))
+        }
+        return date.formatted(.dateTime.month(.abbreviated).day())
+    }
+}
+
 /// A private link to a group doc (mockup screen 11). It shows no title or contents until access is granted.
 /// When the doc already opens for this account, it hands over to the Docs tab.
 struct RestrictedDocumentView: View {
@@ -61,6 +72,8 @@ struct RestrictedDocumentView: View {
                 }
             case .pending:
                 EmptyCard("Request sent", systemImage: "checkmark")
+            case .declined(let decline):
+                EmptyCard("Declined", systemImage: "hand.raised", detail: "@\(decline.by), \(GroupDocDay.text(decline.date))")
             case .failed(let message):
                 ProblemCard("Couldn’t check access", systemImage: "exclamationmark.triangle", detail: message) {
                     HeaderPill("Try again", isProminent: true) { Task { await check() } }

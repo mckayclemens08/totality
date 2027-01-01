@@ -2,10 +2,184 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
+/// Encrypted on-device snapshot copy of Weather's medium sky Home card (HOME-17).
+public struct WeatherHomeCopy: Codable, Equatable, Sendable {
+    public struct Hour: Codable, Equatable, Sendable, Identifiable {
+        public var id: String { "\(label)-\(symbol)-\(temp)" }
+        public let label: String
+        public let symbol: String
+        public let temp: String
+
+        public init(label: String, symbol: String, temp: String) {
+            self.label = label
+            self.symbol = symbol
+            self.temp = temp
+        }
+    }
+
+    public let skyName: String
+    public let headline: String
+    public let temperature: String
+    public let placeName: String
+    public let hours: [Hour]
+
+    public init(skyName: String, headline: String, temperature: String, placeName: String, hours: [Hour]) {
+        self.skyName = skyName
+        self.headline = headline
+        self.temperature = temperature
+        self.placeName = placeName
+        self.hours = hours
+    }
+}
+
+/// Shared medium sky card used by both live `WeatherHomeTile` and saved `SavedWeatherHomeTile`.
+struct WeatherSkyCard: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let copy: WeatherHomeCopy
+
+    var body: some View {
+        ZStack {
+            WeatherSky(SkyScene(skyName: copy.skyName), snowCap: !typeSize.isAccessibilitySize)
+            LinearGradient(
+                stops: [
+                    .init(color: Color.black.opacity(0.28), location: 0),
+                    .init(color: Color.black.opacity(0.0), location: 0.4),
+                    .init(color: Color.black.opacity(0.32), location: 1),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? Space.s2 : 6) {
+                if typeSize.isAccessibilitySize {
+                    TileHeader("Weather", systemImage: "cloud.sun", onPhoto: true)
+                    Text(copy.headline)
+                        .font(.custom("Geist", size: 15, relativeTo: .subheadline).weight(.semibold))
+                        .foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(copy.temperature)
+                        .font(.custom("Geist", size: 56, relativeTo: .largeTitle).weight(.light))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .fixedSize()
+                    Text(copy.placeName)
+                        .font(.custom("Geist", size: 14, relativeTo: .subheadline))
+                        .foregroundStyle(Color.white.opacity(0.95))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: Space.s2)
+                    let columns = [GridItem(.flexible(), spacing: Space.s2), GridItem(.flexible(), spacing: Space.s2), GridItem(.flexible(), spacing: Space.s2)]
+                    LazyVGrid(columns: columns, spacing: Space.s3) {
+                        ForEach(Array(copy.hours.enumerated()), id: \.offset) { _, hour in
+                            VStack(spacing: 4) {
+                                Text(hour.label)
+                                    .font(.custom("Geist", size: 12, relativeTo: .caption).weight(.medium))
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                Image(systemName: hour.symbol)
+                                    .font(Typeface.callout.weight(.medium))
+                                    .frame(height: 20)
+                                Text(hour.temp)
+                                    .font(.custom("Geist", size: 13, relativeTo: .footnote).weight(.semibold))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+                        TileHeader("Weather", systemImage: "cloud.sun", onPhoto: true)
+                        Text(copy.headline)
+                            .font(.custom("Geist", size: 15, relativeTo: .subheadline).weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    HStack(alignment: .top, spacing: Space.s2) {
+                        Text(copy.temperature)
+                            .font(.custom("Geist", size: 64, relativeTo: .largeTitle).weight(.light))
+                            .tracking(-1.9)
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .fixedSize()
+                        Spacer(minLength: 0)
+                        Text(copy.placeName)
+                            .font(.custom("Geist", size: 14, relativeTo: .subheadline))
+                            .foregroundStyle(Color.white.opacity(0.95))
+                            .lineLimit(1)
+                            .padding(.top, 4)
+                    }
+                    Spacer(minLength: 0)
+                    HStack(spacing: 0) {
+                        ForEach(Array(copy.hours.enumerated()), id: \.offset) { _, hour in
+                            VStack(spacing: 5) {
+                                Text(hour.label)
+                                    .font(.custom("Geist", size: 12, relativeTo: .caption).weight(.medium))
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                Image(systemName: hour.symbol)
+                                    .font(Typeface.callout.weight(.medium))
+                                    .frame(height: 18)
+                                Text(hour.temp)
+                                    .font(.custom("Geist", size: 13, relativeTo: .footnote).weight(.semibold))
+                                    .monospacedDigit()
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+            }
+            .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Saved Weather Home tile rendering the exact live sky card while live weather loads.
+public struct SavedWeatherHomeTile: View {
+    private let copy: WeatherHomeCopy
+
+    public init(copy: WeatherHomeCopy) {
+        self.copy = copy
+    }
+
+    public var body: some View {
+        WeatherSkyCard(copy: copy)
+    }
+}
+
+extension WeatherModel {
+    public var homeCopy: WeatherHomeCopy? {
+        guard let shown = current, let forecast = forecast(for: shown) else { return nil }
+        let date = now()
+        let hours = forecast.homeHours(at: date).enumerated().map { index, hour in
+            WeatherHomeCopy.Hour(
+                label: index == 0 ? "Now" : WeatherClock.shortHour(hour.time, in: forecast.zone),
+                symbol: hour.condition.systemImage(isDaylight: hour.isDaylight),
+                temp: units.temp(hour.temperature)
+            )
+        }
+        return WeatherHomeCopy(
+            skyName: WeatherHomeTile.skyName(for: forecast.now.condition, isDaylight: forecast.now.isDaylight),
+            headline: NextHour.summary(of: forecast, at: date, units: units, compact: true).headline,
+            temperature: units.temp(forecast.now.temperature),
+            placeName: shown.name,
+            hours: hours
+        )
+    }
+}
+
 /// Weather's home tile at each size (issue 203, section 6, after issue 127's rule). Small is a glance:
 /// where, the temperature, the sky, high and low, and the next-hour line. Medium lists the places with
 /// their temperatures. Large has the next six hours, the next three days, and chips to switch place.
 public struct WeatherHomeTile: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     private let model: WeatherModel
     private let size: TileSize
     private let onOpen: @MainActor () -> Void
@@ -20,15 +194,14 @@ public struct WeatherHomeTile: View {
         Group {
             if let shown = model.current, let forecast = model.forecast(for: shown) {
                 switch size {
-                case .small: small(shown, forecast)
-                case .medium: medium
-                case .large: large(shown, forecast)
+                case .small: small(shown, forecast).tilePadding()
+                case .medium: skyCard(shown, forecast)
+                case .large: large(shown, forecast).tilePadding()
                 }
             } else {
-                quiet
+                quiet.tilePadding()
             }
         }
-        .tilePadding()
     }
 
     private var quiet: some View {
@@ -45,7 +218,7 @@ public struct WeatherHomeTile: View {
     private func small(_ shown: WeatherModel.Shown, _ forecast: Forecast) -> some View {
         let theme = Theme.current
         let units = model.units
-        let today = forecast.today(at: Date())
+        let today = forecast.today(at: model.now())
         return VStack(alignment: .leading, spacing: Space.s1) {
             TileHeader(shown.name, systemImage: shown.isHere ? "location.fill" : "cloud.sun")
             HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
@@ -67,7 +240,7 @@ public struct WeatherHomeTile: View {
                     .foregroundStyle(theme.textSecondary.color)
             }
             Spacer(minLength: 0)
-            Text(NextHour.summary(of: forecast, at: Date(), units: units).headline)
+            Text(NextHour.summary(of: forecast, at: model.now(), units: units).headline)
                 .font(Typeface.tileDetail)
                 .foregroundStyle(theme.accent.color)
                 .lineLimit(2)
@@ -75,38 +248,37 @@ public struct WeatherHomeTile: View {
         .accessibilityElement(children: .combine)
     }
 
-    // MARK: Medium
+    // MARK: Medium — full-width drawn sky (approved mockup, 2026-12-26: 252pt, 64pt light temp, 6 hourly columns)
 
-    private var medium: some View {
-        let theme = Theme.current
-        let units = model.units
-        let shown = model.shown.filter { model.forecast(for: $0) != nil }
-        return VStack(alignment: .leading, spacing: Metric.tileItemGap) {
-            TileHeader("Weather", systemImage: "cloud.sun")
-            TileList(Array(shown.prefix(4))) { place in
-                let forecast = model.forecast(for: place)!
-                HStack(spacing: Space.s2) {
-                    if place.isHere {
-                        Image(systemName: "location.fill")
-                            .font(Typeface.micro)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                    Text(place.name)
-                        .font(Typeface.tileRow)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
-                    Spacer(minLength: Space.s2)
-                    Image(systemName: forecast.now.condition.systemImage(isDaylight: forecast.now.isDaylight))
-                        .foregroundStyle(forecast.now.condition.isWet ? theme.accent.color : theme.textSecondary.color)
-                    Text(units.temp(forecast.now.temperature))
-                        .font(Typeface.tileRow.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(theme.textPrimary.color)
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(place.name), \(units.temp(forecast.now.temperature)), \(forecast.now.condition.name)")
-                .tileLink(place.name) { open(place) }
-            }
+    private func skyCard(_ shown: WeatherModel.Shown, _ forecast: Forecast) -> some View {
+        let now = model.now()
+        let hours = forecast.homeHours(at: now).enumerated().map { index, hour in
+            WeatherHomeCopy.Hour(
+                label: index == 0 ? "Now" : WeatherClock.shortHour(hour.time, in: forecast.zone),
+                symbol: hour.condition.systemImage(isDaylight: hour.isDaylight),
+                temp: model.units.temp(hour.temperature)
+            )
+        }
+        return WeatherSkyCard(
+            copy: WeatherHomeCopy(
+                skyName: Self.skyName(for: forecast.now.condition, isDaylight: forecast.now.isDaylight),
+                headline: NextHour.summary(of: forecast, at: now, units: model.units, compact: true).headline,
+                temperature: model.units.temp(forecast.now.temperature),
+                placeName: shown.name,
+                hours: hours
+            )
+        )
+    }
+
+    static func skyName(for condition: WeatherCondition, isDaylight: Bool) -> String {
+        switch condition {
+        case .thunderstorm: "sky-thunder"
+        case .snow, .heavySnow: "sky-snow"
+        case .drizzle, .rain, .heavyRain, .freezingRain, .sleet: "sky-rain"
+        case .fog: "sky-fog"
+        case .cloudy: isDaylight ? "sky-cloud" : "sky-night-cloud"
+        case .partlyCloudy: isDaylight ? "sky-partly" : "sky-night-partly"
+        case .clear, .mostlyClear: isDaylight ? "sky-sun" : "sky-night"
         }
     }
 
@@ -115,7 +287,7 @@ public struct WeatherHomeTile: View {
     private func large(_ shown: WeatherModel.Shown, _ forecast: Forecast) -> some View {
         let theme = Theme.current
         let units = model.units
-        let date = Date()
+        let date = model.now()
         let hours = forecast.hours(from: date, count: 6)
         let days = Array(forecast.days(from: date).prefix(3))
         let range = (days.map(\.low).min() ?? 0)...(days.map(\.high).max() ?? 1)

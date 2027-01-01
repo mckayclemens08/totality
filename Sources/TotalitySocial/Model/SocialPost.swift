@@ -168,6 +168,19 @@ public struct Reposter: Hashable, Sendable {
     }
 }
 
+/// The words a post had before an edit, and when they were written.
+public struct PostVersion: Hashable, Sendable {
+    public let title: String?
+    public let body: String
+    public let date: Date
+
+    public init(title: String?, body: String, date: Date) {
+        self.title = title
+        self.body = body
+        self.date = date
+    }
+}
+
 public struct SocialComment: Identifiable, Hashable, Sendable {
     public let id: UUID
     public let parent: UUID?
@@ -352,6 +365,25 @@ public enum Reach: String, Codable, Sendable, CaseIterable, Identifiable {
         }
     }
 
+    /// Everyone this choice leaves out of commenting. They can still see the post.
+    public var cannotComment: String? {
+        switch self {
+        case .anyone: nil
+        case .followers: "People who don't follow you can't comment."
+        case .friends: "Followers who aren't friends, and people who don't follow you, can't comment."
+        case .noOne: "Nobody else can comment."
+        }
+    }
+
+    /// Everyone this choice leaves out of messaging you directly; they can only send a request.
+    public var cannotMessage: String? {
+        switch self {
+        case .anyone, .noOne: nil
+        case .followers: "People who don't follow you can only send a request."
+        case .friends: "Followers who aren't friends, and people who don't follow you, can only send a request."
+        }
+    }
+
     /// "No one" isn't offered for messages: that would be turning Messages off.
     public static let forMessages: [Reach] = [.anyone, .followers, .friends]
 }
@@ -372,17 +404,9 @@ public struct SocialSettings: Equatable, Sendable {
     }
 }
 
-/// Why someone reported a post, a comment or a person. Reports go to Totality's moderator, who is the
-/// owner for now (issue 149, 2026-11-17).
-public enum ReportReason: String, CaseIterable, Identifiable, Sendable {
-    case spam = "Spam"
-    case harassment = "Harassment or bullying"
-    case hate = "Hate"
-    case violence = "Violence or threats"
-    case nudity = "Nudity or sexual content"
-    case selfHarm = "Self-harm"
-    case falseInfo = "False information"
-    case other = "Something else"
-
-    public var id: String { rawValue }
+extension SocialPost {
+    /// The card header's audience. "encrypted" only once the post is in its encrypted room.
+    public var audienceChip: String {
+        audience.isEncrypted && room != nil ? "\(audience.name) · encrypted" : audience.name
+    }
 }

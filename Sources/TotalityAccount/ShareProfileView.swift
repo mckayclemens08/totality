@@ -10,20 +10,21 @@ struct ShareProfileView: View {
     let model: AccountModel
     var isSheet = false
     let onDone: () -> Void
+    @State private var copied = false
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         ScrollView {
-            VStack(spacing: Space.s5) {
+            VStack(spacing: Metric.tileGap) {
                 if let profile = model.profile {
-                    ProfileHeader(profile: profile)
                     content(for: profile)
                 } else {
-                    LoadingCard("Share profile", status: "Loading your profile")
+                    PageShape(.detail)
                 }
             }
             .padding(Space.s4)
         }
-        .modifier(ProfileScreenHeader(title: "Share profile", isSheet: isSheet, onClose: onDone) { EmptyView() })
+        .modifier(ProfileScreenHeader(title: "Share your profile", isSheet: isSheet, onClose: onDone) { EmptyView() })
         .background(Backdrop())
         .task {
             if model.webPage != true { await model.setWebPage(published: true) }
@@ -32,21 +33,71 @@ struct ShareProfileView: View {
 
     @ViewBuilder private func content(for profile: Profile) -> some View {
         let link = ProfileLink.web(for: profile.username)
+        let theme = Theme.current
         if model.webPage == true {
-            ProfileQRCode(url: link)
-            AddressLine("Your profile link", address: link.absoluteString)
-                .padding(Space.s4)
-                .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
-            AccountDetail(text: "Anyone with this link or code can see your name, photo, and bio. Nothing else is on the page.")
-            HeaderPill("Stop sharing on the web", expands: true, isDestructive: true) {
-                Task { if await model.setWebPage(published: false) { onDone() } }
+            VStack(spacing: Space.s4) {
+                ProfileQRCode(url: link)
+                    .frame(maxWidth: 210)
+                Text("usetotality.com/@\(profile.username)")
+                    .font(Typeface.tileRow.weight(.semibold))
+                    .foregroundStyle(theme.textPrimary.color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
-            .disabled(model.isChangingWebPage)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, Space.s4)
+            .itemCard()
+
+            GlassGroup {
+                Button {
+                    Clipboard.copy(link.absoluteString)
+                    copied = true
+                    Haptics.play(.toggle)
+                } label: {
+                    HStack {
+                        Text(copied ? "Link copied" : "Copy link")
+                            .font(Typeface.tileRow.weight(.semibold))
+                            .foregroundStyle(theme.textPrimary.color)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, Space.s2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button { openURL(link) } label: {
+                    HStack {
+                        Text("See it as others do")
+                            .font(Typeface.tileRow.weight(.semibold))
+                            .foregroundStyle(theme.textPrimary.color)
+                        Spacer(minLength: 0)
+                        Chevron()
+                    }
+                    .padding(.vertical, Space.s2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    Task { if await model.setWebPage(published: false) { onDone() } }
+                } label: {
+                    HStack {
+                        Text("Stop sharing")
+                            .font(Typeface.tileRow.weight(.semibold))
+                            .foregroundStyle(theme.danger.color)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, Space.s2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isChangingWebPage)
+            }
         } else if let problem = model.webPageProblem, !model.isChangingWebPage {
             AccountDetail(text: "Your page didn't go up. \(problem)")
             HeaderPill("Try again") { Task { await model.setWebPage(published: true) } }
         } else {
-            LoadingCard("Share profile", status: "Putting your page on the web")
+            LoadingCard("Share your profile", status: "Putting your page on the web")
         }
     }
 }

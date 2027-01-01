@@ -74,6 +74,13 @@ struct Wiki: Sendable {
     private(set) var hasUnreadable = false
     private(set) var removed = Set<UUID>()
 
+    init() {}
+
+    /// Pages this device saved earlier, for showing.
+    init(saved: [Page]) {
+        for page in saved { pages[page.id] = page }
+    }
+
     static func reading(_ history: SharedRoomHistory, adminsOnly: Bool = false) -> Self {
         var wiki = Self()
         guard history.isEncrypted else { return wiki }

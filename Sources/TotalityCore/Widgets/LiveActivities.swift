@@ -17,8 +17,12 @@ public struct HikeActivityAttributes: ActivityAttributes {
         public var pausedSeconds: TimeInterval
         public var isPaused: Bool
         public var gpsLost: Bool
+        /// Why the hike isn't being saved, when it isn't.
+        public var saveProblem: String?
 
-        public init(distance: String, runningSince: Date?, pausedSeconds: TimeInterval, isPaused: Bool, gpsLost: Bool) {
+        public init(distance: String, runningSince: Date?, pausedSeconds: TimeInterval, isPaused: Bool, gpsLost: Bool,
+                    saveProblem: String? = nil) {
+            self.saveProblem = saveProblem
             self.distance = distance
             self.runningSince = runningSince
             self.pausedSeconds = pausedSeconds
@@ -45,6 +49,60 @@ public struct ToggleHikePauseIntent: LiveActivityIntent {
     @MainActor
     public func perform() async throws -> some IntentResult {
         Self.toggle?()
+        return .result()
+    }
+}
+
+/// The Lock Screen and Dynamic Island card for a Focus round. It holds only times and the round's
+/// number, so nothing private shows.
+public struct FocusActivityAttributes: ActivityAttributes, Sendable {
+    public struct ContentState: Codable, Hashable, Sendable {
+        public var isBreak: Bool
+        public var number: Int
+        public var rounds: Int
+        /// When what's running now ends. Nil while paused.
+        public var endsAt: Date?
+        /// When the break after a focus session ends, so the card can go on to it with the app closed.
+        public var breakEndsAt: Date?
+        public var pausedSeconds: TimeInterval
+
+        public init(isBreak: Bool, number: Int, rounds: Int, endsAt: Date?, breakEndsAt: Date?, pausedSeconds: TimeInterval) {
+            self.isBreak = isBreak
+            self.number = number
+            self.rounds = rounds
+            self.endsAt = endsAt
+            self.breakEndsAt = breakEndsAt
+            self.pausedSeconds = pausedSeconds
+        }
+    }
+
+    /// The account the round's alerts open for.
+    public var owner: String?
+
+    public init(owner: String?) { self.owner = owner }
+}
+
+/// Pause, Resume and Stop on the Focus card. It runs in the app.
+public struct FocusControlIntent: LiveActivityIntent {
+    public static let title: LocalizedStringResource = "Pause or stop Focus"
+    public static let isDiscoverable = false
+
+    /// Set by the app at launch.
+    @MainActor public static var handler: ((_ stops: Bool, _ owner: String?) async -> Void)?
+
+    @Parameter(title: "Stop") public var stops: Bool
+    @Parameter(title: "Account ID") public var owner: String?
+
+    public init() {}
+
+    public init(stops: Bool, owner: String?) {
+        self.stops = stops
+        self.owner = owner
+    }
+
+    @MainActor
+    public func perform() async throws -> some IntentResult {
+        await Self.handler?(stops, owner)
         return .result()
     }
 }

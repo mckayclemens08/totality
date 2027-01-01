@@ -55,6 +55,9 @@ public struct AnnouncedAlerts: Sendable {
         }
     }
 
+    /// Stands where an alert's id would, for a rain notice: opening it just shows the place.
+    static let rainID = "rain"
+
     static func target(place: String, alertID: String) -> NotificationTarget {
         NotificationTarget(module: .weather, kind: "alert", item: place + ":" + mark(alertID))
     }

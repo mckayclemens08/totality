@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import TotalityCore
+import TotalityUI
 @testable import TotalityClock
 
 final class MemoryBlobs: BlobStore, @unchecked Sendable {
@@ -195,6 +196,18 @@ let friday = moment(2026, 11, 20, 14, 35)
 }
 
 @Suite struct ClockMergeTests {
+    @Test("The home city comes first, the others by their time until an order is made, and a merge keeps it")
+    func cityOrder() throws {
+        let home = try #require(TimeZone(identifier: "America/Denver"))
+        let cities = [("Tokyo", "Asia/Tokyo"), ("London", "Europe/London"), ("Denver", "America/Denver")]
+            .enumerated().map { WorldCity(name: $1.0, timeZoneID: $1.1, order: Double($0), updatedAt: friday) }
+        var items = ClockItems(cities: cities)
+        #expect(items.listedCities(home: home, at: friday).map(\.name) == ["Denver", "London", "Tokyo"])
+        items.citiesOrderedAt = friday
+        #expect(items.listedCities(home: home, at: friday).map(\.name) == ["Denver", "Tokyo", "London"])
+        #expect(ClockItems.merged(ClockItems(), items).citiesOrderedAt == friday)
+    }
+
     @Test("Two devices' cities and presets come together, later of each, removals kept")
     func merge() {
         let early = friday
@@ -232,16 +245,19 @@ let friday = moment(2026, 11, 20, 14, 35)
         #expect(try await book.loadDevice()?.alarms.first?.label == "Flight to Phoenix")
     }
 
-    @Test("Only the synced record reaches sync; alarms stay on the device")
+    @Test("ClockBook exposes synced cities and auto-migrated alarms while keeping raw device timers local")
     func deviceStaysHome() async throws {
         let book = ClockBook(store: MemoryBlobs(), rootKey: try ContentRootKey.generate())
         try await book.save(ClockItems())
-        try await book.save(ClockDevice(alarms: [ClockAlarm(hour: 6, minute: 15)]))
+        try await book.save(ClockDevice(alarms: [ClockAlarm(hour: 6, minute: 15)], timers: [RunningTimer(label: "Tea", seconds: 120, startedAt: nil)]))
         let ids = try await book.sealedObjectIDs()
-        #expect(ids.count == 1)
-        let object = try #require(try await book.sealedObject(ids[0]))
-        #expect(object.kind == .clockItems)
-        #expect(book.kinds == [.clockItems])
+        #expect(ids.count == 2)
+        var kinds = Set<ContentKind>()
+        for id in ids {
+            if let object = try await book.sealedObject(id) { kinds.insert(object.kind) }
+        }
+        #expect(kinds == [.clockItems, .clockAlarms])
+        #expect(book.kinds == [.clockItems, .clockAlarms])
     }
 }
 
@@ -263,11 +279,52 @@ let friday = moment(2026, 11, 20, 14, 35)
 }
 
 @MainActor
-@Suite struct ClockModelTests {
+@Suite(ScratchFolder()) struct ClockModelTests {
+    @Test func homeAlarmUsesCalendarDays() async throws {
+        let (clock, _) = try await model()
+        let tile = ClockHomeTile(model: clock, size: .medium)
+        let start = clock.calendar.startOfDay(for: clock.now)
+        let late = try #require(clock.calendar.date(byAdding: .minute, value: -5, to: start))
+        #expect(tile.alarmLabel(start, from: late) == "Alarm tomorrow")
+        let later = try #require(clock.calendar.date(byAdding: .day, value: 2, to: start))
+        #expect(tile.alarmLabel(later, from: late) == "Alarm in 3 days")
+        #expect(tile.alarmLabel(start.addingTimeInterval(600), from: start) == "Alarm in 10 min")
+    }
+
+    @Test func homePresetRemainsAvailableWithCityAndCannotStartTwice() async throws {
+        let (clock, _) = try await model()
+        let preset = try #require(clock.homePreset)
+        #expect(clock.homeMenuPreset == nil)
+        clock.items.cities = [WorldCity(name: "London", timeZoneID: "Europe/London", order: 0, updatedAt: clock.now)]
+        let action = try #require(clock.homeMenuPreset)
+        #expect(action == preset)
+        await clock.startHomePreset(action)
+        #expect(clock.homeTimer?.label == preset.name)
+        #expect(clock.homeMenuPreset == nil)
+        await clock.startHomePreset(action)
+        #expect(clock.timers.count == 1)
+    }
+
+    #if DEBUG
+    @Test func homeAlarmAndCityUseTheSameSampleInstant() async throws {
+        let (clock, _) = try await model()
+        clock.applyDebugSample()
+        let next = try #require(clock.nextAlarm)
+        let tile = ClockHomeTile(model: clock, size: .medium)
+        #expect(tile.alarmLabel(next.date, from: clock.now) == "Alarm tomorrow")
+        #expect(next.alarm.hour == 6 && next.alarm.minute == 30)
+        let city = try #require(clock.items.shownCities.first)
+        var london = clock.calendar
+        london.timeZone = try #require(city.timeZone)
+        #expect(london.component(.hour, from: clock.now) == 16)
+        #expect(london.component(.minute, from: clock.now) == 41)
+    }
+    #endif
+
     func model(_ alarms: FakeAlarms = FakeAlarms(), at clock: TestClock = TestClock(friday)) async throws -> (ClockModel, ClockBook) {
         let book = ClockBook(store: MemoryBlobs(), rootKey: try ContentRootKey.generate())
         let model = ClockModel(
-            book: book, scheduler: alarms, sounds: ClockSounds(folder: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+            book: book, scheduler: alarms, sounds: ClockSounds(folder: ScratchFolder.root.appendingPathComponent(UUID().uuidString)),
             calendar: denver, now: { clock.date }
         )
         await model.load()
@@ -359,6 +416,29 @@ let friday = moment(2026, 11, 20, 14, 35)
         #expect(fake.alarms[alarm.id] != nil)
     }
 
+    @Test("Home keeps a paused timer reachable and prioritizes the soonest running countdown")
+    func homeCountdown() async throws {
+        let (clock, _) = try await model()
+        let preset = try #require(clock.homePreset)
+        await clock.start(preset)
+        #expect(clock.homePreset == nil)
+        let first = try #require(clock.homeTimer)
+        #expect(first.label == preset.name)
+        await clock.cancel(first.id)
+        await clock.startTimer(seconds: 600, label: "Bread")
+        await clock.startTimer(seconds: 90, label: "Tea")
+        let tea = try #require(clock.homeTimer)
+        #expect(tea.label == "Tea")
+        await clock.pause(tea.id)
+        let bread = try #require(clock.homeTimer)
+        #expect(bread.label == "Bread")
+        await clock.pause(bread.id)
+        #expect(clock.homeTimer?.isPaused == true)
+        #expect(clock.glance?.isQuiet == false)
+        await clock.resume(tea.id)
+        #expect(clock.homeTimer?.id == tea.id)
+    }
+
     @Test("Timers pause, resume and cancel with iOS, and a finished one is dropped")
     func timers() async throws {
         let fake = FakeAlarms()
@@ -384,6 +464,21 @@ let friday = moment(2026, 11, 20, 14, 35)
         _ = book
     }
 
+    @Test func homeWakeTimeOpensBedtimeInsteadOfAnAbsentAlarmRow() async throws {
+        let (clock, _) = try await model()
+        await clock.save(SleepSchedule(isOn: true))
+        let wake = try #require(clock.nextAlarm)
+        clock.request(tab: .timers, row: UUID())
+        var opened = false
+        let tile = ClockHomeTile(model: clock, size: .medium) { opened = true }
+        tile.open(.alarms, row: wake.alarm.id)
+        #expect(opened)
+        #expect(clock.requestedTab == .alarms)
+        #expect(!clock.hasRequestedRow)
+        #expect(clock.takeRequestedSection() == "bedtime")
+        #expect(clock.takeRequestedSection() == nil)
+    }
+
     @Test("Bedtime's wake-up is an alarm and its reminder goes to iOS")
     func bedtime() async throws {
         let fake = FakeAlarms()
@@ -403,12 +498,15 @@ let friday = moment(2026, 11, 20, 14, 35)
         await model.addCity(CityList.Choice(name: "Tokyo", region: "Asia", timeZoneID: "Asia/Tokyo"))
         await model.addCity(CityList.Choice(name: "Tokyo", region: "Asia", timeZoneID: "Asia/Tokyo"))
         await model.addCity(CityList.Choice(name: "London", region: "Europe", timeZoneID: "Europe/London"))
+        // By their time until the person makes an order, which then stays.
+        #expect(model.listedCities.map(\.name) == ["London", "Tokyo"])
         await model.moveCities(from: [1], to: 0)
-        #expect(model.items.shownCities.map(\.name) == ["London", "Tokyo"])
+        #expect(model.listedCities.map(\.name) == ["Tokyo", "London"])
         await model.startStopwatch()
         #expect(try await book.loadItems()?.stopwatch.isRunning == true)
-        await model.removeCity(model.items.shownCities[0].id)
-        #expect(try await book.loadItems()?.shownCities.map(\.name) == ["Tokyo"])
+        #expect(try await book.loadItems()?.listedCities(home: .gmt, at: friday).map(\.name) == ["Tokyo", "London"])
+        await model.removeCity(model.listedCities[0].id)
+        #expect(try await book.loadItems()?.shownCities.map(\.name) == ["London"])
     }
 
     @Test func homeSearchFindsPausedAndRunningTimersOnly() {
@@ -437,7 +535,7 @@ let friday = moment(2026, 11, 20, 14, 35)
 
     @Test("Tones are drawn on the device as WAV files")
     func tones() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         let sounds = ClockSounds(folder: folder)
         let name = try #require(sounds.file(for: .tone(.chime), own: []))
         let data = try Data(contentsOf: folder.appendingPathComponent(name))
@@ -536,6 +634,46 @@ extension ClockModelTests {
         #expect(clock.alarms.isEmpty)
         #expect(opened == [taskSource])
     }
+
+    @Test("Home tile links request both tab and exact row destination")
+    func homeTileRequestsTabAndRow() async throws {
+        let (clock, _) = try await model(at: TestClock(friday))
+        let timerID = UUID()
+        let alarmID = UUID()
+        let cityID = UUID()
+
+        clock.request(tab: .timers, row: timerID)
+        #expect(clock.requestedTab == .timers)
+        #expect(clock.requestedRow?.tab == .timers)
+        #expect(clock.requestedRow?.row == timerID)
+
+        clock.request(tab: .alarms, row: alarmID)
+        #expect(clock.requestedTab == .alarms)
+        #expect(clock.requestedRow?.tab == .alarms)
+        #expect(clock.requestedRow?.row == alarmID)
+
+        clock.request(tab: .world, row: cityID)
+        #expect(clock.requestedTab == .world)
+        #expect(clock.requestedRow?.tab == .world)
+        #expect(clock.requestedRow?.row == cityID)
+    }
+
+    #if DEBUG
+    @Test("Debug sample clock shows 6:30 alarm tomorrow and London 4:41 PM")
+    func debugSampleClockTime() async throws {
+        let (clock, _) = try await model()
+        clock.applyDebugSample()
+        let next = try #require(clock.nextAlarm)
+        #expect(HomeTime.compact(next.date, in: clock.calendar) == "6:30")
+        let tile = ClockHomeTile(model: clock, size: .medium)
+        #expect(tile.alarmLabel(next.date, from: clock.now) == "Alarm tomorrow")
+        let city = try #require(clock.items.shownCities.first)
+        let parts = cityTime(city, at: clock.now, calendar: clock.calendar)
+        #expect(city.name == "London")
+        #expect(parts.time == "4:41")
+        #expect(parts.suffix.uppercased() == "PM")
+    }
+    #endif
 }
 
 

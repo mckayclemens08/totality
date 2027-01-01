@@ -39,6 +39,13 @@ private actor FakeAccountSecurityService: AccountService, BrowsersService {
     func lookUpProfile(_ username: Username) async throws -> PublicProfile? { nil }
     func setUpMessagesAccount() async throws -> String { "mckay" }
 
+    func enrollReset(owner: String, key: String, password: String, code: String) async throws -> Bool {
+        guard owner == "user-1", key.count == 64, !password.isEmpty else { throw AccountError.failed }
+        calls.append("enroll")
+        guard !code.isEmpty else { throw AccountError.codeNeeded }
+        return code.count == 6
+    }
+
     func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool) async throws {
         if failCurrent { throw AccountError.wrongPassword }
         if signOutOthers { paired = false }
@@ -54,11 +61,40 @@ private actor FakeAccountSecurityService: AccountService, BrowsersService {
 @MainActor
 @Suite("Password change (A9) and per-device sign-out (B9)")
 struct PasswordAndDevicesTests {
+    @Test func forgotPasswordRequiresProofBeforeTheRowDisappears() async throws {
+        let service = FakeAccountSecurityService()
+        let remote = FakeBackupService()
+        await remote.requireProof()
+        let backup = BackupModel(service: remote, content: FakeContentKeys(key: try ContentRootKey.generate()),
+                                 saved: SavedRecoveryKeys(store: MemoryKeychain()))
+        let model = AccountModel(service: service, backup: backup)
+        await model.restore()
+        await backup.load()
+        let password = UUID().uuidString
+        #expect(await model.turnOnForgotPassword(password: "", code: "") == false)
+        #expect(await service.calls.isEmpty)
+        #expect(await model.turnOnForgotPassword(password: password, code: "") == false)
+        #expect(model.needsResetCode && backup.offersResetEnrollment)
+        #expect(await model.turnOnForgotPassword(password: password, code: "12") == false)
+        #expect(await model.turnOnForgotPassword(password: password, code: "123456"))
+        #expect(!backup.offersResetEnrollment)
+        #expect(await service.calls == ["enroll", "enroll"])
+    }
+
+    @Test func currentPhoneLeadsWithoutReorderingOtherDevices() {
+        let phones = [false, true, false].map {
+            AccountDevice(id: UUID(), name: "iPhone", platform: "ios", isThisDevice: $0)
+        }
+        #expect(AccountModel.currentDeviceFirst(phones) == [phones[1], phones[0], phones[2]])
+        #expect(AccountModel.currentDeviceFirst([]).isEmpty)
+    }
+
     @Test func passwordValidationAndDefaultSignOutOthers() async {
         let service = FakeAccountSecurityService()
         let model = AccountModel(service: service)
         model.browsers = BrowsersModel(service: service)
-        model.revokeOtherMatrixSessions = { true }
+        await model.load()
+        model.revokeOtherMatrixSessions = { _ in true }
 
         // Rejects empty current, short new, and mismatched confirmation before calling backend.
         #expect(await model.changePassword(current: "", new: "longenough1", confirmation: "longenough1") == false)
@@ -76,7 +112,8 @@ struct PasswordAndDevicesTests {
         let service = FakeAccountSecurityService()
         let model = AccountModel(service: service)
         model.browsers = BrowsersModel(service: service)
-        model.revokeOtherMatrixSessions = { true }
+        await model.load()
+        model.revokeOtherMatrixSessions = { _ in true }
         #expect(await model.signOutOtherDevices())
         #expect(await service.calls == ["signOutOthers"])
         #expect(AccountError.passwordChangedSignOutFailed.message.contains("password was updated"))
@@ -101,8 +138,9 @@ struct PasswordAndDevicesTests {
         let service = FakeAccountSecurityService()
         let model = AccountModel(service: service)
         model.browsers = BrowsersModel(service: service)
+        await model.load()
         var attempts = 0
-        model.revokeOtherMatrixSessions = { attempts += 1; return true }
+        model.revokeOtherMatrixSessions = { _ in attempts += 1; return true }
         await service.pair(failDevice: true)
         #expect(await model.signOutOtherDevices() == false)
         #expect(await service.removed)
@@ -116,8 +154,9 @@ struct PasswordAndDevicesTests {
         let service = FakeAccountSecurityService()
         let model = AccountModel(service: service)
         model.browsers = BrowsersModel(service: service)
+        await model.load()
         await service.pair()
-        model.revokeOtherMatrixSessions = { false }
+        model.revokeOtherMatrixSessions = { _ in false }
         #expect(await model.changePassword(current: "oldpassword12", new: "longenough12", confirmation: "longenough12") == false)
         #expect(await service.removed)
         #expect(model.notice == AccountError.passwordChangedSignOutFailed.message)

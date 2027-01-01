@@ -284,9 +284,9 @@ private final class Tripwire: @unchecked Sendable {
 }
 
 @MainActor
-@Suite(.serialized) struct BookPageWebTests {
+@Suite(.serialized, ScratchFolder()) struct BookPageWebTests {
     private func open(_ data: Data, mime: String, text: String?) async throws -> BookPageController {
-        let rules = WritingRules(directory: FileManager.default.temporaryDirectory.appendingPathComponent("BookRules-\(UUID())"), identifier: "book", rules: BookPage.rules)
+        let rules = WritingRules(directory: ScratchFolder.root.appendingPathComponent("BookRules-\(UUID())"), identifier: "book", rules: BookPage.rules)
         let controller = BookPageController(rules: rules)
         let source = try #require(BookSource(data: data, mime: mime, text: text))
         await controller.start(source)
@@ -389,6 +389,27 @@ private final class Tripwire: @unchecked Sendable {
         let width = try await inWorld(book, "return document.querySelector('img').naturalWidth") as? Int
         #expect(width == 1)
         #expect(article.textLength ?? 0 > 0)
+    }
+
+    @Test("Offline reflow preserves the open page and cannot enable remote pictures or page scripts")
+    func reflowKeepsThePassage() async throws {
+        let body = String(repeating: "<p>Wind came first, then light. We could see the ridge.</p>", count: 100)
+        let html = "<html><body><script>document.title='ran'</script><img src='https://example.invalid/pixel'>" + body + "</body></html>"
+        let controller = try await open(Data(html.utf8), mime: "text/html", text: nil)
+        try #require(controller.pages > 3)
+        await controller.turn(1)
+        for _ in 0..<100 where controller.page != 2 { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(controller.page == 2)
+        var reported = false
+        controller.onPlace = { _, _, _ in reported = true }
+        controller.reflow()
+        for _ in 0..<100 where !reported { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(reported)
+        #expect(controller.page == 2)
+        let title = try await inWorld(controller, "return document.title") as? String
+        let width = try await inWorld(controller, "return document.images[0].naturalWidth") as? Int
+        #expect(title != "ran")
+        #expect(width == 0)
     }
 
     @Test("A saved article lines up with what Listen reads, and its scripts say so")

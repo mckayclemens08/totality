@@ -24,7 +24,8 @@ struct NotificationWordingTests {
     @Test func mailSaysEmailAndGroupsByAccount() throws {
         let alert = try planned(.mail, subtitle: "New email \u{00B7} Gmail", thread: "account-1")
         #expect(alert.title == "Fossil" && alert.subtitle == "New email \u{00B7} Gmail")
-        #expect(alert.thread == "mail.account-1", "Each mail account groups on its own, even when grouping by app")
-        #expect(try planned(.social).thread == "social")
+        #expect(alert.thread == "mail.account-1", "Each mail account groups on its own")
+        // NOTE-03: alert grouping is fixed at "by chat or post" (.thread), so Social groups by post thread.
+        #expect(try planned(.social).thread == "social.t1")
     }
 }

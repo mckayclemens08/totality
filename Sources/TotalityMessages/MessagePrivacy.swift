@@ -36,13 +36,15 @@ public enum ReachAnswer: String, Sendable {
     case unknown
 }
 
-/// Someone asking to message you. It says who, and nothing else: their first message waits for the chat.
+/// A request may carry an already available preview. The live request service sends only a handle and date.
 public struct MessageRequest: Identifiable, Equatable, Sendable {
     public let username: String
     public let sent: Date?
+    public let preview: String?
     public var id: String { username }
 
-    public init(username: String, sent: Date?) {
+    public init(username: String, sent: Date?, preview: String? = nil) {
+        self.preview = preview
         self.username = username
         self.sent = sent
     }

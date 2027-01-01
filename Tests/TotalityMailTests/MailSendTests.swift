@@ -193,6 +193,29 @@ private struct Person {
 
     // MARK: Between two accounts
 
+    @Test func formattedMailBetweenTwoAccounts() async throws {
+        let office = PostOffice()
+        let sender = try await person("test_account1", at: office)
+        let recipient = try await person("test_account2", at: office)
+        let draft = MailDraft(
+            to: [MailAddress(address: "test_account2@usetotality.com")],
+            subject: "Cabin dates",
+            body: MailStyle.bullets.marked(MailStyle.bold.marked("Food") + "\nPack <layers>")
+        )
+        try await sender.store.save(draft)
+        let result = try await sender.store.send(draft)
+        #expect(result.deliveredToEveryone)
+        let message = try #require(try await inbox(of: recipient).first)
+        #expect(message.route == .betweenAccounts)
+        guard case .html(let html, let plain) = message.body else {
+            Issue.record("The sealed message lost its HTML alternative")
+            return
+        }
+        #expect(html.contains("<li><strong>Food</strong></li>"))
+        #expect(html.contains("Pack &lt;layers&gt;"))
+        #expect(plain == draft.body)
+    }
+
     @Test("User 1 writes to user 2, who reads it, proved, from user 1, and replies in the same thread")
     func twoUsers() async throws {
         let office = PostOffice()

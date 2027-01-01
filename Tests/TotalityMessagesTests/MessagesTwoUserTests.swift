@@ -9,14 +9,14 @@ import TotalityCore
 /// 1-2. Cross-key & forged room-scope swap: `ComposerStore` under another key fails `AES.GCM` authentication on A's draft, and reading a draft from another room (`!other`) under the same key also fails AAD authentication (`MessagesOnceTwoUserTests` in `OnceTests.swift:482` covers Once media; real Matrix SDK cross-key room isolation waits for Layer C).
 /// 3. Same-phone switch: `MessagesSecrets` + `MessagesStorePaths` separate keys/paths per account, `MessagesModel.disconnect()` clears `chats`, `requests`, and wipes `ComposerStore`, and `ChatModel.close()` runs teardown once (push-word UserDefaults cleanup waits for Layer C / app teardown check).
 /// 4-5. Request gate & block: covered on server (`backend-tests/message-requests.test.js`, `two-user.test.js`).
-@Suite struct MessagesAccountSwitchTwoUserTests {
+@Suite(ScratchFolder()) struct MessagesAccountSwitchTwoUserTests {
     @MainActor @Test func secondAccountCannotInheritTheFirst() async throws {
         let keys = KeysInMemory()
         let first = UUID().uuidString.lowercased()
         let second = UUID().uuidString.lowercased()
         let a = MessagesSecrets(keys: keys, account: first)
         let b = MessagesSecrets(keys: keys, account: second)
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dir = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let paths = try MessagesStorePaths(account: first, support: dir, caches: dir)
         let other = try MessagesStorePaths(account: second, support: dir, caches: dir)
@@ -35,7 +35,7 @@ import TotalityCore
             ChatSummary(id: "!camp", title: "Trip planning", lastMessage: "Meet at noon"),
             ChatSummary(id: "!invite", title: "Trail club", isRequest: true, from: "@lee:usetotality.com"),
         ])
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dir = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let composer = ComposerStore(directory: dir, storeKey: Data(repeating: 7, count: 32))
         service.composerStore = composer
@@ -137,5 +137,34 @@ import TotalityCore
         let back = await connect("mira")
         #expect(!back.shareReadAndTyping && back.newChatsDisappear == .day)
         #expect(!MessagesPreferences.shareReadAndTyping(defaults, user: back.userID))
+    }
+}
+
+extension MessagesAccountSwitchTwoUserTests {
+    @MainActor @Test func anotherAccountCannotResumeAnInterruptedFile() async throws {
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let channel = FakeChannel()
+        let owner = ComposerStore(directory: directory, storeKey: Data(UUID().uuidString.utf8))
+        channel.composerStore = owner
+        channel.chunkAction = { bytes in
+            if bytes.count < ResumableUploadPlan.defaultChunkSize { throw MessagesError.offline }
+            return "mxc://usetotality.com/notes"
+        }
+        let model = ChatModel(channel: channel)
+        model.delivery.sendsInParts = true
+        defer { model.close() }
+        let bytes = Data(repeating: 17, count: ResumableUploadPlan.defaultChunkSize + 1)
+        let id = try #require(model.delivery.add(name: "Notes.pdf", data: bytes, kind: .file("application/pdf")))
+        await model.sendAttachments([id], reply: nil)
+        let checkpoint = id.uuidString + ChatFileManifest.suffix
+        #expect(try owner.scoped(room: channel.id, thread: nil).read(checkpoint) != nil)
+        let other = ComposerStore(directory: directory, storeKey: Data(UUID().uuidString.utf8))
+        do {
+            _ = try other.scoped(room: channel.id, thread: nil).read(checkpoint)
+            Issue.record("Another account recovered the attachment key")
+        } catch CryptoKitError.authenticationFailure {}
+        model.delivery.discard(id)
+        #expect(try owner.scoped(room: channel.id, thread: nil).read(checkpoint) == nil)
     }
 }

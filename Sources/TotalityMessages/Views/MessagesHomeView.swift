@@ -5,29 +5,49 @@ import TotalityUI
 /// Messages' first screen: requests, then conversations newest first, a search box, and New message.
 /// Nothing else competes for space.
 public struct MessagesHomeView: View {
+    /// Room under the last chat. The bar's own height is already the list's safe-area inset.
+    static let listEndMargin = Space.s6
+
+    @Environment(\.isOffline) private var isOffline
     @Bindable private var model: MessagesModel
     private let onClose: (() -> Void)?
 
     @State private var opened: String?
+    #if DEBUG
+    @State private var sharingContactPicture = false
+    @State private var pictureLaunch = MessagePicture.Launch()
+    private var shareSample: ((@escaping () -> Void) -> AnyView)?
+
+    public func sampleContactSheet(_ make: @escaping (@escaping () -> Void) -> AnyView) -> Self {
+        var copy = self
+        copy.shareSample = make
+        return copy
+    }
+    #endif
+    @State private var showingQueue = false
     @State private var composing = false
-    @State private var query = ""
+    @State private var searching = false
+    @State private var searchStart = ""
     private var mutedChats: Set<String> { model.mutedChats }
-    @State private var pinnedChats = ChatPlacement.pinned()
-    @State private var archivedChats = ChatPlacement.archived()
+    @State private var pinnedChats: Set<String> = []
+    @State private var archivedChats: Set<String> = []
+    @Environment(\.chatPlacementDefaults) private var placementDefaults
     @State private var showingArchived = false
-    @State private var deleting: ChatSummary?
+    @State private var showingRequests = false
     @State private var showingCamera = false
     /// Capture destination chat IDs when starting from a row or menu, and pending compose media.
     @State private var pendingCameraRecipients: [String] = []
     /// Who they were when the camera opened.
     @State private var pendingCameraPeople: [String: String] = [:]
-    @State private var composePayload: OnceComposePayload?
+    /// The media with who it's for, so the sheet can't open holding an older choice.
+    @State private var capture: OnceCapture?
     @State private var showingOnceLibrary = false
     @State private var makingGroup = false
     @State private var makingChannel = false
     @State private var showingBlocked = false
     @State private var fixingBackup = false
-    @State private var showingPrivacy = false
+    @State private var showingSettings = false
+    @State private var highlightedRequestID: String?
 
     private let onOpenAccount: (() -> Void)?
 
@@ -46,6 +66,9 @@ public struct MessagesHomeView: View {
 
     public var body: some View {
         let theme = Theme.current
+        #if DEBUG && os(iOS)
+        let sampleLibrary = model.skipsAutomaticLoad && DebugSampleAssets.isSample ? SampleChatPhotos.shared : nil
+        #endif
         NavigationStack {
             // The header sits above the content, not over it, so one backdrop runs behind both without a seam (2026-12-02).
             VStack(spacing: 0) {
@@ -53,7 +76,8 @@ public struct MessagesHomeView: View {
                 content
             }
                 .background(Backdrop())
-                .edgeSwipeBack(onClose)
+                .edgeSwipeBack(onClose, closesModule: true)
+                .clearsBottomBar()
                 .navigationTitle("Messages")
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -61,15 +85,43 @@ public struct MessagesHomeView: View {
                 // Messages draws its own header (redesign, 2026-11-17).
                 .toolbar(.hidden, for: .navigationBar)
                 #endif
+                .navigationDestination(isPresented: $showingQueue) {
+                    MessageOutbox(outbox: .shared, close: { showingQueue = false })
+                        .clearsBottomBar()
+                }
+                .navigationDestination(isPresented: $showingRequests) {
+                    MessageRequestsView(model: model, highlighted: highlightedRequestID)
+                        .clearsBottomBar()
+                }
+                .navigationDestination(isPresented: $searching) {
+                    MessageSearchView(model: model, query: searchStart) { opened = $0 }
+                        .clearsBottomBar()
+                }
+                #if DEBUG
+                .navigationDestination(item: $model.sampleDestination) { target in
+                    MessageSampleDestination(page: target) { model.sampleDestination = nil }
+                }
+                #endif
                 .navigationDestination(item: $opened) { id in
                     ChatScreen(messages: model, chatID: id, onOpenAccount: onOpenAccount)
+                        .clearsBottomBar()
                 }
         }
         .tint(theme.accent.color)
+        #if DEBUG && os(iOS)
+        .transformEnvironment(\.photoChooser) { library in
+            if let sampleLibrary { library = sampleLibrary }
+        }
+        #endif
+        .onHomeShortcut(.newMessage, ready: model.phase == .ready) { composing = true }
+        .onHomeShortcut(.searchMessages, ready: model.phase == .ready) { searching = true }
         .sheet(isPresented: $composing) {
             NewMessageView(model: model) { chat in
                 composing = false
-                if let chat { opened = chat }
+                if let chat {
+                    model.onManualNavigation?()
+                    opened = chat
+                }
             }
         }
         #if os(iOS)
@@ -77,8 +129,8 @@ public struct MessagesHomeView: View {
             CameraPicker(longestVideo: VideoPrep.onceLongest, place: VideoFiles.take) { result in
                 showingCamera = false
                 switch result {
-                case .photo(let data): composePayload = .photo(data: data)
-                case .video(let url): composePayload = .video(url: url)
+                case .photo(let data): compose(.photo(data: data))
+                case .video(let url): compose(.video(url: url))
                 case nil: pendingCameraRecipients = []
                 }
             }
@@ -88,49 +140,51 @@ public struct MessagesHomeView: View {
         .photoChooser(isPresented: $showingOnceLibrary, kinds: .photosAndVideos) { media in
             switch media.first {
             case .photo(let data, _)?:
-                composePayload = .photo(data: data)
+                compose(.photo(data: data))
             case .video(let url)?:
-                composePayload = .video(url: url)
+                compose(.video(url: url))
             case nil:
                 pendingCameraRecipients = []
             }
         }
         #if os(iOS)
-        .fullScreenCover(item: $composePayload) { payload in
+        .fullScreenCover(item: $capture) { capture in
             OnceComposeSheet(
-                payload: payload,
+                payload: capture.payload,
                 messages: model,
-                recipients: pendingCameraRecipients,
-                people: pendingCameraPeople,
+                recipients: capture.recipients,
+                people: capture.people,
                 onSent: { sentChats in
-                    composePayload = nil
+                    self.capture = nil
                     pendingCameraRecipients = []
                     if sentChats.count == 1, let first = sentChats.first {
+                        model.onManualNavigation?()
                         opened = first
                     }
                 },
                 onCancel: {
-                    composePayload = nil
+                    self.capture = nil
                     pendingCameraRecipients = []
                 }
             )
         }
         #else
-        .sheet(item: $composePayload) { payload in
+        .sheet(item: $capture) { capture in
             OnceComposeSheet(
-                payload: payload,
+                payload: capture.payload,
                 messages: model,
-                recipients: pendingCameraRecipients,
-                people: pendingCameraPeople,
+                recipients: capture.recipients,
+                people: capture.people,
                 onSent: { sentChats in
-                    composePayload = nil
+                    self.capture = nil
                     pendingCameraRecipients = []
                     if sentChats.count == 1, let first = sentChats.first {
+                        model.onManualNavigation?()
                         opened = first
                     }
                 },
                 onCancel: {
-                    composePayload = nil
+                    self.capture = nil
                     pendingCameraRecipients = []
                 }
             )
@@ -140,13 +194,19 @@ public struct MessagesHomeView: View {
         .sheet(isPresented: $makingGroup) {
             NewGroupView(model: model) { chat in
                 makingGroup = false
-                if let chat { opened = chat }
+                if let chat {
+                    model.onManualNavigation?()
+                    opened = chat
+                }
             }
         }
         .sheet(isPresented: $makingChannel) {
             NewChannelView(model: model) { chat in
                 makingChannel = false
-                if let chat { opened = chat }
+                if let chat {
+                    model.onManualNavigation?()
+                    opened = chat
+                }
             }
         }
         .sheet(isPresented: $fixingBackup) {
@@ -155,12 +215,35 @@ public struct MessagesHomeView: View {
         .sheet(isPresented: $showingBlocked) {
             if let list = model.blockList { BlockedPeopleSheet(list) { showingBlocked = false } }
         }
-        .sheet(isPresented: $showingPrivacy) {
-            MessagePrivacyView(model: model) { showingPrivacy = false }
+        .sheet(isPresented: $showingSettings) {
+            MessageSettingsView(model: model, onBlocked: { leaveSettings { showingBlocked = true } },
+                                onBackup: { leaveSettings(fixBackup) }, onDone: { showingSettings = false })
+                .presentationDetents([.fraction(0.8), .large])
+                .presentationDragIndicator(.visible)
         }
         .task { await model.connect() }
         .onAppear(perform: openRequested)
+        #if DEBUG
+        .sheet(isPresented: $sharingContactPicture) {
+            shareSample?({ sharingContactPicture = false })
+        }
+        .task(id: model.phase == .ready) {
+            guard model.phase == .ready, model.skipsAutomaticLoad else { return }
+            // Let the list finish its opening transition before a sheet captures its backdrop.
+            if DebugSampleAssets.page == "settings" || DebugSampleAssets.page == "blocked" {
+                try? await Task.sleep(for: .milliseconds(450))
+            }
+            if !Task.isCancelled { openSamplePage() }
+        }
+        #endif
         .onChange(of: model.requestedChat) { openRequested() }
+        .onChange(of: model.requestedRequestID, initial: true) { _, id in
+            guard let id else { return }
+            opened = nil
+            searching = false
+            showingRequests = true
+            highlightedRequestID = id
+        }
         .onChange(of: opened, initial: true) { model.openedChat = opened }
         .task(id: model.notice) {
             guard model.notice != nil else { return }
@@ -169,10 +252,62 @@ public struct MessagesHomeView: View {
         }
     }
 
+    #if DEBUG
+    /// Opens the page a sample picture asks for.
+    private func openSamplePage() {
+        guard model.skipsAutomaticLoad, let page = DebugSampleAssets.page else { return }
+        DebugSampleAssets.page = nil
+        if let target = pictureLaunch.take(page, sample: model.isPicture) {
+            switch target {
+            case .newmsg: composing = true
+            case .newchannel: makingChannel = true
+            case .camera:
+                pendingCameraRecipients = ["sample-dana"]
+                if let data = DebugSampleAssets.picture(MessagePicture.scene) { compose(.photo(data: data)) }
+            case .sharecard: sharingContactPicture = true
+            case .outbox, .sharedList: model.sampleDestination = target
+            case .broadcast, .thread, .disappear, .leavechat, .pcard, .openonce:
+                DebugSampleAssets.page = page
+                opened = target.room
+            }
+            return
+        }
+        switch page {
+        case "requests": showingRequests = true
+        case "search":
+            searchStart = "stove"
+            searching = true
+        case "settings": showingSettings = true
+        case "blocked": showingBlocked = true
+        case "chat", "chatinfo", "voice", "attach", "attached", "pins", "report":
+            DebugSampleAssets.page = page
+            opened = page == "chatinfo" ? "sample-bookclub" : "sample-dana"
+        default: break
+        }
+    }
+    #endif
+
+    /// Settings closes before the next sheet opens, because only one can be up.
+    private func leaveSettings(_ next: @escaping () -> Void) {
+        showingSettings = false
+        Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            next()
+        }
+    }
+
+    private func fixBackup() {
+        switch model.keys {
+        case .needsRecoveryKey, .canRestore: onOpenAccount?()
+        case .failed: Task { await model.settleKeys() }
+        default: fixingBackup = true
+        }
+    }
+
     @ViewBuilder private var content: some View {
         switch model.phase {
         case .idle, .loading:
-            LoadingCard("Messages", status: "Getting your messages", detail: "Your messages here are end-to-end encrypted.")
+            SkeletonList(rows: 6)
                 .statePage()
         case .failed(let reason):
             ProblemCard("Messages couldn't open", systemImage: "exclamationmark.bubble", detail: reason) {
@@ -192,7 +327,8 @@ public struct MessagesHomeView: View {
         return false
     }
 
-    /// One chat row with its swipes (approved mockup, item 8): right to pin; left to mute, archive or delete.
+    /// One chat row with its swipes (C2 / MSG-34): right to pin; left to archive or delete.
+    /// Hold menu carries every action including mute (C3).
     private func swipeableRow(_ chat: ChatSummary, position: GlassGroupPosition) -> some View {
         let theme = Theme.current
         let isMuted = mutedChats.contains(chat.id)
@@ -202,28 +338,63 @@ public struct MessagesHomeView: View {
             chat: chat,
             messages: model,
             inCard: true,
-            onOpen: { opened = chat.id },
-            onCamera: chat.isChannel ? nil : { startCapture(to: [chat.id]) }
+            isPinned: isPinned,
+            isMuted: isMuted,
+            onOpen: {
+                model.onManualNavigation?()
+                opened = chat.id
+            }
         )
+        .overlay(alignment: .bottom) {
+            if position == .first || position == .middle { RowLine().offset(y: Space.s1) }
+        }
         .glassGroupRow(position)
-        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+        .contextMenu {
+            Button(chat.unread > 0 ? "Read" : "Unread", systemImage: chat.unread > 0 ? "envelope.open" : "envelope.badge") {
+                Task { await model.setRead(chat, read: chat.unread > 0, defaults: placementDefaults) }
+            }
             Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") {
-                ChatPlacement.setPinned(chat.id, !isPinned)
-                pinnedChats = ChatPlacement.pinned()
-                archivedChats = ChatPlacement.archived()
+                model.setRoomPinned(chat.id, !isPinned, defaults: placementDefaults)
+                pinnedChats = model.pinnedRooms(placementDefaults)
+                archivedChats = ChatPlacement.archived(placementDefaults)
+            }
+            if !chat.isChannel {
+                Button("Send open-once photo or video", systemImage: "camera") { startCapture(to: [chat.id]) }
+            }
+            Button(isMuted ? "Unmute" : "Mute", systemImage: isMuted ? "bell" : "bell.slash") {
+                Task { await model.setMuted(chat.id, !isMuted) }
+            }
+            Button(isArchived ? "Unarchive" : "Archive", systemImage: isArchived ? "tray.and.arrow.up" : "archivebox") {
+                ChatPlacement.setArchived(chat.id, !isArchived, placementDefaults)
+                archivedChats = ChatPlacement.archived(placementDefaults)
+                pinnedChats = model.pinnedRooms(placementDefaults)
+            }
+            Divider()
+            Button("Delete", systemImage: "trash", role: .destructive) {
+                Haptics.play(.toggle)
+                model.scheduleDeleteChat(chat, defaults: placementDefaults)
+            }
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button(chat.unread > 0 ? "Read" : "Unread", systemImage: chat.unread > 0 ? "envelope.open" : "envelope.badge") {
+                Task { await model.setRead(chat, read: chat.unread > 0, defaults: placementDefaults) }
+            }
+            Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") {
+                model.setRoomPinned(chat.id, !isPinned, defaults: placementDefaults)
+                pinnedChats = model.pinnedRooms(placementDefaults)
+                archivedChats = ChatPlacement.archived(placementDefaults)
             }
             .tint(theme.accent.color)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button("Delete", systemImage: "trash", role: .destructive) { deleting = chat }
-            Button(isArchived ? "Unarchive" : "Archive", systemImage: isArchived ? "tray.and.arrow.up" : "archivebox") {
-                ChatPlacement.setArchived(chat.id, !isArchived)
-                archivedChats = ChatPlacement.archived()
-                pinnedChats = ChatPlacement.pinned()
+            Button("Delete", systemImage: "trash", role: .destructive) {
+                Haptics.play(.toggle)
+                model.scheduleDeleteChat(chat, defaults: placementDefaults)
             }
-            .tint(theme.textSecondary.color)
-            Button(isMuted ? "Unmute" : "Mute", systemImage: isMuted ? "bell" : "bell.slash") {
-                Task { await model.setMuted(chat.id, !isMuted) }
+            Button(isArchived ? "Unarchive" : "Archive", systemImage: isArchived ? "tray.and.arrow.up" : "archivebox") {
+                ChatPlacement.setArchived(chat.id, !isArchived, placementDefaults)
+                archivedChats = ChatPlacement.archived(placementDefaults)
+                pinnedChats = model.pinnedRooms(placementDefaults)
             }
             .tint(theme.textSecondary.color)
         }
@@ -231,166 +402,178 @@ public struct MessagesHomeView: View {
 
     private var list: some View {
         let theme = Theme.current
-        let arranged = ChatPlacement.arrange(model.filtered(query), pinned: pinnedChats, archived: archivedChats, muted: mutedChats)
-        let chats = arranged.main
+        let visibleChats = model.filtered("")
+        let arranged = ChatPlacement.arrange(visibleChats, pinned: pinnedChats, archived: archivedChats, muted: mutedChats)
+        let chats = model.listOrder(arranged.main)
+        let requestCount = model.requests.count + model.messageRequests.count
         return List {
-            VStack(alignment: .leading, spacing: Space.s3) {
-                if model.connection == .offline {
-                    StateBanner("You're offline", detail: "Earlier messages still open, and new ones send when you're back.")
-                }
-                if let notice = model.notice {
-                    Banner(text: notice)
-                }
-                if model.keys == .doesntOpen {
-                    BackupPausedCard { fixingBackup = true }
-                } else if model.keys != .backedUp, let summary = model.keys.summary {
-                    VStack(alignment: .leading, spacing: Space.s3) {
-                        Text(summary)
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.textPrimary.color)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if model.keys == .needsRecoveryKey, let onOpenAccount {
-                            // A raised pill, so it reads as something to tap rather than a heading.
-                            HeaderPill("Set up your recovery key", systemImage: "key", action: onOpenAccount)
-                        } else if model.keys == .canRestore, let onOpenAccount {
-                            HeaderPill(LockedMessage.restoreLabel, systemImage: "key", action: onOpenAccount)
-                        }
-                        if backupCheckFailed {
-                            HeaderPill("Try the history backup again", systemImage: "arrow.clockwise") {
-                                Task { await model.settleKeys() }
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    if isOffline || model.connection == .offline {
+                        OfflineLine()
+                    }
+                    if model.refreshFailed {
+                        FailedRefreshCard(hasSaved: !model.chats.isEmpty || requestCount > 0) { Task { await model.connect() } }
+                    }
+                    if let pending = model.undoDeleteChatInfo {
+                        HStack(spacing: Space.s3) {
+                            Text("Deleted “\(pending.title)”. Only goes for you.")
+                                .font(Typeface.callout)
+                                .foregroundStyle(theme.textPrimary.color)
+                            Spacer(minLength: 0)
+                            HeaderPill("Undo", isProminent: true) {
+                                model.undoDeleteChat(pending.id)
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .itemCard()
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .itemCard()
-                }
-                if !composing {
-                    RequestOffer(model: model)
-                }
-                SearchBox("Search messages", text: $query)
-                if (!model.requests.isEmpty || !model.messageRequests.isEmpty) && query.isEmpty {
-                    SectionTitle("Requests")
-                    ForEach(model.messageRequests) { request in
-                        MessageRequestRow(request: request, model: model)
+                    if let notice = model.notice {
+                        Banner(text: notice)
                     }
-                    ForEach(model.requests) { request in
-                        RequestRow(request: request, model: model)
+                    if model.keys == .doesntOpen {
+                        BackupPausedCard { fixingBackup = true }
+                    } else if model.keys != .backedUp, let summary = model.keys.summary {
+                        VStack(alignment: .leading, spacing: Space.s3) {
+                            Text(summary)
+                                .font(Typeface.callout)
+                                .foregroundStyle(theme.textPrimary.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if model.keys == .needsRecoveryKey, let onOpenAccount {
+                                // A raised pill, so it reads as something to tap rather than a heading.
+                                HeaderPill("Recovery key", systemImage: "key", action: onOpenAccount)
+                            } else if model.keys == .canRestore, let onOpenAccount {
+                                HeaderPill(LockedMessage.restoreLabel, systemImage: "key", action: onOpenAccount)
+                            }
+                            if backupCheckFailed {
+                                HeaderPill("Try the history backup again", systemImage: "arrow.clockwise") {
+                                    Task { await model.settleKeys() }
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .itemCard()
                     }
-                    SectionTitle("Chats")
+                    if !composing {
+                        RequestOffer(model: model)
+                    }
+                    if model.showsListSearch {
+                        SearchBoxButton("Search") {
+                            searchStart = ""
+                            searching = true
+                        }
+                    }
                 }
-                if model.chats.isEmpty {
-                    MessagesStateView(
-                        systemImage: "bubble.left.and.bubble.right",
-                        title: model.connection == .offline ? "No conversations stored here" : "No conversations yet",
-                        detail: model.connection == .offline
-                            ? "When you're back online, your conversations can load again."
-                            : "",
-                        action: .init(label: "New message") { composing = true }
-                    )
-                    .frame(minHeight: Space.s8 * 5)
-                } else if chats.isEmpty {
-                    Text("Nothing matches “\(query)”.")
-                        .font(Typeface.body)
+                .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+
+                if requestCount > 0 {
+                    Button {
+                        highlightedRequestID = nil
+                        showingRequests = true
+                    } label: {
+                        HStack(spacing: Space.s4) {
+                            Image(systemName: "person")
+                                .foregroundStyle(theme.plum.color)
+                                .accessibilityHidden(true)
+                            Text(requestCount == 1 ? "1 message request" : "\(requestCount) message requests")
+                                .font(Typeface.tileRow.weight(.semibold))
+                                .foregroundStyle(theme.textPrimary.color)
+                            Spacer(minLength: 0)
+                            Chevron()
+                        }
+                        .padding(.horizontal, Space.s4)
+                        .padding(.vertical, Space.s3)
+                        .frame(maxWidth: .infinity, minHeight: Space.s8, alignment: .leading)
+                        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+                    }
+                    .buttonStyle(SoftPress())
+                    .listRowInsets(EdgeInsets(top: Space.s1, leading: Space.s4, bottom: Space.s3, trailing: Space.s4))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                }
+
+                if chats.isEmpty && arranged.archived.isEmpty && !model.refreshFailed {
+                    let offline = isOffline || model.connection == .offline
+                    EmptyCard(offline ? "No messages saved here" : "No messages yet", systemImage: "bubble.left",
+                              detail: offline ? "When you're back online, your messages can load again." : nil,
+                              verticalPadding: Space.s8) {
+                        HeaderPill("Message someone", isProminent: true) { composing = true }
+                    }
+                    .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s3, trailing: Space.s4))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                }
+
+                ForEach(Array(chats.enumerated()), id: \.element.id) { index, chat in
+                    swipeableRow(chat, position: GlassGroupPosition(index: index, count: chats.count))
+                }
+
+                if !arranged.archived.isEmpty {
+                    Button {
+                        showingArchived.toggle()
+                    } label: {
+                        HStack(spacing: Space.s2) {
+                            Image(systemName: "archivebox").accessibilityHidden(true)
+                            Text("Archived").font(Typeface.body)
+                            Spacer()
+                            Text("\(arranged.archived.count)").font(Typeface.caption).monospacedDigit()
+                            Image(systemName: showingArchived ? "chevron.up" : "chevron.down")
+                                .font(Typeface.caption).accessibilityHidden(true)
+                        }
                         .foregroundStyle(theme.textSecondary.color)
-                        .padding(.top, Space.s4)
-                }
-            }
-            .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s4, bottom: Space.s3, trailing: Space.s4))
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-
-            ForEach(Array(chats.enumerated()), id: \.element.id) { index, chat in
-                swipeableRow(chat, position: GlassGroupPosition(index: index, count: chats.count))
-            }
-
-            if !arranged.archived.isEmpty {
-                Button {
-                    showingArchived.toggle()
-                } label: {
-                    HStack(spacing: Space.s2) {
-                        Image(systemName: "archivebox").accessibilityHidden(true)
-                        Text("Archived").font(Typeface.body)
-                        Spacer()
-                        Text("\(arranged.archived.count)").font(Typeface.caption).monospacedDigit()
-                        Image(systemName: showingArchived ? "chevron.up" : "chevron.down")
-                            .font(Typeface.caption).accessibilityHidden(true)
+                        .frame(minHeight: Space.s7)
+                        .contentShape(Rectangle())
                     }
-                    .foregroundStyle(theme.textSecondary.color)
-                    .frame(minHeight: Space.s7)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Archived, \(arranged.archived.count)")
-                .accessibilityHint(showingArchived ? "Hides archived chats" : "Shows archived chats")
-                .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s5, bottom: Space.s1, trailing: Space.s5))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Archived, \(arranged.archived.count)")
+                    .accessibilityHint(showingArchived ? "Hides archived chats" : "Shows archived chats")
+                    .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s5, bottom: Space.s1, trailing: Space.s5))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
 
-                if showingArchived {
-                    ForEach(Array(arranged.archived.enumerated()), id: \.element.id) { index, chat in
-                        swipeableRow(chat, position: GlassGroupPosition(index: index, count: arranged.archived.count))
+                    if showingArchived {
+                        ForEach(Array(arranged.archived.enumerated()), id: \.element.id) { index, chat in
+                            swipeableRow(chat, position: GlassGroupPosition(index: index, count: arranged.archived.count))
+                        }
                     }
                 }
-            }
 
-            // Group names and photos aren't encrypted, so this says messages, not everything.
-            Label("Messages are end-to-end encrypted", systemImage: "lock.fill")
-                .labelStyle(.snug)
-                .font(Typeface.micro)
-                .foregroundStyle(theme.textPrimary.color)
-                .padding(.horizontal, Space.s3)
-                .padding(.vertical, Space.s1)
-                .frame(minHeight: Space.s5)
-                .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
-                .frame(maxWidth: .infinity)
-                .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s4, bottom: Space.s3, trailing: Space.s4))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .topScrollFade()
-        .confirmationDialog(
-            deleting.map { "Delete \($0.title)?" } ?? "",
-            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-            titleVisibility: .visible,
-            presenting: deleting
-        ) { chat in
-            Button("Delete", role: .destructive) {
-                Task {
-                    if await model.leave(chat.id) {
-                        ChatPlacement.setPinned(chat.id, false)
-                        ChatPlacement.setArchived(chat.id, false)
-                    }
-                }
             }
-            Button("Cancel", role: .cancel) {}
-        } message: { chat in
-            Text("You'll leave this chat and it goes from your list.")
-        }
-        .environment(\.defaultMinListRowHeight, 0)
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
-            let pinned = ChatPlacement.pinned()
-            if pinnedChats != pinned { pinnedChats = pinned }
-            let archived = ChatPlacement.archived()
-            if archivedChats != archived { archivedChats = archived }
-        }
-        .motion(Motion.snappy, value: model.requests)
-        .motion(Motion.snappy, value: model.messageRequests)
-        .motion(Motion.snappy, value: model.connection)
+            .listStyle(.plain)
+            .contentMargins(.bottom, Self.listEndMargin, for: .scrollContent)
+            .clippedAboveBar()
+            .scrollContentBackground(.hidden)
+            .topScrollFade()
+            .environment(\.defaultMinListRowHeight, 0)
+            .onAppear {
+                pinnedChats = model.pinnedRooms(placementDefaults)
+                archivedChats = ChatPlacement.archived(placementDefaults)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+                let pinned = model.pinnedRooms(placementDefaults)
+                if pinnedChats != pinned { pinnedChats = pinned }
+                let archived = ChatPlacement.archived(placementDefaults)
+                if archivedChats != archived { archivedChats = archived }
+            }
+            .motion(Motion.snappy, value: model.requests)
+            .motion(Motion.snappy, value: model.messageRequests)
+            .motion(Motion.snappy, value: model.connection)
     }
 
-    /// As on the glass canvas: back, "Messages" in the middle, then More (settings, camera, Ask) and New.
+    /// The list keeps New and More beside the left-aligned title.
     private var header: some View {
         let ready = model.phase == .ready
-        return ModuleHeader("Messages", onBack: onClose) {
+        return HStack(spacing: Space.s2) {
+            Text("Messages").font(Typeface.display).lineLimit(1).minimumScaleFactor(0.45).accessibilityAddTraits(.isHeader)
+            Spacer()
             if ready {
-                settingsMenu
-                HeaderMenu("New", systemImage: "square.and.pencil") {
+                HeaderMenu("New", systemImage: "plus") {
                     Button("New message", systemImage: "square.and.pencil") { composing = true }
                     Button("New group", systemImage: "person.3") { makingGroup = true }
                     Button("New broadcast channel", systemImage: "megaphone") { makingChannel = true }
                 }
+                settingsMenu
             }
         }
         .padding(.horizontal, Space.s4)
@@ -398,9 +581,19 @@ public struct MessagesHomeView: View {
         .padding(.bottom, Space.s1)
     }
 
+    private func compose(_ payload: OnceComposePayload) {
+        capture = OnceCapture(payload: payload, recipients: pendingCameraRecipients, people: pendingCameraPeople)
+    }
+
     private func startCapture(to recipients: [String]) {
         pendingCameraRecipients = recipients
         pendingCameraPeople = model.people(in: recipients)
+        #if DEBUG && targetEnvironment(simulator)
+        if model.isPicture, let data = DebugSampleAssets.picture(MessagePicture.scene) {
+            compose(.photo(data: data))
+            return
+        }
+        #endif
         #if os(iOS)
         if CameraPicker.isAvailable {
             showingCamera = true
@@ -415,38 +608,55 @@ public struct MessagesHomeView: View {
             AskTotalityMenuButton(context: AIAskContext(module: .messages))
             Divider()
             #if os(iOS)
-            if CameraPicker.isAvailable && model.chats.contains(where: { !$0.isChannel }) {
+            if (CameraPicker.isAvailable || model.isPicture) && model.chats.contains(where: { !$0.isChannel }) {
                 Button("Camera", systemImage: "camera") { startCapture(to: []) }
             }
             #endif
-            Button("Who can message me", systemImage: "person.crop.circle.badge.checkmark") { showingPrivacy = true }
-            Button("Blocked people", systemImage: "hand.raised") { showingBlocked = true }
-            // Each person's own, so there's nothing to change until they're connected.
-            if model.userID != nil {
-                Toggle("Send read receipts and typing", isOn: Binding(
-                    get: { model.shareReadAndTyping }, set: { model.setShareReadAndTyping($0) }
-                ))
-                Picker("New chats disappear", selection: Binding(
-                    get: { model.newChatsDisappear }, set: { model.setNewChatsDisappear($0) }
-                )) {
-                    ForEach(Disappearing.allCases) { Text($0.label).tag($0) }
-                }
-                .pickerStyle(.menu)
+            Button("Waiting to send", systemImage: "clock") {
+                #if DEBUG
+                if model.isPicture { model.sampleDestination = .outbox; return }
+                #endif
+                showingQueue = true
             }
-            if model.keys == .backedUp {
-                Section {
-                    Label("History backed up, this device verified", systemImage: "checkmark.shield")
-                }
-            }
+            Button("Message settings", systemImage: "gearshape") { showingSettings = true }
         }
     }
 }
 
-private struct ChatRow: View {
+/// A chat's face in a row: the person, or an icon for a group, a channel or a group's own channel.
+struct ChatFace: View {
+    let chat: ChatSummary?
+    let title: String
+    let messages: MessagesModel
+
+    var body: some View {
+        let theme = Theme.current
+        if let person = chat?.otherPerson {
+            PersonFace(photo: messages.people.profile(ofMatrixID: person)?.photo, name: title)
+        } else if let chat, chat.isChannel {
+            TileIconSquare("speaker.wave.2", color: theme.gold.color).accessibilityLabel("Broadcast channel")
+        } else if let chat, chat.isGroup {
+            if chat.photo == nil {
+                TileIconSquare("person.2", color: theme.plum.color).accessibilityLabel("Group chat")
+            } else {
+                GroupAvatar(title: chat.title, location: chat.photo, messages: messages)
+            }
+        } else if chat == nil {
+            TileIconSquare("number", color: theme.textSecondary.color)
+        } else {
+            PersonFace(photo: nil, name: title)
+        }
+    }
+}
+
+struct ChatRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let chat: ChatSummary
     let messages: MessagesModel
     /// Inside the chat list's one card, a row has no card of its own.
     var inCard = false
+    var isPinned = false
+    var isMuted = false
     var onOpen: (() -> Void)? = nil
     var onCamera: (() -> Void)? = nil
 
@@ -455,30 +665,37 @@ private struct ChatRow: View {
         let unread = chat.unread > 0
         let title = self.title
         HStack(spacing: Space.s3) {
-            let mainContent = HStack(spacing: Space.s3) {
-                if let person = chat.otherPerson {
-                    PersonFace(photo: messages.people.profile(ofMatrixID: person)?.photo, name: title)
-                } else if chat.isChannel {
-                    // On a round glass avatar like every other conversation.
-                    Image(systemName: "megaphone.fill")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .fixedIcon()
-                        .frame(width: Space.s7, height: Space.s7)
-                        .neumorphic(.raised, in: Circle())
-                        .accessibilityLabel("Broadcast channel")
-                } else {
-                    GroupAvatar(title: chat.title, location: chat.photo, messages: messages)
-                }
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s1))
+                : AnyLayout(HStackLayout(spacing: Space.s3))
+            let mainContent = layout {
+                ChatFace(chat: chat, title: title, messages: messages)
                 VStack(alignment: .leading, spacing: Space.hairline + Space.hairline) {
                     Text(title)
-                        .font(unread || chat.lastOnce?.isNew == true ? Typeface.tileRow.weight(.medium) : Typeface.tileRow)
+                        .font(Typeface.tileRow.weight(.semibold))
                         .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     statusLine()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if let time = chat.lastActivity {
+                if isPinned {
+                    Image(systemName: "pin")
+                        .font(Typeface.micro)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .accessibilityLabel("Pinned")
+                }
+                if isMuted {
+                    Image(systemName: "bell.slash")
+                        .font(Typeface.micro)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .accessibilityLabel("Muted")
+                }
+                if inCard, messages.draftPreviews[chat.id] != nil {
+                    Image(systemName: "square.and.pencil")
+                        .font(Typeface.tileDetail)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .accessibilityLabel("Draft")
+                } else if let time = chat.lastActivity {
                     Text(MessagesTime.short(time))
                         .font(Typeface.tileDetail)
                         .foregroundStyle(theme.textSecondary.color)
@@ -521,28 +738,36 @@ private struct ChatRow: View {
             }
         }
         .padding(.horizontal, inCard ? 0 : Space.s3)
-        .padding(.vertical, inCard ? Space.s1 + Space.s1 / 2 : Space.s3)
+        .padding(.vertical, inCard ? Space.s1 / 2 : Space.s3)
         .modifier(OwnCard(isOn: !inCard))
+        .task(id: messages.phase == .ready) {
+            if inCard, messages.phase == .ready { await messages.loadDraftPreview(chat.id) }
+        }
     }
 
     @ViewBuilder
     private func statusLine() -> some View {
         let theme = Theme.current
-        if let lastOnce = chat.lastOnce {
+        if inCard, let draft = messages.draftPreviews[chat.id] {
+            Text("Draft: \(draft)")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+        } else if let lastOnce = chat.lastOnce {
             HStack(spacing: Space.s2) {
                 OnceMarkIcon(lastOnce: lastOnce.kind)
                     .foregroundStyle(lastOnce.isNew ? theme.accent.color : theme.textSecondary.color)
                 Text(lastOnce.label)
                     .font(lastOnce.isNew ? Typeface.caption.weight(.medium) : Typeface.caption)
                     .foregroundStyle(lastOnce.isNew ? theme.textPrimary.color : theme.textSecondary.color)
-                    .lineLimit(1)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             }
         } else {
             // An unread message can take a moment to be opened, so the chat is never called empty meanwhile.
             Text(chat.lastLine ?? (chat.unread > 0 ? "New message" : "No messages yet"))
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .lineLimit(1)
+                .font(chat.unread > 0 ? Typeface.caption.weight(.medium) : Typeface.caption)
+                .foregroundStyle(chat.unread > 0 ? theme.textPrimary.color : theme.textSecondary.color)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
         }
     }
 
@@ -562,55 +787,6 @@ private struct OwnCard: ViewModifier {
         } else {
             content
         }
-    }
-}
-
-private struct RequestRow: View {
-    let request: ChatSummary
-    let model: MessagesModel
-    @State private var confirmingBlock = false
-
-    var body: some View {
-        let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(spacing: Space.s3) {
-                Initial(name: request.title)
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    // A group or channel invite's title already says what it is and who from.
-                    Text(request.isGroup ? request.title : "@\(request.title)")
-                        .font(Typeface.headline)
-                        .foregroundStyle(theme.textPrimary.color)
-                    Text(request.isChannel
-                        ? "Invited you to follow a broadcast channel. They can't see anything about you until you accept."
-                        : "Wants to message you. They can't see anything about you until you accept.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-            }
-            HStack(spacing: Space.s2) {
-                HeaderPill("Accept", isProminent: true) { Task { await model.accept(request) } }
-                HeaderPill("Delete") { Task { await model.decline(request) } }
-                HeaderPill("Block", isDestructive: true) { confirmingBlock = true }
-            }
-        }
-        .padding(Space.s4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
-        .confirmationDialog("Block @\(request.title)?", isPresented: $confirmingBlock, titleVisibility: .visible) {
-            Button("Block", role: .destructive) { Task { await model.block(request) } }
-        } message: {
-            Text("Their request is deleted, and nothing from them reaches you in Social, Messages or Mail. They aren't told.")
-        }
-    }
-}
-
-private struct SectionTitle: View {
-    let text: String
-    init(_ text: String) { self.text = text }
-
-    var body: some View {
-        SectionLabel(text)
-            .padding(.top, Space.s2)
     }
 }
 
@@ -697,4 +873,25 @@ struct NewGroupView: View {
             }
         }
     }
+}
+
+extension MessagesModel {
+    var showsListSearch: Bool { !chats.isEmpty || !requests.isEmpty || !messageRequests.isEmpty || refreshFailed }
+
+    func listOrder(_ arranged: [ChatSummary]) -> [ChatSummary] {
+        #if DEBUG
+        // The picture shows the unread conversation above the pinned one.
+        if skipsAutomaticLoad, !samplePins.isEmpty {
+            return arranged.filter { $0.unread > 0 } + arranged.filter { $0.unread == 0 }
+        }
+        #endif
+        return arranged
+    }
+}
+
+struct OnceCapture: Identifiable {
+    let payload: OnceComposePayload
+    let recipients: [String]
+    let people: [String: String]
+    var id: OnceComposePayload.ID { payload.id }
 }

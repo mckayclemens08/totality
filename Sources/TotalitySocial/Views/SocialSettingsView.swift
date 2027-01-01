@@ -13,51 +13,53 @@ struct SocialSettingsView: View {
     @State private var editingCloseFriends = false
     @State private var showingRequests = false
     @State private var showingBlocked = false
+    @State private var showingBlockedGroups = false
+    @State private var blockedCount: Int?
     @AppStorage(LikeCountsPreference.key) private var hideEverywhere = false
+    @AppStorage(VideoPreload.mobileDataKey) private var preloadOnMobileData = true
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s2) {
-                    if model.onEditProfile != nil || onEditCover != nil {
-                        label("Profile")
-                        GlassGroup {
-                            if let edit = model.onEditProfile {
-                                row("Edit profile") { onClose(); edit() }
-                            }
-                            if let onEditCover {
-                                row("Cover photo") { onEditCover() }
-                            }
-                        }
-                    }
-
-                    label("Privacy")
                     GlassGroup {
-                        toggle("Private account", detail: "Only followers you approve see your public posts.",
-                               isOn: setting(\.privateAccount))
+                        toggle("Private account", detail: "You approve each follower", isOn: setting(\.privateAccount))
                         if model.settings.privateAccount {
                             row("Follow requests", value: "\(model.followRequests.count)") { showingRequests = true }
                         }
                     }
 
-                    label("People")
+                    label("Who can comment")
                     GlassGroup {
+                        ForEach(Reach.allCases) { reach in
+                            choice(reach, selected: model.settings.whoCanComment == reach) { setting(\.whoCanComment).wrappedValue = reach }
+                        }
+                    }
+                    if let excluded = model.settings.whoCanComment.cannotComment { note(excluded) }
+
+                    GlassGroup {
+                        reachMenu("Who can message you", choices: Reach.forMessages, selection: setting(\.whoCanMessage))
                         row("Close friends", value: "\(model.closeFriends.count)") { editingCloseFriends = true }
                             .disabled(model.privateReason != nil)
-                        if model.blockList != nil { row("Blocked people") { showingBlocked = true } }
+                        if model.blockList != nil { row("Blocked", value: blockedCount.map { "\($0)" }) { showingBlocked = true } }
+                        if PublicGroupsRouter.shared.directory != nil { row("Blocked groups", value: nil) { showingBlockedGroups = true } }
+                        toggle("Hide like counts", detail: "Others won't see the likes on your posts.", isOn: setting(\.hideLikeCounts))
+                        toggle("Hide likes everywhere", detail: "On this phone", isOn: $hideEverywhere)
                     }
+                    .padding(.top, Space.s3)
+                    if let excluded = model.settings.whoCanMessage.cannotMessage { note(excluded) }
 
-                    label("For you")
-                    GlassGroup { BlueskySettingsSection(model: model).padding(.vertical, Space.s2) }
-
-                    label("Interactions")
                     GlassGroup {
-                        reachMenu("Who can comment", choices: Reach.allCases, selection: setting(\.whoCanComment))
-                        reachMenu("Who can message you", choices: Reach.forMessages, selection: setting(\.whoCanMessage))
-                        toggle("Hide likes on my posts", detail: "Others won't see your like counts. You still will.",
-                               isOn: setting(\.hideLikeCounts))
-                        toggle("Hide likes everywhere", detail: "On this phone, no post shows its like count.", isOn: $hideEverywhere)
+                        Toggle(isOn: $preloadOnMobileData) {
+                            Text("Preload videos on mobile data").font(Typeface.tileRow).foregroundStyle(Theme.current.textPrimary.color)
+                        }
+                        .tint(Theme.current.accent.color)
+                        .frame(minHeight: Metric.headerButton)
                     }
+                    .padding(.top, Space.s3)
+
+                    GlassGroup { BlueskySettingsSection(model: model).padding(.vertical, Space.s2) }
+                        .padding(.top, Space.s3)
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.bottom, Space.s5)
@@ -65,8 +67,16 @@ struct SocialSettingsView: View {
             }
             .topScrollFade()
             .safeAreaInset(edge: .top, spacing: 0) {
-                ModuleHeader("Settings", backTitle: "Close", onBack: onClose) {
+                ModuleHeader("Privacy", backTitle: "Close", onBack: onClose) {
                     if saving { ProgressView().tint(Theme.current.textSecondary.color) }
+                    if model.onEditProfile != nil || onEditCover != nil {
+                        HeaderMenu("More", systemImage: "ellipsis") {
+                            if let edit = model.onEditProfile {
+                                Button("Edit profile", systemImage: "person.crop.circle") { onClose(); edit() }
+                            }
+                            if let onEditCover { Button("Cover photo", systemImage: "photo", action: onEditCover) }
+                        }
+                    }
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s2)
@@ -75,9 +85,16 @@ struct SocialSettingsView: View {
             .hidesNavigationBar()
             .noticeBanner(Binding(get: { model.notice }, set: { model.notice = $0 }))
         }
+        // Counted again when the list closes, so an unblock shows.
+        .task(id: showingBlocked) {
+            if !showingBlocked, let names = try? await model.blockList?.names() { blockedCount = names.count }
+        }
         .sheet(isPresented: $editingCloseFriends) { CloseFriendsView(model: model) { editingCloseFriends = false } }
         .sheet(isPresented: $showingBlocked) {
             if let list = model.blockList { BlockedPeopleSheet(list) { showingBlocked = false } }
+        }
+        .sheet(isPresented: $showingBlockedGroups) {
+            if let directory = PublicGroupsRouter.shared.directory { BlockedGroupsSheet(directory: directory) { showingBlockedGroups = false } }
         }
         .sheet(isPresented: $showingRequests) { FollowRequestsView(model: model) { showingRequests = false } }
     }
@@ -96,6 +113,28 @@ struct SocialSettingsView: View {
                 }
             }
         )
+    }
+
+    private func choice(_ reach: Reach, selected: Bool, action: @escaping () -> Void) -> some View {
+        let theme = Theme.current
+        return Button(action: action) {
+            HStack {
+                Text(reach.name).font(Typeface.tileRow).foregroundStyle(theme.textPrimary.color)
+                Spacer(minLength: Space.s2)
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(Typeface.headline)
+                    .foregroundStyle(selected ? theme.accent.color : theme.textTertiary.color)
+            }
+            .frame(minHeight: Metric.headerButton)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+            .padding(.horizontal, Space.s2)
     }
 
     private func label(_ text: String) -> some View {

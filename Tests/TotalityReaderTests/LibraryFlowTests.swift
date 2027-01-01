@@ -6,7 +6,7 @@ import TotalityCore
 import UniformTypeIdentifiers
 @testable import TotalityReader
 
-@Suite struct LibraryFlowTests {
+@Suite(ScratchFolder()) struct LibraryFlowTests {
     @Test func libraryPillsAndSearchKeepEveryLocalKindReachable() {
         #expect(ReaderFilter.libraryPills == [.all, .books, .docs, .articles, .shared])
         for filter in ReaderFilter.allCases {
@@ -17,6 +17,30 @@ import UniformTypeIdentifiers
         #expect(ReaderFilter.searchGroup(for: item("Web", mime: "text/html")) == .articles)
         #expect(ReaderFilter.searchGroup(for: item("Entry", kind: .journal)) == .journal)
         #expect(ReaderFilter.searchGroup(for: item("Other")) == .docs)
+    }
+
+    @MainActor @Test func frontPageMixesEverythingByLastOpenedAndShelvesOnlyBooks() throws {
+        let model = ReaderModel(vault: try newVault(), listen: ListenController(engine: FakeSpeechEngine()))
+        let folder = item("Trip", kind: .folder, at: 30)
+        let note = item("Packing", kind: .note, at: 40)
+        let book = item("Mountain", mime: ReadableText.epubMime, at: 10)
+        let unopened = item("Permit", mime: "application/pdf", at: 20)
+        let inside = item("Map", mime: "image/jpeg", at: 50, folder: folder.id)
+        model.library = ReaderLibrary(items: [book, unopened, note, inside], folders: [folder], opened: [
+            book.id: Date(timeIntervalSince1970: 60),
+            note.id: Date(timeIntervalSince1970: 40),
+        ])
+        #expect(model.frontEntries(sortedBy: .opened).map(\.title) == ["Mountain", "Packing", "Trip", "Permit"])
+        #expect(model.coverShelf.map(\.id) == [book.id])
+        #expect(model.rowDetail(of: folder, sortedBy: .opened, onFront: true) == "1 file")
+        #expect(model.rowDetail(of: book, sortedBy: .opened, onFront: true) == "Book · offline")
+        #expect(model.rowDetail(of: unopened, sortedBy: .opened, onFront: true) == "PDF")
+        #expect(model.rowDetail(of: inside, sortedBy: .opened, onFront: false) == "Image")
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        let nextDay = Date(timeIntervalSince1970: 86_400 + 40)
+        #expect(model.rowDetail(of: note, sortedBy: .opened, onFront: true, now: nextDay, calendar: utc) == "Doc · yesterday")
+        #expect(model.rowDetail(of: note, sortedBy: .opened, onFront: false) == "Doc")
     }
 
     @Test func quickSwitcherRanksTitlesThenActualOpens() {
@@ -121,7 +145,7 @@ import UniformTypeIdentifiers
         let vault = try newVault()
         let folder = try await vault.createFolder(title: "Trail reports")
         let model = ReaderModel(vault: vault, listen: ListenController(engine: FakeSpeechEngine()))
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -144,6 +168,40 @@ import UniformTypeIdentifiers
         let imported = try #require(model.library.contents(of: folder.id).items.first)
         #expect(imported.displayTitle == "Winter Trails & Passes")
         #expect(imported.isArticle)
+    }
+
+    @MainActor
+    @Test func aBatchOfImportsCountsWhatWentInAndOffersWhatDidnt() async throws {
+        let jobs = ProgressJobs(showsAfter: .zero, lingers: .seconds(60))
+        let box = ImportBox(jobs: jobs, names: "a.pdf", count: 3)
+        let job = try #require(jobs.jobs.first).id
+        for _ in 0..<400 where jobs.job(job)?.isDue != true { try await Task.sleep(for: .milliseconds(5)) }
+        box.went(true)
+        box.went(false)
+        box.went(true)
+        #expect(jobs.job(job)?.amount == .items(done: 2, total: 3))
+        var retried = 0
+        box.settle { retried += 1 }
+        #expect(jobs.job(job)?.state == .failed(title: "1 file wasn’t added", detail: "2 are in"))
+        jobs.retry(job)
+        #expect(retried == 1)
+        #expect(jobs.jobs.isEmpty)
+    }
+
+    @MainActor
+    @Test func cancellingAnImportSaysWhatIsInAndSigningOutStopsIt() async throws {
+        let jobs = ProgressJobs(showsAfter: .zero, lingers: .seconds(60))
+        let box = ImportBox(jobs: jobs, names: "a.pdf", count: 1_000)
+        let job = try #require(jobs.jobs.first).id
+        for _ in 0..<400 where jobs.job(job)?.isDue != true { try await Task.sleep(for: .milliseconds(5)) }
+        box.went(true)
+        jobs.cancel(job)
+        #expect(box.isStopped)
+        #expect(jobs.job(job)?.state == .cancelled("1 are in your library. The rest weren’t added."))
+
+        let other = ImportBox(jobs: jobs, names: "b.pdf", count: 2)
+        jobs.clear()
+        #expect(other.isStopped)
     }
 
     @Test func typographyPersistsAndClampsInvalidValues() throws {

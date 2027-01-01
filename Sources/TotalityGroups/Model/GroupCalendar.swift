@@ -123,7 +123,22 @@ struct GroupCalendar: Sendable {
     private(set) var items: [UUID: Item] = [:]
     private(set) var events: [UUID: [String]] = [:]
     private(set) var hasUnreadable = false
-    private var cancelled = Set<UUID>()
+    private(set) var cancelled = Set<UUID>()
+
+    init() {}
+
+    /// Events this device saved earlier, for showing.
+    init(saved: [Item], reported: [UUID: [String: RSVP]]) {
+        for var item in saved {
+            item.reported = reported[item.id] ?? [:]
+            items[item.id] = item
+        }
+    }
+
+    /// An answer still waiting to go takes the place of the one already there.
+    mutating func answerWaiting(_ event: UUID, _ answer: RSVP, as name: String) {
+        items[event]?.answers[name] = answer
+    }
 
     static func reading(_ history: SharedRoomHistory) -> Self {
         var result = Self()

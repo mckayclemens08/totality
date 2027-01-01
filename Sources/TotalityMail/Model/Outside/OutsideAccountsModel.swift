@@ -66,6 +66,21 @@ public final class OutsideAccountsModel {
         }
     }
 
+    /// Nil when the new app password was accepted and kept. Otherwise what to say, and the old one is still here.
+    func renew(_ account: OutsideAccount, appPassword: String) async -> String? {
+        guard !busy.contains(account.id) else { return "Still checking the last one." }
+        busy.insert(account.id)
+        defer { busy.remove(account.id) }
+        do {
+            try await store.renewAppPassword(account.id, appPassword: appPassword)
+            notice = nil
+            await load()
+            return nil
+        } catch {
+            return OutsideWording.problem(error as? OutsideAccountError ?? .unavailable, provider: account.provider)
+        }
+    }
+
     /// Signs in on Google's own page, asking only to read, then keeps the account.
     public func addGoogle(signingIn web: OutsideWebSignIn) async -> OutsideAddOutcome {
         guard !isAdding else { return .failed("Still checking the last one.") }
@@ -106,8 +121,9 @@ public final class OutsideAccountsModel {
         }
     }
 
-    /// Asks Google once more, for a Gmail account added when Totality could only read it.
-    public func allowChanges(_ account: OutsideAccount, signingIn web: @escaping OutsideWebSignIn) async {
+    /// Regrant the same address. Closing Google leaves the account untouched.
+    @discardableResult
+    public func allowChanges(_ account: OutsideAccount, signingIn web: @escaping OutsideWebSignIn) async -> Bool {
         await change(account) {
             let request = try await self.store.googleSignIn(for: account.id, sending: false)
             let callback = try await web(request.url, request.callbackScheme)
@@ -140,8 +156,9 @@ public final class OutsideAccountsModel {
         return .unavailable
     }
 
-    private func change(_ account: OutsideAccount, _ work: @escaping () async throws -> Void) async {
-        guard !busy.contains(account.id) else { return }
+    @discardableResult
+    private func change(_ account: OutsideAccount, _ work: @escaping () async throws -> Void) async -> Bool {
+        guard !busy.contains(account.id) else { return false }
         busy.insert(account.id)
         defer { busy.remove(account.id) }
         do {
@@ -149,7 +166,10 @@ public final class OutsideAccountsModel {
             notice = nil
         } catch {
             notice = Self.accountError(error).map { OutsideWording.problem($0, provider: account.provider) }
+            await load()
+            return false
         }
         await load()
+        return true
     }
 }

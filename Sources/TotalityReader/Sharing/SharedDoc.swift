@@ -55,6 +55,8 @@ public struct SharedDocPost: Codable, Sendable, Equatable {
     public var blocks: [SharedBlock]?
     /// Which part of a copy this is, when it takes more than one post.
     public var copy: CopyPart?
+    /// Where the photos the doc's words name are kept, and their keys.
+    public var photos: [SharedDocPhoto]?
 
     public init(kind: Kind, docID: UUID? = nil, title: String? = nil, titleRev: Int? = nil, blocks: [SharedBlock]? = nil) {
         v = Self.version
@@ -82,7 +84,7 @@ public struct SharedDocPost: Codable, Sendable, Equatable {
     /// Posts carrying `blocks`, each under the size limit. The first is `kind`; the rest are `rest`.
     /// Nil when one block alone is too big to send.
     public static func chunked(
-        _ blocks: [SharedBlock], first: SharedDocPost, rest: Kind
+        _ blocks: [SharedBlock], first: SharedDocPost, rest: Kind, preserveBase: Bool = false
     ) throws -> [String]? {
         var posts: [SharedDocPost] = []
         var current = first
@@ -90,7 +92,7 @@ public struct SharedDocPost: Codable, Sendable, Equatable {
         for block in blocks {
             var block = block
             // A long paragraph goes without the words it started from, which only help when two people edit it.
-            if (block.was?.utf8.count ?? 0) + block.text.utf8.count > byteLimit / 2 { block.was = nil }
+            if !preserveBase, (block.was?.utf8.count ?? 0) + block.text.utf8.count > byteLimit / 2 { block.was = nil }
             var trial = current
             trial.blocks?.append(block)
             if try trial.encoded().utf8.count <= byteLimit {
@@ -119,9 +121,13 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
     public private(set) var title = ""
     public private(set) var titleRev = 0
     public private(set) var blocks: [UUID: SharedBlock] = [:]
+    /// The first word on where a photo is stands, so nobody can swap one for another.
+    public private(set) var photos: [UUID: SharedDocPhoto] = [:]
     /// Who last changed each block, and when, from the room.
     public private(set) var editors: [UUID: (String, Date)] = [:]
     public private(set) var members: [SharedRoomMember] = []
+    public private(set) var comments: [GroupDocComment] = []
+    var marks = RoomMarkList()
     /// The doc's first post, or a snapshot, has been read, so this device has all of it.
     public private(set) var isComplete = false
     public private(set) var isClosed = false
@@ -145,10 +151,10 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
     }
 
     public static func == (a: SharedDocState, b: SharedDocState) -> Bool {
-        a.room == b.room && a.docID == b.docID && a.title == b.title && a.titleRev == b.titleRev && a.blocks == b.blocks
+        a.room == b.room && a.docID == b.docID && a.title == b.title && a.titleRev == b.titleRev && a.blocks == b.blocks && a.photos == b.photos
             && a.members == b.members && a.isComplete == b.isComplete && a.isClosed == b.isClosed
             && a.waitingForCopy == b.waitingForCopy && a.unreadable == b.unreadable && a.refused == b.refused
-            && a.editors.mapValues(\.0) == b.editors.mapValues(\.0) && a.lastChange == b.lastChange
+            && a.editors.mapValues(\.0) == b.editors.mapValues(\.0) && a.lastChange == b.lastChange && a.comments == b.comments && a.marks == b.marks
     }
 
     public static func build(room: String, history: SharedRoomHistory, seed: SharedDocState? = nil) -> SharedDocState {
@@ -170,19 +176,21 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
     /// depends on reading its own initial posts back from the room.
     public static func seeded(
         room: String, docID: UUID, title: String, blocks: [SharedBlock], owner: String,
-        invitees: [String: SharedRole], date: Date = Date(), isEncrypted: Bool = true
+        invitees: [String: SharedRole], date: Date = Date(), isEncrypted: Bool = true, photos: [SharedDocPhoto] = [],
+        joined: Set<String> = []
     ) -> SharedDocState {
         var state = SharedDocState(room: room, isEncrypted: isEncrypted)
         state.docID = docID
         state.title = String(title.prefix(SharedDocPost.titleLimit))
         state.titleRev = 1
         state.blocks = Dictionary(uniqueKeysWithValues: blocks.map { ($0.id, $0) })
+        state.take(photos)
         state.roles = [owner: SharedRole.owner.rawValue]
         var list = [SharedRoomMember(username: owner, role: .owner)]
         for (person, role) in invitees.sorted(by: { $0.key < $1.key }) {
             let effective = role == .owner ? .editor : role
             state.roles[person] = effective.rawValue
-            list.append(SharedRoomMember(username: person, role: effective, isInvited: true))
+            list.append(SharedRoomMember(username: person, role: effective, isInvited: !joined.contains(person)))
         }
         state.members = list
         state.isComplete = true
@@ -198,11 +206,32 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
         case .unreadable(_, _, let date):
             unreadable += 1
             if started == nil { started = date }
-        case .post(_, let sender, let date, let body):
+        case .post(let id, let sender, let date, let body):
             if started == nil { started = date }
+            if takeComment(id: id, sender: sender, date: date, body: body) { return }
             guard let post = SharedDocPost.decode(body) else { return }
             if !apply(post, sender: sender, date: date) { refused += 1 }
         }
+    }
+
+    /// The level the groups' comment rules see: everyone in a share comments, and whoever can edit can resolve.
+    public static func commentLevel(_ role: SharedRole) -> Int { role.canEdit ? 50 : 25 }
+
+    /// Comments travel as the same posts a group doc uses, in this doc's own room. Older apps don't know the kind
+    /// and leave it out. False for anything that isn't a comment.
+    private mutating func takeComment(id: String, sender: String, date: Date, body: String) -> Bool {
+        if GroupDocMarkKind.isMark(body) {
+            let who = role(of: sender)
+            if !isClosed { marks.take(body, sender: sender, level: who == .owner ? 100 : Self.commentLevel(who)) }
+            return true
+        }
+        if let change = GroupCommentChange.decode(body) {
+            if isClosed || !change.apply(to: &comments, sender: sender, level: Self.commentLevel(role(of: sender))) { refused += 1 }
+            return true
+        }
+        guard let comment = GroupDocCommentPost.decode(body) else { return false }
+        if !isClosed { comments.append(GroupDocComment(id: id, author: sender, date: date, text: comment.text)) }
+        return true
     }
 
     /// The sender's role at this point in the history.
@@ -226,6 +255,9 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
             isComplete = true
         case .blocks:
             guard role.canEdit, matches(post.docID) else { return false }
+            take(post.photos ?? [])
+            // Only saying where photos are isn't an edit.
+            if post.photos != nil, post.blocks?.isEmpty != false { return true }
             take(post.blocks ?? [], sender: sender, date: date, strict: false)
         case .title:
             guard role.canEdit, matches(post.docID) else { return false }
@@ -254,6 +286,17 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
     /// A post for another doc can't change this one. Before the ID is known, any is taken.
     private func matches(_ id: UUID?) -> Bool {
         docID == nil || id == nil || id == docID
+    }
+
+    private mutating func take(_ incoming: [SharedDocPhoto]) {
+        for photo in incoming where photos[photo.id] == nil && photo.isSound { photos[photo.id] = photo }
+    }
+
+    /// The photos that show. One taken out of the doc isn't handed to people who join later.
+    var shownPhotos: [SharedDocPhoto] { photos(shownBy: text) }
+
+    func photos(shownBy text: String) -> [SharedDocPhoto] {
+        PhotoReferences.ids(in: text).compactMap { photos[$0] }.sorted { $0.id.uuidString < $1.id.uuidString }
     }
 
     private mutating func take(title incoming: String?, rev: Int, strict: Bool) {

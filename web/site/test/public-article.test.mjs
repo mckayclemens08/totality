@@ -39,3 +39,17 @@ test("a person's article reads as before, also from a server that knows nothing 
     assert.deepEqual(byline({ author: null, handle: "dana", group_name: none }, "2 min read"), { line: "dana · 2 min read" });
   }
 });
+
+test("the same website reads group pages and individual pages during the publishing rollout", async (t) => {
+  const built = await build({ entryPoints: ["src/net.ts"], bundle: true, write: false, format: "esm", platform: "browser",
+    define: { __SUPABASE_URL__: '""', __SUPABASE_KEY__: '""', __BLOB_URL__: '""', __MAIL_URL__: '""' } });
+  const { publicPage } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
+  const row = { title: "Packing", body: "Two ropes.", handle: "walker", published_at: "2026-12-31", updated_at: "2026-12-31" };
+  let group_name = null;
+  t.mock.method(globalThis, "fetch", async () => Response.json([{ ...row, group_name }]));
+  assert.deepEqual(await publicPage("walker/packing"), { ...row, group_name: null });
+  group_name = "Trail Crew";
+  assert.deepEqual(await publicPage("crew/packing"), { ...row, group_name });
+  group_name = 1;
+  assert.equal(await publicPage("crew/packing"), undefined);
+});

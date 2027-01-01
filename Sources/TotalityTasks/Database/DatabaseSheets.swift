@@ -4,9 +4,18 @@ import TotalityUI
 
 /// Edit a row (mockup screen 4): one field per property, in the property's own kind.
 struct DatabaseRowEditor: View {
-    enum Action { case save(DBRow), remove(UUID) }
+    /// `from` is the row as it was opened, so only what was changed here is sent as changed.
+    enum Action { case save(DBRow, from: DBRow?), remove(UUID) }
 
     @State var row: DBRow
+    let databaseTitle: String
+    let nameProperty: DBProperty?
+    @State private var renaming = false
+    @State private var newName = ""
+    private var title: String { nameProperty.flatMap { row.value($0) } ?? "Untitled" }
+    @State var original: DBRow
+    let buttons: [DBAutomation]
+    let onButton: (DBAutomation, UUID) async -> DBRow?
     let properties: [DBProperty]
     let members: [SharedRoomMember]
     let canEdit: Bool
@@ -15,47 +24,160 @@ struct DatabaseRowEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var isBusy = false
     @State private var confirmingRemove = false
+    @State private var confirmingDiscard = false
+    @State private var isGone = false
+
+    /// A row that exists saves itself; only a new one waits to be added.
+    private var isDirty: Bool { canEdit && !isNew && !isGone && row.values != original.values }
+
+    init(row: DBRow, databaseTitle: String, properties: [DBProperty], members: [SharedRoomMember], canEdit: Bool, isNew: Bool,
+         buttons: [DBAutomation] = [], onButton: @escaping (DBAutomation, UUID) async -> DBRow? = { _, _ in nil },
+         onAction: @escaping (Action) async -> Bool) {
+        _row = State(initialValue: row)
+        _original = State(initialValue: row)
+        self.buttons = buttons
+        self.onButton = onButton
+        self.databaseTitle = databaseTitle
+        let name = isNew ? nil : properties.first { $0.kind == .text }
+        nameProperty = name
+        self.properties = properties.filter { $0.id != name?.id }
+        self.members = members
+        self.canEdit = canEdit
+        self.isNew = isNew
+        self.onAction = onAction
+    }
 
     var body: some View {
-        let theme = Theme.current
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s3) {
-                    ForEach(properties) { property in
-                        VStack(alignment: .leading, spacing: Space.s1) {
-                            Text("\(property.name) · \(property.kind.name)")
-                                .font(Typeface.tileLabel)
-                                .foregroundStyle(theme.textSecondary.color)
-                            field(property)
+            rowPage
+                .alert("Rename", isPresented: $renaming) {
+                    TextField(nameProperty?.name ?? "Name", text: $newName)
+                    Button("Save") {
+                        if let nameProperty { text(nameProperty).wrappedValue = newName }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                }
+                .confirmationDialog("Couldn’t save this row", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+                    Button("Discard changes", role: .destructive) { dismiss() }
+                    Button("Keep editing", role: .cancel) {}
+                }
+                .confirmationDialog("Delete this row?", isPresented: $confirmingRemove, titleVisibility: .visible) {
+                    Button("Delete row", role: .destructive) { Task { await run(.remove(row.id)) } }
+                } message: {
+                    Text("Everyone with access to this database loses it.")
+                }
+        }
+        // Held until what was typed is saved, a moment after the typing stops.
+        .interactiveDismissDisabled(isBusy || isDirty)
+        .task(id: row.values) {
+            guard isDirty else { return }
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled else { return }
+            // Its own task, so more typing doesn't cancel a save already on its way.
+            Task { await save() }
+        }
+        .fullSheet()
+    }
+
+    private var fields: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s3) {
+                if !properties.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(properties) { property in
+                            if property.id != properties.first?.id { RowLine() }
+                            DatabaseRowLine(property: property, value: text(property), members: members)
                         }
                     }
-                    if canEdit, !isNew {
-                        HeaderPill("Delete row", systemImage: "trash") { confirmingRemove = true }
-                            .padding(.top, Space.s3)
+                    .itemCard()
+                }
+                if canEdit, !isNew {
+                    ForEach(buttons.filter { !$0.buttonChanges([original]).isEmpty }) { button in
+                        HeaderPill(button.name, systemImage: "bolt", expands: true) { press(button) }
                     }
                 }
-                .padding(Space.s4)
-                .disabled(!canEdit || isBusy)
             }
-            .background(Backdrop())
-            .sheetHeader(isNew ? "New row" : "Edit row", close: canEdit ? "Cancel" : "Done", onClose: { dismiss() }) {
+            .padding(Space.s4)
+            .disabled(!canEdit || isBusy)
+        }
+        .background(Backdrop())
+    }
+
+    @ViewBuilder private var rowPage: some View {
+        if isNew {
+            fields.sheetHeader("New row", close: "Cancel", onClose: close) {
                 if canEdit {
-                    HeaderPill("Save", isProminent: true) { Task { await run(.save(row)) } }.disabled(isBusy)
+                    HeaderPill("Save", isProminent: true) { Task { await run(.save(row, from: nil)) } }.disabled(isBusy)
                 }
             }
-            .confirmationDialog("Delete this row?", isPresented: $confirmingRemove, titleVisibility: .visible) {
-                Button("Delete row", role: .destructive) { Task { await run(.remove(row.id)) } }
-            } message: {
-                Text("Everyone with access to this database loses it.")
+        } else {
+            fields.pageHeader(onBack: swipeBack) { savedRowHeader }
+        }
+    }
+
+    private var swipeBack: (() -> Void)? {
+        guard !isBusy else { return nil }
+        return { close() }
+    }
+
+    private var savedRowHeader: some View {
+        ModuleHeader(title, subtitle: databaseTitle, backTitle: "Back",
+                     isBackDisabled: isBusy, onBack: { close() }) {
+            if canEdit { rowMenu }
+        }
+    }
+
+    private var rowMenu: some View {
+        HeaderMenu("Row actions", systemImage: "ellipsis") {
+            if let nameProperty {
+                Button("Rename", systemImage: "pencil") {
+                    newName = text(nameProperty).wrappedValue
+                    renaming = true
+                }
+            }
+            Button("Delete row", systemImage: "trash", role: .destructive) {
+                confirmingRemove = true
             }
         }
-        .interactiveDismissDisabled(isBusy)
+        .disabled(isBusy)
+    }
+
+    @discardableResult private func save() async -> Bool {
+        guard isDirty else { return true }
+        let sent = row
+        guard await onAction(.save(sent, from: original)) else { return false }
+        original = sent
+        return true
+    }
+
+    private func close() {
+        guard isDirty else { return dismiss() }
+        Task {
+            if await save() { dismiss() } else { confirmingDiscard = true }
+        }
+    }
+
+    /// Only the cells the button changed move here, so anything being typed stays.
+    private func press(_ button: DBAutomation) {
+        guard !isBusy else { return }
+        isBusy = true
+        Task {
+            defer { isBusy = false }
+            guard let next = await onButton(button, row.id) else { return }
+            for key in Set(next.values.keys).union(original.values.keys) where next.values[key] != original.values[key] {
+                row.values[key] = next.values[key]
+                original.values[key] = next.values[key]
+            }
+        }
     }
 
     private func run(_ action: Action) async {
         isBusy = true
         defer { isBusy = false }
-        if await onAction(action) { dismiss() }
+        if await onAction(action) {
+            isGone = true
+            dismiss()
+        }
     }
 
     private func text(_ property: DBProperty) -> Binding<String> {
@@ -65,10 +187,6 @@ struct DatabaseRowEditor: View {
             let clipped = String($0.prefix(DBLimits.value))
             row.values[property.id.uuidString] = clipped.isEmpty ? nil : clipped
         }
-    }
-
-    private func field(_ property: DBProperty) -> some View {
-        DBValueField(property: property, value: text(property), members: members)
     }
 }
 
@@ -251,17 +369,6 @@ struct DatabaseViewSettings: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    section("Filters") {
-                        if view.filters.count > 1 {
-                            Toggle("Match all filters", isOn: $view.matchAll).toggleStyle(GlassToggleStyle()).font(Typeface.callout)
-                        }
-                        ForEach($view.filters) { $filter in filterRow($filter) }
-                        if view.filters.count < DBLimits.filters, let first = properties.first {
-                            HeaderPill("Filter", systemImage: "plus") {
-                                view.filters.append(DBFilter(property: first.id, op: DBFilter.Op.choices(for: first.kind)[0]))
-                            }
-                        }
-                    }
                     section("Sort") {
                         picker("Sort by", selection: Binding { view.sort?.property } set: { id in
                             view.sort = id.map { DBSort(property: $0, ascending: view.sort?.ascending ?? true) }
@@ -275,9 +382,6 @@ struct DatabaseViewSettings: View {
                     section("Group") {
                         picker("Group by", selection: $view.groupBy, none: "No grouping",
                                only: [.select, .person, .checkbox, .text])
-                        if view.groupBy != nil {
-                            Toggle("Hide empty groups", isOn: $view.hideEmptyGroups).toggleStyle(GlassToggleStyle()).font(Typeface.callout)
-                        }
                     }
                     section("Dates") {
                         picker("Calendar date", selection: $view.dateProperty, none: "First date", only: [.date])
@@ -318,47 +422,6 @@ struct DatabaseViewSettings: View {
         }
     }
 
-    private func filterRow(_ filter: Binding<DBFilter>) -> some View {
-        let property = properties.first { $0.id == filter.wrappedValue.property }
-        let ops = DBFilter.Op.choices(for: property?.kind ?? .text)
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            HStack(spacing: Space.s2) {
-                Menu(property?.name ?? "Property") {
-                    ForEach(properties) { p in
-                        Button(p.name) { filter.wrappedValue = DBFilter(id: filter.wrappedValue.id, property: p.id, op: DBFilter.Op.choices(for: p.kind)[0]) }
-                    }
-                }
-                Menu(filter.wrappedValue.op.name) {
-                    ForEach(ops, id: \.self) { op in Button(op.name) { filter.wrappedValue.op = op } }
-                }
-                Spacer()
-                HeaderButton("Remove filter", systemImage: "minus.circle") {
-                    view.filters.removeAll { $0.id == filter.wrappedValue.id }
-                }
-            }
-            .font(Typeface.callout)
-            if filter.wrappedValue.op.needsValue {
-                if property?.kind == .date {
-                    DateTimeField("Date", selection: Binding {
-                        DBDay.date(filter.wrappedValue.value) ?? Date()
-                    } set: {
-                        filter.wrappedValue.value = DBDay.text($0)
-                    }, displayedComponents: .date)
-                    .font(Typeface.callout)
-                    .onAppear { if filter.wrappedValue.value.isEmpty { filter.wrappedValue.value = DBDay.text(Date()) } }
-                } else if property?.kind == .select, let property {
-                    Menu(filter.wrappedValue.value.isEmpty ? "Choose" : filter.wrappedValue.value) {
-                        ForEach(property.options, id: \.self) { option in Button(option) { filter.wrappedValue.value = option } }
-                    }
-                    .font(Typeface.callout)
-                } else {
-                    TextField("", text: filter.value, prompt: Text("Value").foregroundStyle(Theme.current.textTertiary.color))
-                        .font(Typeface.callout)
-                        .raisedField()
-                }
-            }
-        }
-    }
 }
 
 /// Save a view (mockup screen 7): as a new view or over the one open, for the editors or only you.
@@ -398,6 +461,9 @@ struct DatabaseSaveView: View {
                             .font(Typeface.body)
                             .raisedField()
                     }
+                    Text(view.savedSummary(properties))
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textSecondary.color)
                     if canShare {
                         VStack(alignment: .leading, spacing: Space.s2) {
                             label("Who can use it")
@@ -410,15 +476,6 @@ struct DatabaseSaveView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    let parts = view.parts(properties)
-                    if !parts.isEmpty {
-                        VStack(alignment: .leading, spacing: Space.s4) {
-                            ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
-                                Label(part.text, systemImage: part.icon).labelStyle(RowLabel()).font(Typeface.callout)
-                            }
-                        }
-                        .itemCard()
-                    }
                 }
                 .padding(Space.s4)
                 .foregroundStyle(theme.textPrimary.color)
@@ -429,7 +486,7 @@ struct DatabaseSaveView: View {
                     if failed, let problem {
                         Text(problem).font(Typeface.caption).foregroundStyle(theme.danger.color)
                     }
-                    HeaderPill(isBusy ? "Saving…" : "Save view", isProminent: true, expands: true) { save() }
+                    HeaderPill(isBusy ? "Saving…" : "Save", isProminent: true, expands: true) { save() }
                         .disabled(isBusy || cleanName.isEmpty)
                 }
                 .padding(Space.s4)

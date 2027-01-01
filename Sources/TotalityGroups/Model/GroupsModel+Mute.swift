@@ -1,5 +1,10 @@
 import Foundation
 
+/// Mentions is channels muted one at a time, which a direct @ gets past. Nothing is the group's own switch.
+enum GroupMuteLevel: String, CaseIterable {
+    case everything = "Everything", mentions = "Mentions", nothing = "Nothing"
+}
+
 extension GroupsModel {
     static func muteKey(for account: UUID?) -> String {
         "groups.inheritedMutes." + (account?.uuidString ?? "local")
@@ -16,6 +21,7 @@ extension GroupsModel {
     }
 
     public func signedOut(account: UUID) {
+        reportsStopped = true
         if inviteAccountID == account {
             inviteKeychain?.clearAll(account: account)
             activeInviteLinks = [:]
@@ -23,8 +29,11 @@ extension GroupsModel {
             linkInvitees = []
             verifiedLinkInvites = [:]
             incomingInviteURL = nil
+            openedLink?.close()
+            openedLink = nil
         }
         guard muteAccountID == account else { return }
+        eraseSaved()
         clearSearch(account: account.uuidString)
         inheritedMutes = [:]
         if let defaults { Self.discardMutes(for: account, defaults: defaults) }
@@ -73,6 +82,21 @@ extension GroupsModel {
         }
         defaults?.set(inheritedMutes, forKey: muteKey)
         await applyGroupMutes()
+    }
+
+    func muteLevel(of group: Group) -> GroupMuteLevel {
+        if groupMuted(group) { return .nothing }
+        return channels(of: group).contains { $0.kind == .text && channelMuted($0) } ? .mentions : .everything
+    }
+
+    func setMuteLevel(_ level: GroupMuteLevel, for group: Group) async {
+        guard level != muteLevel(of: group) else { return }
+        if level == .nothing { return await muteGroup(group, muted: true) }
+        if groupMuted(group) { await muteGroup(group, muted: false) }
+        guard !groupMuted(group) else { return }
+        for channel in channels(of: group) where channel.kind == .text {
+            await muteChannel(channel, in: group, muted: level == .mentions)
+        }
     }
 
     /// Reconcile newly joined rooms too. Never act on an unverified listing.

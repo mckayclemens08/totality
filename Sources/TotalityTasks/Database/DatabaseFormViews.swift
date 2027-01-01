@@ -2,186 +2,457 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// Build a form, then choose who can respond (mockup screens 9–10).
-struct DatabaseFormBuilder: View {
-    let schema: DBSchema
-    let members: [SharedRoomMember]
+/// Forms on this database (mockup forms). Editors open a form's page; people who can comment answer it.
+struct DatabaseFormsSheet: View {
+    let state: DatabaseState
+    let canEdit: Bool
+    let canRespond: Bool
     let service: (any PublishingService)?
-    let onPublic: (DBForm) -> Void
-    let editing: DBForm?
     let onSave: (DBForm) async -> Bool
+    let onRespond: (DBForm) -> Void
+    let onPublic: (DBForm) -> Void
+    let onOpenRow: (DBRow) -> Void
+    /// The form a picture asked for.
+    var opening: UUID?
     @Environment(\.dismiss) private var dismiss
-    @State private var form: DBForm
-    @State private var sharing = false
-    @State private var previewing = false
-    @State private var linkState = "Checking…"
-    @State private var isBusy = false
-
-    init(schema: DBSchema, members: [SharedRoomMember], editing: DBForm?,
-         service: (any PublishingService)?, onPublic: @escaping (DBForm) -> Void,
-         onSave: @escaping (DBForm) async -> Bool) {
-        self.schema = schema
-        self.members = members
-        self.editing = editing
-        self.service = service
-        self.onPublic = onPublic
-        self.onSave = onSave
-        let title = schema.titleProperty
-        _form = State(initialValue: editing ?? DBForm(
-            title: "Submit to \(schema.title)",
-            fields: title.map { [DBForm.Field(property: $0.id, required: true)] } ?? []
-        ))
-    }
-
-    private var shownIDs: Set<UUID> { Set(form.fields.map(\.property)) }
-    private var hidden: [DBProperty] { schema.properties.filter { !shownIDs.contains($0.id) } }
-    private var canSave: Bool { !form.title.trimmingCharacters(in: .whitespaces).isEmpty && !form.fields.isEmpty }
+    @State private var path: [UUID] = []
+    @State private var draft: DBForm?
+    @State private var links: [UUID: PublicFormStatus] = [:]
 
     var body: some View {
         let theme = Theme.current
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    if sharing { sharingCard } else { builder }
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    if state.forms.isEmpty {
+                        EmptyCard("No forms yet", systemImage: "list.bullet.rectangle")
+                    } else {
+                        LazyVStack(spacing: 0) {
+                            ForEach(state.forms) { form in
+                                if form.id != state.forms.first?.id { RowLine() }
+                                row(form)
+                            }
+                        }
+                        .itemCard()
+                    }
                 }
                 .padding(Space.s4)
-                .disabled(isBusy)
             }
             .background(Backdrop())
-            .sheetHeader(sharing ? form.title : "Form builder", close: sharing ? "Back" : "Cancel", onClose: { if sharing { sharing = false } else { dismiss() } }) {
-                if sharing {
-                    HeaderPill("Save", isProminent: true) { Task { await save() } }.disabled(isBusy || !canSave)
-                } else {
-                    HeaderPill("Preview", isProminent: true) { previewing = true }.disabled(!canSave)
+            .edgeSwipeBack { dismiss() }
+            .sheetHeader("Forms", close: "Back", onClose: { dismiss() }) {
+                if canEdit, state.forms.count < DBForm.maxForms, let schema = state.schema {
+                    HeaderButton("New form", systemImage: "plus") {
+                        let form = DBForm.starter(schema)
+                        draft = form
+                        path = [form.id]
+                    }
                 }
             }
+            .navigationDestination(for: UUID.self) { id in page(id) }
         }
         .foregroundStyle(theme.textPrimary.color)
-        .interactiveDismissDisabled(isBusy)
-        .sheet(isPresented: $previewing) {
-            DatabaseFormResponder(form: form, schema: schema, groupName: schema.title, members: members,
-                                  onSubmit: { _, _ in nil }, onViewRow: {}, isPreview: true)
+        .task(id: state.forms.map(\.id)) {
+            if let opening, path.isEmpty, state.forms.contains(where: { $0.id == opening }) { path = [opening] }
+            guard let service else { return }
+            for form in state.forms {
+                if let status = try? await service.form(form.id) { links[form.id] = status }
+            }
         }
     }
 
-    @ViewBuilder private var builder: some View {
+    @ViewBuilder private func row(_ form: DBForm) -> some View {
         let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s2) {
-            SectionLabel("Form title")
-            TextField("", text: Binding(get: { form.title }, set: { form.title = String($0.prefix(DBLimits.name)) }))
-                .font(Typeface.headline)
-                .raisedField()
+        let questions = state.schema.map { form.shownFields(in: $0).count } ?? 0
+        let line = form.listLine(questions: questions, linkAccepting: links[form.id]?.accepting, answers: state.responseCount(form))
+        let label = HStack(spacing: Space.s3) {
+            TileIconSquare("list.bullet", color: questions == 0 ? theme.gold.color : theme.teal.color)
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text(form.title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                Text(line).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            }
+            .multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
         }
-        VStack(alignment: .leading, spacing: Space.s2) {
-            SectionLabel("Fields in order")
-            ForEach(form.fields, id: \.property) { field in
-                if let property = schema.properties.first(where: { $0.id == field.property }) {
-                    HStack(spacing: Space.s3) {
-                        VStack(alignment: .leading, spacing: Space.s1) {
-                            Text(property.name).font(Typeface.callout)
-                            Text("\(property.kind.name) · \(field.required ? "Required" : "Optional")")
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
-                        }
-                        Spacer()
-                        PillMenu("Edit") {
-                            Button(field.required ? "Make optional" : "Make required") { toggleRequired(field.property) }
-                            Button("Move up") { move(field.property, by: -1) }
-                            Button("Move down") { move(field.property, by: 1) }
-                            Button("Remove from form", role: .destructive) { removeField(field.property) }
+        .padding(.vertical, Space.s2)
+        .contentShape(Rectangle())
+        HStack(spacing: Space.s2) {
+            if canEdit {
+                NavigationLink(value: form.id) {
+                    HStack(spacing: Space.s2) {
+                        label
+                        Image(systemName: "chevron.right").font(Typeface.caption).foregroundStyle(theme.textTertiary.color)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(SoftPress())
+                .standardRowActions(menuExtras: Self.answerActions(for: form, canRespond: canRespond) {
+                    dismiss()
+                    onRespond(form)
+                })
+            } else {
+                Button { dismiss(); onRespond(form) } label: { label }
+                    .buttonStyle(SoftPress())
+                    .disabled(!canRespond || !form.accepting)
+            }
+        }
+    }
+
+    static func answerActions(for form: DBForm, canRespond: Bool, answer: @escaping () -> Void) -> [RowAction] {
+        guard canRespond, form.accepting else { return [] }
+        return [RowAction("Answer \(form.title)", systemImage: "square.and.pencil", action: answer)]
+    }
+
+    @ViewBuilder private func page(_ id: UUID) -> some View {
+        if let schema = state.schema, let form = state.forms.first(where: { $0.id == id }) ?? draft.flatMap({ $0.id == id ? $0 : nil }) {
+            DatabaseFormPage(given: form, isUnsaved: !state.forms.contains { $0.id == id }, schema: schema, state: state,
+                             canRespond: canRespond, service: service,
+                             onChange: onSave,
+                             onCreate: onSave,
+                             onRespond: { form in dismiss(); onRespond(form) },
+                             onPublic: { form in dismiss(); onPublic(form) },
+                             onOpenRow: { row in dismiss(); onOpenRow(row) })
+        }
+    }
+}
+
+/// One form (mockup form): its questions, its public link, its answers. Each change is saved as it's made;
+/// a new form is saved when it's created.
+struct DatabaseFormPage: View {
+    /// The form as the database has it.
+    let given: DBForm
+    let isUnsaved: Bool
+    let schema: DBSchema
+    let state: DatabaseState
+    let canRespond: Bool
+    let service: (any PublishingService)?
+    let onChange: (DBForm) async -> Bool
+    let onCreate: (DBForm) async -> Bool
+    let onRespond: (DBForm) -> Void
+    let onPublic: (DBForm) -> Void
+    let onOpenRow: (DBRow) -> Void
+    @State private var previewing = false
+    @State private var renaming = false
+    @State private var name = ""
+    @State private var link: PublicFormStatus?
+    @State private var linkKnown = false
+    @Environment(\.docSamplePage) private var samplePage
+    @State private var isBusy = false
+    @State private var problem: String?
+    @State private var copied = false
+    /// The page's own latest, so a change shows at once even while the pushed page holds older data.
+    @State private var edited: DBForm?
+    @State private var created = false
+
+    private var form: DBForm { edited ?? given }
+    private var isNew: Bool { isUnsaved && !created }
+    private var fields: [(DBForm.Field, DBProperty)] { form.shownFields(in: schema) }
+    private var hidden: [DBProperty] { schema.properties.filter { property in !form.fields.contains { $0.property == property.id } } }
+    private var answers: Int { state.responseCount(form) }
+
+    var body: some View {
+        let theme = Theme.current
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                if let problem {
+                    Text(problem).font(Typeface.caption).foregroundStyle(theme.danger.color)
+                }
+                questions
+                if isNew {
+                    HeaderPill("Create form", isProminent: true, expands: true) {
+                        Task {
+                            isBusy = true
+                            created = await onCreate(form)
+                            isBusy = false
+                            if !created { problem = "Couldn’t save the form. Check your connection and try again." }
                         }
                     }
-                    .itemCard()
+                        .disabled(fields.isEmpty)
+                } else {
+                    sharing
+                    HeaderPill(form.accepting ? "Close the form" : "Open the form", expands: true) {
+                        var next = form
+                        next.accepting.toggle()
+                        change(next)
+                    }
                 }
+            }
+            .padding(Space.s4)
+            .disabled(isBusy)
+        }
+        .background(Backdrop())
+        .foregroundStyle(theme.textPrimary.color)
+        .pushedHeader(form.title) {
+            HeaderButton("Preview", systemImage: "eye") { previewing = true }
+        }
+        .sheet(isPresented: $previewing) {
+            DatabaseFormResponder(form: form, schema: schema, groupName: schema.title, members: state.members,
+                                  onSubmit: { _, _ in nil }, onViewRow: {}, isPreview: true)
+        }
+        .alert("Rename", isPresented: $renaming) {
+            TextField("Form title", text: $name)
+            Button("Save") {
+                var next = form
+                let clean = name.trimmingCharacters(in: .whitespaces)
+                guard !clean.isEmpty else { return }
+                next.title = String(clean.prefix(DBLimits.name))
+                change(next)
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .onChange(of: given) { edited = nil }
+        .task { await loadLink() }
+    }
+
+    private var questions: some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(fields, id: \.0.property) { field, property in
+                Menu {
+                    Button(field.required ? "Make optional" : "Make required") { change { $0.toggleRequired(property.id) } }
+                    Button("Move up") { change { $0.move(property.id, by: -1) } }
+                    Button("Move down") { change { $0.move(property.id, by: 1) } }
+                    if fields.count > 1 {
+                        Button("Remove from form", role: .destructive) { change { $0.remove(property.id) } }
+                    }
+                } label: {
+                    line(property.name, systemImage: "arrow.up.arrow.down", value: field.required ? "Required" : property.kind.name)
+                }
+                .buttonStyle(SoftPress())
+                RowLine()
             }
             if !hidden.isEmpty {
-                PillMenu("Add property", systemImage: "plus") {
+                Menu {
                     ForEach(hidden) { property in
-                        Button(property.name) {
-                            form.defaults[property.id.uuidString] = nil
-                            form.fields.append(DBForm.Field(property: property.id, required: false))
-                        }
+                        Button(property.name) { change { $0.add(property.id) } }
                     }
+                } label: {
+                    line("Add a question", systemImage: "plus")
+                }
+                .buttonStyle(SoftPress())
+                RowLine()
+                NavigationLink {
+                    DatabaseFormDefaults(form: form, properties: hidden, members: state.members) { next in
+                        if isNew { edited = next; return true }
+                        guard await onChange(next) else { return false }
+                        edited = next
+                        return true
+                    }
+                } label: {
+                    line("Filled in for them", systemImage: "eye.slash", value: form.defaults.isEmpty ? "" : "\(form.defaults.count)")
+                }
+                .buttonStyle(SoftPress())
+                RowLine()
+            }
+            Button { name = form.title; renaming = true } label: { line("Rename", systemImage: "pencil") }
+                .buttonStyle(SoftPress())
+        }
+        .foregroundStyle(theme.textPrimary.color)
+        .itemCard()
+    }
+
+    private var sharing: some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: 0) {
+            if service != nil || samplePage != nil {
+                HStack(spacing: Space.s3) {
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        Text("Anyone with the link").font(Typeface.headline)
+                        Text("Public, not encrypted. They check they’re a person first")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                    // Turning it on never publishes from here: the link sheet says what goes public first.
+                    Toggle("Anyone with the link", isOn: Binding(get: { link?.accepting == true }, set: { on in
+                        if on { onPublic(form) } else { Task { await pause() } }
+                    }))
+                    .toggleStyle(GlassToggleStyle(showsLabel: false))
+                    .disabled(!linkKnown || link?.mine == false)
+                }
+                .padding(.vertical, Space.s2)
+                RowLine()
+                if let link {
+                    Button { copied = Clipboard.copy(link.url) } label: { line(copied ? "Copied" : "Copy link") }
+                        .buttonStyle(SoftPress())
+                    RowLine()
+                }
+                if link != nil || !linkKnown {
+                    Button { onPublic(form) } label: { line("Link settings", value: link?.waiting.flatMap { $0 > 0 ? "\($0) waiting" : nil } ?? "") }
+                        .buttonStyle(SoftPress())
+                    RowLine()
                 }
             }
+            if canRespond, form.accepting {
+                Button { onRespond(form) } label: { line("Answer it") }
+                    .buttonStyle(SoftPress())
+                RowLine()
+            }
+            NavigationLink {
+                DatabaseFormAnswers(form: form, state: state, onOpenRow: onOpenRow)
+            } label: {
+                line("Answers", value: "\(answers)")
+            }
+            .buttonStyle(SoftPress())
         }
-        if !hidden.isEmpty {
-            VStack(alignment: .leading, spacing: Space.s2) {
-                SectionLabel("Hidden from respondents")
-                ForEach(hidden) { property in
+        .itemCard()
+    }
+
+    private func line(_ title: String, systemImage: String? = nil, value: String = "") -> some View {
+        let theme = Theme.current
+        return HStack(spacing: Space.s3) {
+            if let systemImage {
+                Image(systemName: systemImage).foregroundStyle(theme.textSecondary.color).accessibilityHidden(true)
+            }
+            Text(title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color).multilineTextAlignment(.leading)
+            Spacer(minLength: Space.s2)
+            Text(value).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+        }
+        .frame(minHeight: Space.s7)
+        .contentShape(Rectangle())
+    }
+
+    private func change(_ edit: (inout DBForm) -> Void) {
+        var next = form
+        edit(&next)
+        change(next)
+    }
+
+    private func change(_ next: DBForm) {
+        guard next != form else { return }
+        let before = edited
+        edited = next
+        // A new form is kept here until it's created.
+        if isNew { return }
+        Task {
+            if await onChange(next) {
+                problem = nil
+            } else {
+                edited = before
+                problem = "Couldn’t save the form. Check your connection and try again."
+            }
+        }
+    }
+
+    private func loadLink() async {
+        #if DEBUG
+        // The sample has no server, so it shows a link that's on.
+        if samplePage != nil {
+            link = PublicFormStatus(slug: "sample", accepting: true, mine: true, waiting: 0)
+            linkKnown = true
+            return
+        }
+        #endif
+        guard let service, !isNew else { return }
+        do {
+            link = try await service.form(form.id)
+            linkKnown = true
+        } catch {
+            problem = PublicFormSheet.message(error)
+        }
+    }
+
+    private func pause() async {
+        guard let service else { return }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            try await service.pauseForm(form.id)
+            link = try await service.form(form.id)
+            problem = nil
+        } catch {
+            problem = PublicFormSheet.message(error)
+        }
+    }
+}
+
+/// Values every answer gets for the properties people aren't asked about.
+struct DatabaseFormDefaults: View {
+    @State private var form: DBForm
+    let properties: [DBProperty]
+    let members: [SharedRoomMember]
+    let onSave: (DBForm) async -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var failed = false
+
+    init(form: DBForm, properties: [DBProperty], members: [SharedRoomMember], onSave: @escaping (DBForm) async -> Bool) {
+        _form = State(initialValue: form)
+        self.properties = properties
+        self.members = members
+        self.onSave = onSave
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Space.s3) {
+                ForEach(properties) { property in
                     VStack(alignment: .leading, spacing: Space.s1) {
-                        Text("\(property.name) · Default").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                        Text(property.name).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
                         DBValueField(property: property, value: Binding(
                             get: { form.defaults[property.id.uuidString] ?? "" },
                             set: { form.defaults[property.id.uuidString] = $0.isEmpty ? nil : String($0.prefix(DBLimits.value)) }
                         ), members: members)
                     }
                 }
+                if failed {
+                    Text("Couldn’t save the form. Check your connection and try again.")
+                        .font(Typeface.caption).foregroundStyle(Theme.current.danger.color)
+                }
+                HeaderPill("Save", isProminent: true, expands: true) {
+                    Task {
+                        if await onSave(form) { dismiss() } else { failed = true }
+                    }
+                }
             }
+            .padding(Space.s4)
         }
-        HeaderPill("Continue to sharing", isProminent: true, expands: true) { sharing = true }
-            .disabled(!canSave)
+        .background(Backdrop())
+        .foregroundStyle(Theme.current.textPrimary.color)
+        .pushedHeader("Filled in for them")
     }
+}
 
-    private var sharingCard: some View {
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            Toggle("Accept responses", isOn: $form.accepting)
-                .toggleStyle(GlassToggleStyle())
-                .font(Typeface.callout)
-            VStack(alignment: .leading, spacing: Space.s1) {
-                SectionLabel("Who can respond")
-                Text("Members · In the app").font(Typeface.callout)
-            }
-            if let service {
-                Text("Public link · \(linkState)").font(Typeface.callout)
-                    .task {
-                        do {
-                            if let status = try await service.form(form.id) {
-                                linkState = status.accepting ? "Taking answers" : "Paused"
-                            } else {
-                                linkState = "Off"
+/// The rows a form made, and who sent each (from the room, never from the post).
+struct DatabaseFormAnswers: View {
+    let form: DBForm
+    let state: DatabaseState
+    let onOpenRow: (DBRow) -> Void
+
+    var body: some View {
+        let theme = Theme.current
+        let rows = state.rows.filter { state.responders[$0.id]?.form == form.id }
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s3) {
+                if rows.isEmpty {
+                    EmptyCard("No answers yet", systemImage: "tray")
+                } else {
+                    LazyVStack(spacing: 0) {
+                        ForEach(rows) { row in
+                            if row.id != rows.first?.id { RowLine() }
+                            Button { onOpenRow(row) } label: {
+                                VStack(alignment: .leading, spacing: Space.s1) {
+                                    Text(state.schema?.titleProperty.flatMap { row.value($0) } ?? "Untitled")
+                                        .font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                                    if let by = state.responders[row.id]?.by {
+                                        Text("Submitted by @\(by)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, minHeight: Space.s7, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
-                        } catch {
-                            linkState = "Status unavailable"
+                            .buttonStyle(SoftPress())
                         }
                     }
-                Text("Public content is not encrypted.").font(Typeface.callout)
-                HeaderPill(editing == form ? "Public link" : "Save and manage public link", systemImage: "globe",
-                           expands: true) {
-                    Task { await save(manageLink: true) }
+                    .itemCard()
                 }
-                .disabled(!canSave)
             }
+            .padding(Space.s4)
         }
-        .itemCard()
-    }
-
-    private func toggleRequired(_ id: UUID) {
-        guard let index = form.fields.firstIndex(where: { $0.property == id }) else { return }
-        form.fields[index].required.toggle()
-    }
-
-    private func move(_ id: UUID, by offset: Int) {
-        guard let index = form.fields.firstIndex(where: { $0.property == id }),
-              form.fields.indices.contains(index + offset) else { return }
-        form.fields.swapAt(index, index + offset)
-    }
-
-    private func removeField(_ id: UUID) {
-        form.fields.removeAll { $0.property == id }
-    }
-
-    private func save(manageLink: Bool = false) async {
-        isBusy = true
-        defer { isBusy = false }
-        // Defaults only for properties that stay hidden.
-        let shown = Set(form.fields.map { $0.property.uuidString })
-        form.defaults = form.defaults.filter { !shown.contains($0.key) }
-        if editing != form {
-            guard await onSave(form) else { return }
-        }
-        dismiss()
-        if manageLink { onPublic(form) }
+        .background(Backdrop())
+        .foregroundStyle(theme.textPrimary.color)
+        .pushedHeader("Answers")
     }
 }
 
@@ -224,6 +495,7 @@ struct DatabaseFormResponder: View {
         }
         .foregroundStyle(theme.textPrimary.color)
         .interactiveDismissDisabled(isBusy || (!sent && !values.isEmpty))
+        .fullSheet()
     }
 
     @ViewBuilder private var fields: some View {
@@ -273,59 +545,5 @@ struct DatabaseFormResponder: View {
         defer { isBusy = false }
         problem = await onSubmit(form, values)
         sent = problem == nil
-    }
-}
-
-/// Forms on this database, and their responses (mockup screen 13).
-struct DatabaseFormsSheet: View {
-    let state: DatabaseState
-    let canEdit: Bool
-    let canRespond: Bool
-    let onNew: () -> Void
-    let onEdit: (DBForm) -> Void
-    let onRespond: (DBForm) -> Void
-    var onPublic: ((DBForm) -> Void)?
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        let theme = Theme.current
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s3) {
-                    if state.forms.isEmpty {
-                        EmptyCard("No forms yet", systemImage: "list.bullet.rectangle")
-                    }
-                    ForEach(state.forms) { form in
-                        let count = state.responseCount(form)
-                        VStack(alignment: .leading, spacing: Space.s2) {
-                            Text(form.title).font(Typeface.headline)
-                            Text(form.accepting ? (count == 0 ? "No responses yet" : "\(count) response\(count == 1 ? "" : "s")") : "Closed")
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
-                            HStack(spacing: Space.s2) {
-                                if canRespond, form.accepting {
-                                    HeaderPill("Respond", isProminent: true) { dismiss(); onRespond(form) }
-                                }
-                                if canEdit {
-                                    HeaderPill("Edit") { dismiss(); onEdit(form) }
-                                    if let onPublic {
-                                        HeaderPill("Public link", systemImage: "globe") { dismiss(); onPublic(form) }
-                                    }
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .itemCard()
-                    }
-                    if canEdit, state.forms.count < DBForm.maxForms {
-                        HeaderPill("Build a form", systemImage: "plus", expands: true) { dismiss(); onNew() }
-                    }
-                }
-                .padding(Space.s4)
-            }
-            .background(Backdrop())
-            .sheetHeader("Forms", close: "Done", onClose: { dismiss() })
-        }
-        .foregroundStyle(theme.textPrimary.color)
     }
 }

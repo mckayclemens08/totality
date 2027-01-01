@@ -109,6 +109,8 @@ public struct ContactCard: Codable, Identifiable, Hashable, Sendable {
     public var notes: String
     /// Such as "Family" or "Climbing". A label is also a group that can be mailed at once.
     public var labels: [String]
+    /// The number called unless another is picked, chosen here when there's more than one.
+    public var preferredPhone: String?
     public var isFavourite: Bool
     /// Where it sits among the favourites, lowest first.
     public var favouriteOrder: Double
@@ -123,7 +125,7 @@ public struct ContactCard: Codable, Identifiable, Hashable, Sendable {
     public init(
         id: UUID = UUID(), givenName: String = "", familyName: String = "", nickname: String = "", company: String = "",
         photo: Data? = nil, phones: [Field] = [], emails: [Field] = [], addresses: [Address] = [], birthday: Birthday? = nil,
-        notes: String = "", labels: [String] = [], isFavourite: Bool = false, favouriteOrder: Double = 0,
+        notes: String = "", labels: [String] = [], preferredPhone: String? = nil, isFavourite: Bool = false, favouriteOrder: Double = 0,
         username: String? = nil, origin: Origin? = nil, createdAt: Date = Date(), updatedAt: Date? = nil, deletedAt: Date? = nil
     ) {
         self.id = id
@@ -138,6 +140,7 @@ public struct ContactCard: Codable, Identifiable, Hashable, Sendable {
         self.birthday = birthday
         self.notes = notes
         self.labels = labels
+        self.preferredPhone = preferredPhone
         self.isFavourite = isFavourite
         self.favouriteOrder = favouriteOrder
         self.username = username
@@ -150,7 +153,7 @@ public struct ContactCard: Codable, Identifiable, Hashable, Sendable {
     // A card written by a newer version may carry fields this one doesn't know, and an older card may lack
     // ones added since. Every field but the ID has a default, so neither stops a card from opening.
     private enum CodingKeys: String, CodingKey {
-        case id, givenName, familyName, nickname, company, photo, phones, emails, addresses, birthday, notes, labels
+        case id, givenName, familyName, nickname, company, photo, phones, emails, addresses, birthday, notes, labels, preferredPhone
         case isFavourite, favouriteOrder, username, origin, createdAt, updatedAt, deletedAt
     }
 
@@ -168,6 +171,7 @@ public struct ContactCard: Codable, Identifiable, Hashable, Sendable {
         birthday = try c.decodeIfPresent(Birthday.self, forKey: .birthday)
         notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
         labels = try c.decodeIfPresent([String].self, forKey: .labels) ?? []
+        preferredPhone = try c.decodeIfPresent(String.self, forKey: .preferredPhone)
         isFavourite = try c.decodeIfPresent(Bool.self, forKey: .isFavourite) ?? false
         favouriteOrder = try c.decodeIfPresent(Double.self, forKey: .favouriteOrder) ?? 0
         username = try c.decodeIfPresent(String.self, forKey: .username)
@@ -235,6 +239,7 @@ public struct ContactCard: Codable, Identifiable, Hashable, Sendable {
         var seen = Set<String>()
         card.labels = labels.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
         card.username = username.flatMap(ContactCard.normalizedHandle)
+        if let preferredPhone, !card.phoneNumbers.contains(preferredPhone) { card.preferredPhone = nil }
         if let birthday, !birthday.isValid { card.birthday = nil }
         return card
     }
@@ -261,11 +266,16 @@ public struct ContactCard: Codable, Identifiable, Hashable, Sendable {
 }
 
 struct ContactIdentity: Hashable, Sendable {
+    let fullName: String?
+    let phones: Set<String>
     let emails: Set<String>
     let username: String?
 
     init(_ card: ContactCard) {
-        emails = Set(card.known.emails)
+        let name = [card.givenName, card.familyName].map { $0.trimmingCharacters(in: .whitespaces) }
+        fullName = name.allSatisfy { !$0.isEmpty } ? name.joined(separator: " ").lowercased() : nil
+        phones = Set(card.phoneNumbers.map(ContactSearch.digits).filter { $0.count >= 7 })
+        emails = Set(card.known.emails.map { $0.lowercased() })
         username = card.username.flatMap(ContactCard.normalizedHandle)
     }
 
@@ -273,10 +283,17 @@ struct ContactIdentity: Hashable, Sendable {
         guard !card.isDeleted else { return false }
         let other = ContactIdentity(card)
         return (username != nil && username == other.username) || !emails.isDisjoint(with: other.emails)
+            || !phones.isDisjoint(with: other.phones)
+    }
+
+    /// A name alone can prompt a choice in the editor, never identify someone for automatic linking.
+    func possibleMatch(_ card: ContactCard) -> Bool {
+        guard !card.isDeleted else { return false }
+        return matches(card) || (fullName != nil && fullName == ContactIdentity(card).fullName)
     }
 
     func matchingDetail(_ other: Self) -> String? {
         if let username, username == other.username { return "@\(username)" }
-        return emails.intersection(other.emails).sorted().first
+        return emails.intersection(other.emails).sorted().first ?? phones.intersection(other.phones).sorted().first
     }
 }

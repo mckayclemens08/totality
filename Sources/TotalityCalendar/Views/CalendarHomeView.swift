@@ -14,9 +14,17 @@ public struct CalendarHomeView: View {
     @State private var path: [CalendarEntry] = []
     @State private var creating: EventDraft?
     @State private var showingSources = false
+    @State private var showingAlerts = false
+    @State private var searching = false
+    #if DEBUG
+    @State private var showingSampleInvite = false
+    #endif
+    @State private var nowRequest = 0
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var movingForward = true
     @State private var hasLoaded = false
     @Environment(\.calendarHandoffs) private var calendarHandoffs
+    @Environment(\.isOffline) private var isOffline
 
     private struct ForecastRequest: Equatable {
         let day: CalendarDay
@@ -34,9 +42,15 @@ public struct CalendarHomeView: View {
         return NavigationStack(path: $path) {
             content
                 .background(Backdrop())
-                .edgeSwipeBack(onClose)
+                .edgeSwipeBack(onClose, closesModule: true)
+                .clearsBottomBar()
                 .navigationDestination(for: CalendarEntry.self) { entry in
                     EventDetailView(entry: entry, model: model, onOpen: onOpen) { path.removeAll() }
+                        .clearsBottomBar()
+                }
+                .navigationDestination(isPresented: $searching) {
+                    CalendarSearchView(model: model) { entry in path.append(entry) } onBack: { searching = false }
+                        .clearsBottomBar()
                 }
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -47,6 +61,7 @@ public struct CalendarHomeView: View {
                 #endif
         }
         .tint(theme.accent.color)
+        .onHomeShortcut(.newEvent, ready: model.phase == .ready) { creating = model.newDraft() }
         .safeAreaInset(edge: .bottom) {
             if model.skippedAlerts > 0, path.isEmpty {
                 Text("\(model.skippedAlerts) \(model.skippedAlerts == 1 ? "alert is" : "alerts are") waiting. Totality keeps \(ReminderPlanner.limit) calendar alerts set at once. The rest are set up as these ring and when you open Calendar.")
@@ -58,7 +73,7 @@ public struct CalendarHomeView: View {
                     .padding(.horizontal, Space.s4)
             }
         }
-        .sheet(isPresented: isCreating) {
+        .pageCover(isPresented: isCreating) {
             if let creating {
                 NavigationStack {
                     EventEditorView(model: model, draft: creating, occurrence: nil, onDone: { self.creating = nil })
@@ -72,33 +87,57 @@ public struct CalendarHomeView: View {
             }
             .tint(theme.accent.color)
         }
+        .sheet(isPresented: $showingAlerts) {
+            DefaultAlertsSheet(model: model) { showingAlerts = false }
+                .tint(theme.accent.color)
+                .presentationDetents([.medium, .large])
+        }
         .alert("Calendar", isPresented: noticeShown) {
             Button("OK", role: .cancel) { model.notice = nil }
         } message: {
             Text(model.notice ?? "")
         }
+        #if DEBUG
+        .sheet(isPresented: $showingSampleInvite) {
+            CalendarInviteSheet(data: CalendarModel.sampleInvite, sender: CalendarFileSender(address: "school@example.com", name: "Utah Snow School", proved: true), model: model,
+                                onClose: { showingSampleInvite = false }, onOpen: { _ in showingSampleInvite = false })
+        }
+        #endif
         .task {
             model.showFront()
             await model.load()
             guard !Task.isCancelled else { return }
             model.takeRequestedDay()
             hasLoaded = true
+            #if DEBUG
+            model.openDebugMode()
+            switch model.debugRoute {
+            case "calendars": showingSources = true
+            case "cal-alerts": showingAlerts = true
+            case "cal-search": searching = true
+            case "event-new", "m-repeat-new": creating = model.newDraft()
+            case "cal-event", "cal-del", "guests", "m-repeat", "m-event":
+                // m-event is the hold menu, which a photograph can't open; the list it hangs from is shown.
+                if model.debugRoute != "m-event", let first = model.debugEntry ?? model.connectionSampleEntry { path = [first] }
+            case "invite-in": showingSampleInvite = true
+            default: break
+            }
+            #endif
             if let entry = model.takeRequestedEntry() { path = [entry] }
         }
         .onChange(of: model.requestedHit) {
             guard hasLoaded, let entry = model.takeRequestedEntry() else { return }
             path = [entry]
         }
+        .onChange(of: model.events.map { "\($0.id):\($0.updatedAt.timeIntervalSince1970)" }) {
+            guard hasLoaded, model.requestedHit != nil, let entry = model.takeRequestedEntry() else { return }
+            path = [entry]
+        }
         .task(id: ForecastRequest(day: model.selectedDay, locations: model.forecastLocations)) { await model.reloadDayForecast() }
+        .task(id: [model.today, model.selectedDay]) { await model.loadForecasts() }
         // The app keeps every source fresh before the Calendar opens. Pulling down asks straight away.
         .pullsToRefresh(with: model.refresher)
     }
-
-    #if os(iOS)
-    private static let monthNamesItself = true
-    #else
-    private static let monthNamesItself = false
-    #endif
 
     private var isCreating: Binding<Bool> {
         Binding(get: { creating != nil }, set: { if !$0 { creating = nil } })
@@ -108,54 +147,137 @@ public struct CalendarHomeView: View {
         Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })
     }
 
-    /// As on the glass canvas: back, "Calendar" in the middle, then the view menu (which also reaches
-    /// Google and device calendars, and Ask) and New event. Today shows under it when another day is open.
-    private var buttons: some View {
-        ModuleHeader("Calendar", onBack: onClose) {
-            if model.phase == .ready {
-                HeaderMenu("View", systemImage: model.mode.toolbarImage) {
-                    AskTotalityMenuButton(context: AIAskContext(module: .calendar))
-                    Divider()
-                    Picker("View", selection: $model.mode) {
-                        ForEach(CalendarModel.Mode.allCases, id: \.self) { mode in
-                            Label(model.name(of: mode), systemImage: mode.systemImage).tag(mode)
+    /// As on the mockup's front page: the large title at the left, New event and More at the right, and
+    /// the four views as pills under it. Home is on the bottom bar, and the edge swipe still goes back.
+    @ViewBuilder private var header: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                HStack(spacing: Space.s2) {
+                    Spacer(minLength: 0)
+                    buttons.dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                }
+                largeTitle
+            }
+            .padding(.horizontal, Space.s4)
+            .padding(.top, Space.s2)
+        } else {
+            HStack(spacing: Space.s2) {
+                largeTitle.lineLimit(1).minimumScaleFactor(0.6)
+                Spacer(minLength: Space.s2)
+                buttons
+            }
+            .frame(minHeight: Metric.headerButton)
+            .padding(.horizontal, Space.s4)
+            .padding(.top, Space.s2)
+        }
+    }
+
+    private var largeTitle: some View {
+        Text(model.phase == .ready ? model.frontTitle : "Calendar")
+            .font(Typeface.hero)
+            .foregroundStyle(Theme.current.textPrimary.color)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityAction(named: "Previous") { move(by: -1) }
+            .accessibilityAction(named: "Next") { move(by: 1) }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        if model.phase == .ready {
+            #if os(macOS)
+            if model.canMove {
+                HeaderButton("Previous", systemImage: "chevron.left") { move(by: -1) }
+                    .keyboardShortcut(.leftArrow, modifiers: [])
+                HeaderButton("Next", systemImage: "chevron.right") { move(by: 1) }
+                    .keyboardShortcut(.rightArrow, modifiers: [])
+            }
+            #endif
+            HeaderButton("New event", systemImage: "plus") { creating = model.newDraft() }
+                .keyboardShortcut("n", modifiers: .command)
+            HeaderMenu("More", systemImage: "ellipsis") {
+                Button("Search", systemImage: "magnifyingglass") { searching = true }
+                Button("Calendars", systemImage: "calendar") { showingSources = true }
+                Button("Default alerts", systemImage: "bell") { showingAlerts = true }
+                if model.mode == .day || (model.mode == .week && model.weekSpan == 7), model.visibleDays.contains(model.today) {
+                    Button("Now", systemImage: "clock") { nowRequest += 1 }
+                }
+                if model.mode == .day, case .noMatch = model.placeForecast, let choose = calendarHandoffs.chooseWeatherPlace {
+                    Button("Choose weather place", systemImage: "cloud.sun", action: choose)
+                }
+                Toggle("Week number", isOn: $model.showsWeekNumber)
+                if let source = model.groupSource, !source.groupLayers.isEmpty {
+                    Section("Groups") {
+                        ForEach(source.groupLayers) { layer in
+                            Toggle(layer.name, isOn: Binding(get: { layer.visible }, set: { source.setVisible($0, group: layer.id) }))
                         }
                     }
-                    Divider()
-                    Button("Calendars", systemImage: "calendar.badge.checkmark") { showingSources = true }
                 }
-                HeaderButton("New event", systemImage: "plus") { creating = model.newDraft() }
-                    .keyboardShortcut("n", modifiers: .command)
+                AskTotalityMenuButton(context: AIAskContext(module: .calendar))
             }
         }
-        .padding(.horizontal, Space.s4)
-        .padding(.top, Space.s2)
+    }
+
+    private func pillName(_ mode: CalendarModel.Mode) -> String {
+        switch mode {
+        case .month, .day: model.name(of: mode)
+        case .week: model.weekSpan == 7 ? "Week" : "\(model.weekSpan) days"
+        case .schedule: "List"
+        }
     }
 
     @ViewBuilder private var content: some View {
-        VStack(spacing: Space.s4) {
-            buttons
-            if let source = model.groupSource, !source.groupLayers.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: Space.s2) {
-                        ForEach(source.groupLayers) { layer in
-                            FilterPill(layer.name, isSelected: layer.visible) {
-                                source.setVisible(!layer.visible, group: layer.id)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, Space.s4)
-                }
-                .scrollClipDisabled()
+        VStack(spacing: Space.s3) {
+            header
+            if model.phase == .ready {
+                FilterPills(CalendarModel.Mode.allCases, selection: $model.mode, title: pillName)
+                    .contentMargins(.horizontal, Space.s4, for: .scrollContent)
             }
             phaseContent
+        }
+        // The month and the list show tasks and birthdays too; the day pages ask for their own.
+        .task(id: LinkedRequest(ready: model.phase == .ready, days: model.linkedDays)) {
+            let days = model.linkedDays
+            if model.phase == .ready, !days.isEmpty { await model.loadLinked(days: days) }
+        }
+    }
+
+    private struct LinkedRequest: Equatable {
+        let ready: Bool
+        let days: [CalendarDay]
+    }
+
+    private func open(_ entry: CalendarEntry) {
+        if !model.openLinked(entry) { path.append(entry) }
+    }
+
+    /// With no weather line to share, Today sits beside the week strip instead of taking a line of its own.
+    private var isTodayBesideStrip: Bool {
+        model.mode == .day && model.dayForecast == nil && model.forecastLocations.isEmpty && !typeSize.isAccessibilitySize
+    }
+
+    private var todayPill: some View {
+        HeaderPill("Today") {
+            movingForward = model.selectedDay < model.today
+            withMotion(Motion.snappy) { model.showToday() }
+            nowRequest += 1
+        }
+        .padding(.trailing, Space.s4)
+    }
+
+    /// The day's forecast with Today beside it on the day; elsewhere Today only when it has somewhere to go.
+    @ViewBuilder private var todayRow: some View {
+        if !isTodayBesideStrip, model.mode == .day || !model.isShowingToday {
+            HStack(spacing: Space.s2) {
+                if model.mode == .day { forecastRow }
+                Spacer(minLength: 0)
+                todayPill
+            }
         }
     }
 
     @ViewBuilder private var phaseContent: some View {
         switch model.phase {
         case .loading:
-            LoadingCard("Calendar", status: "Loading your calendar")
+            SkeletonList(rows: 6)
                 .statePage(top: 0)
         case .failed:
             ProblemCard(
@@ -165,10 +287,21 @@ public struct CalendarHomeView: View {
             .statePage(top: 0)
         case .ready:
             VStack(spacing: Space.s3) {
-                // On the phone the month's card names it, as on the canvas.
-                if !Self.monthNamesItself || model.mode != .month { header }
-                if model.mode == .day { WeekStrip(model: model) }
-                if model.mode == .day || model.mode == .week { forecastRow }
+                if isOffline {
+                    OfflineLine()
+                        .padding(.horizontal, Space.s4)
+                }
+                if model.refreshFailed {
+                    FailedRefreshCard(hasSaved: !model.events.isEmpty) { Task { await model.load() } }
+                        .padding(.horizontal, Space.s4)
+                }
+                if model.mode == .day {
+                    HStack(spacing: 0) {
+                        WeekStrip(model: model)
+                        if isTodayBesideStrip { todayPill }
+                    }
+                }
+                todayRow
                 UnreadableNote(model: model)
                 RefreshStatusLine(model.refresher)
                 GoogleSyncNote(model: model)
@@ -199,8 +332,8 @@ public struct CalendarHomeView: View {
                     forecastStatus("No cached forecast for \(place).", action: checkEventWeather)
                 case .outsideForecast(let place):
                     forecastStatus("No forecast for \(place) on this date.")
-                case .noMatch:
-                    forecastStatus("No saved Weather place matches this day’s event locations.", action: calendarHandoffs.chooseWeatherPlace)
+                // No saved place: no line at all. Choosing one is in More.
+                case .noMatch: EmptyView()
                 case .failed(let place):
                     forecastStatus("Couldn’t check weather for \(place).", action: checkEventWeather)
                 case nil: EmptyView()
@@ -217,7 +350,6 @@ public struct CalendarHomeView: View {
             Text(status).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
             if let action { HeaderPill("Check weather", action: action) }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Space.s4)
     }
 
@@ -229,52 +361,19 @@ public struct CalendarHomeView: View {
         switch model.mode {
         case .month:
             MonthView(
-                model: model, onOpen: { path.append($0) },
+                model: model, onOpen: { open($0) },
                 onNew: { creating = model.newDraft() }
             )
+        case .week where model.weekSpan < 7:
+            DayColumnsView(model: model, onOpen: { path.append($0) }) { creating = model.newDraft(on: $0, hour: $1) }
         case .day, .week:
-            DayTimelineView(model: model, onOpen: { path.append($0) }) { day, hour in
-                creating = model.newDraft(on: day, hour: hour)
-            }
+            DayTimelineView(
+                model: model, onOpen: { path.append($0) }, onNew: { creating = model.newDraft(on: $0, hour: $1) },
+                onSpan: { creating = model.newDraft(on: $0, fromMinute: $1, toMinute: $2) }, nowRequest: nowRequest
+            )
         case .schedule:
             schedule
         }
-    }
-
-    /// The period showing, like "December 2026", and Today when another day is open.
-    private var header: some View {
-        HStack(spacing: Space.s2) {
-            Text(model.title)
-                .font(Typeface.title)
-                .foregroundStyle(Theme.current.textPrimary.color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            if !model.isShowingToday {
-                HeaderPill("Today") {
-                    movingForward = model.selectedDay < model.today
-                    withMotion(Motion.snappy) { model.showToday() }
-                }
-            }
-        }
-            .accessibilityAction(named: "Previous") { move(by: -1) }
-            .accessibilityAction(named: "Next") { move(by: 1) }
-            #if os(macOS)
-            .overlay(alignment: .trailing) {
-                if model.canMove {
-                    HStack(spacing: Space.s2) {
-                        Button("Previous", systemImage: "chevron.left") { move(by: -1) }
-                            .keyboardShortcut(.leftArrow, modifiers: [])
-                        Button("Next", systemImage: "chevron.right") { move(by: 1) }
-                            .keyboardShortcut(.rightArrow, modifiers: [])
-                    }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.plain)
-                }
-            }
-            #endif
-            .padding(.horizontal, Space.s4)
     }
 
     private func move(by steps: Int) {
@@ -295,7 +394,7 @@ public struct CalendarHomeView: View {
 
     @ViewBuilder private var schedule: some View {
         let theme = Theme.current
-        let days = model.schedule
+        let days = model.listDays
         if days.isEmpty && model.unreadable == 0 {
             EmptyCard(
                 "Nothing coming up", systemImage: "calendar",
@@ -312,14 +411,13 @@ public struct CalendarHomeView: View {
                 LazyVStack(alignment: .leading, spacing: Space.s3, pinnedViews: .sectionHeaders) {
                     ForEach(days, id: \.day) { day in
                         Section {
-                            GlassGroup {
-                                ForEach(day.entries) { entry in
-                                    EventTile(entry: entry, isNext: entry.id == next)
-                                        .tappable { path.append(entry) }
-                                }
+                            ForEach(day.entries) { entry in
+                                EventTile(entry: entry, isNext: entry.id == next, detail: scheduleDetail(entry, on: day.day))
+                                    .tappable { open(entry) }
+                                    .eventHoldMenu(entry, model: model)
                             }
                         } header: {
-                            Text(scheduleHeading(day.day, count: day.entries.count))
+                            Text(scheduleHeading(day.day))
                                 .font(Typeface.caption.weight(.semibold))
                                 .foregroundStyle(theme.textSecondary.color)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -335,9 +433,55 @@ public struct CalendarHomeView: View {
         }
     }
 
-    /// "Tuesday · 4 events", as on the canvas.
-    private func scheduleHeading(_ day: CalendarDay, count: Int) -> String {
-        "\(model.heading(for: day)) · \(count == 1 ? "1 event" : "\(count) events")"
+    /// "Today", "Saturday", and the date once a weekday alone would be unclear.
+    private func scheduleHeading(_ day: CalendarDay) -> String {
+        if day == model.today { return "Today" }
+        if day < model.today.adding(days: 7, in: model.display) { return model.written(day, .dateTime.weekday(.wide)) }
+        return model.written(day, .dateTime.weekday(.wide).month(.wide).day())
+    }
+
+    private func scheduleDetail(_ entry: CalendarEntry, on day: CalendarDay) -> String {
+        guard let forecast = model.forecasts[day] else { return model.detail(of: entry) }
+        return "\(model.detail(of: entry)) · \(forecast.high)° and \(forecast.conditions.lowercased())"
+    }
+}
+
+/// The groups that see free time without asking each time. Stopping one takes effect at once.
+struct FreeTimeSheet: View {
+    let shares: (@MainActor @Sendable () -> [FreeTimeShare])?
+    let stop: (@MainActor @Sendable (String) -> Void)?
+    let onDone: () -> Void
+
+    var body: some View {
+        let current = shares?() ?? []
+        VStack(spacing: Space.s3) {
+            ModuleHeader("Who sees when I’m free", backTitle: "Close", onBack: onDone)
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+            ScrollView {
+                if current.isEmpty {
+                    EmptyCard("Nobody", systemImage: "eye.slash")
+                        .padding(Space.s4)
+                } else {
+                    GlassGroup {
+                        LazyVStack(spacing: Space.s3) {
+                            ForEach(current) { share in
+                                HStack(spacing: Space.s2) {
+                                    Text(share.name).font(Typeface.body).frame(maxWidth: .infinity, alignment: .leading)
+                                    HeaderPill("Stop") { stop?(share.id) }
+                                        .accessibilityLabel("Stop showing \(share.name) when I’m free")
+                                }
+                            }
+                        }
+                        .padding(.vertical, Space.s2)
+                    }
+                    .padding(Space.s4)
+                }
+            }
+            .topScrollFade()
+        }
+        .foregroundStyle(Theme.current.textPrimary.color)
+        .background(Backdrop())
     }
 }
 
@@ -346,42 +490,37 @@ public struct CalendarHomeView: View {
 struct WeekStrip: View {
     let model: CalendarModel
 
-    private var days: [CalendarDay] {
-        let display = model.display
-        let weekday = display.component(.weekday, from: model.selectedDay.start(in: display))
-        let first = model.selectedDay.adding(days: -((weekday - display.firstWeekday + 7) % 7), in: display)
-        return (0..<7).map { first.adding(days: $0, in: display) }
-    }
-
     var body: some View {
         HStack(spacing: Space.s1 / 2) {
-            ForEach(days, id: \.self) { day in
+            ForEach(model.stripDays, id: \.self) { day in
                 cell(day)
             }
         }
         .padding(Space.s1 + Space.s1 / 2)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         .padding(.horizontal, Space.s4)
+        // Seven to a row only fit up to here.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     private func cell(_ day: CalendarDay) -> some View {
         let theme = Theme.current
         let isChosen = day == model.selectedDay
         let hasEvents = !model.entries(on: day).isEmpty
-        return VStack(spacing: Space.s1) {
+        return VStack(spacing: Space.s1 / 2) {
             Text(model.written(day, .dateTime.weekday(.narrow)))
                 .font(Typeface.micro)
                 .foregroundStyle(isChosen ? theme.accentOn.color : theme.textSecondary.color)
             Text("\(day.day)")
-                .font(Typeface.headline)
+                .font(Typeface.callout)
                 .monospacedDigit()
-                .foregroundStyle(isChosen ? theme.accentOn.color : (day == model.today ? theme.accent.color : theme.textPrimary.color))
+                .foregroundStyle(isChosen ? theme.accentOn.color : theme.textPrimary.color)
             Circle()
                 .fill(isChosen ? theme.accentOn.color : theme.accent.color)
                 .frame(width: Space.s1, height: Space.s1)
                 .opacity(hasEvents ? 1 : 0)
         }
-        .padding(.vertical, Space.s2)
+        .padding(.vertical, Space.s1)
         .frame(maxWidth: .infinity)
         .background {
             if isChosen {
@@ -442,6 +581,8 @@ struct CalendarMessage: View {
 }
 
 struct DeviceCalendarsView: View {
+    @Environment(\.calendarHandoffs) private var handoffs
+    @State private var showingFreeTime = false
     let model: CalendarModel
     let onDone: () -> Void
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
@@ -456,28 +597,29 @@ struct DeviceCalendarsView: View {
             .padding(.top, Space.s2)
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) {
-                    if model.canUseGoogle { GoogleCalendarsSection(model: model, signingIn: signIn, disconnect: askToDisconnect) }
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        SectionLabel("Events you add here")
-                        GlassGroup {
-                            VStack(alignment: .leading, spacing: Space.s3) {
-                                Label(
-                                    model.isSynced
-                                        ? "Encrypted, and synced between your devices."
-                                        : "Encrypted, and can't be recovered on a new device yet.",
-                                    systemImage: model.isSynced ? "lock" : "iphone"
-                                )
-                                .font(Typeface.body)
-                                .foregroundStyle(theme.textSecondary.color)
+                    GlassGroup {
+                        VStack(alignment: .leading, spacing: Space.s3) {
+                            Toggle("Totality", isOn: Binding(get: { model.showsOwnEvents }, set: { model.setShowsOwnEvents($0) }))
+                            if let source = model.groupSource {
+                                ForEach(source.groupLayers) { layer in
+                                    Toggle(layer.name, isOn: Binding(get: { layer.visible }, set: { source.setVisible($0, group: layer.id) }))
+                                }
                             }
-                            .padding(.vertical, Space.s2)
+                            // Said only where it warns of a loss.
+                            if !model.isSynced {
+                                Text("Events you add here are encrypted, and can't be recovered on a new device yet.")
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(theme.textSecondary.color)
+                            }
                         }
+                        .padding(.vertical, Space.s2)
                     }
+                    if model.canUseGoogle { GoogleCalendarsSection(model: model, signingIn: signIn, disconnect: askToDisconnect) }
                     switch model.deviceAccess {
                     case .notAsked:
                         GlassGroup {
                             VStack(alignment: .leading, spacing: Space.s3) {
-                                Text("Show the calendars already on this device, including any Google account you've added to it. They're read-only here, Totality doesn't copy or encrypt them, and Apple or Google keeps them in sync.")
+                                Text("Calendars on this iPhone are read only, and Totality doesn't encrypt them.")
                                     .font(Typeface.body)
                                     .foregroundStyle(theme.textSecondary.color)
                                 HeaderPill("Show my calendars") { Task { await model.allowDeviceCalendars() } }
@@ -486,12 +628,17 @@ struct DeviceCalendarsView: View {
                         }
                     case .denied:
                         GlassGroup {
-                            Text("Totality can't see this device's calendars. You can allow it in Settings, under Privacy & Security, then Calendars.")
-                                .font(Typeface.body)
-                                .foregroundStyle(theme.textSecondary.color)
+                            VStack(alignment: .leading, spacing: Space.s3) {
+                                Text("Totality can't see this device's calendars. You can allow it in Settings. Totality's own events and Google calendars still work.")
+                                    .font(Typeface.body)
+                                    .foregroundStyle(theme.textSecondary.color)
+                                SystemSettingsPill()
+                            }
+                            .padding(.vertical, Space.s2)
                         }
                     case .allowed:
                         VStack(alignment: .leading, spacing: Space.s2) {
+                            SectionLabel("On this iPhone")
                             GlassGroup {
                                 VStack(alignment: .leading, spacing: Space.s3) {
                                     if model.deviceCalendars.isEmpty {
@@ -503,22 +650,18 @@ struct DeviceCalendarsView: View {
                                         Toggle(isOn: visible(calendar)) {
                                             VStack(alignment: .leading, spacing: Space.s1) {
                                                 Text(calendar.title).font(Typeface.body)
-                                                if !calendar.account.isEmpty {
-                                                    Text(calendar.account)
-                                                        .font(Typeface.caption)
-                                                        .foregroundStyle(theme.textSecondary.color)
-                                                }
+                                                Text(calendar.account.isEmpty || calendar.account == calendar.title ? "Read only" : "Read only · \(calendar.account)")
+                                                    .font(Typeface.caption)
+                                                    .foregroundStyle(theme.textSecondary.color)
                                             }
                                         }
                                     }
                                 }
                                 .padding(.vertical, Space.s2)
                             }
-                            Text("Read-only here. Totality doesn't copy or encrypt these.")
-                                .font(Typeface.caption)
-                                .foregroundStyle(Theme.current.textSecondary.color)
                         }
                     }
+                    if let shares = handoffs.freeTimeShares?() { freeTimeRow(shares) }
                 }
                 .font(Typeface.body)
                 .foregroundStyle(Theme.current.textPrimary.color)
@@ -538,6 +681,27 @@ struct DeviceCalendarsView: View {
             Button("Disconnect", role: .destructive) { Task { await model.disconnectGoogle(account) } }
         } message: { _ in
             Text(GoogleCalendarWording.disconnecting(alsoEnds: disconnectingAlsoEnds))
+        }
+    }
+
+    private func freeTimeRow(_ shares: [FreeTimeShare]) -> some View {
+        GlassGroup {
+            Button {
+                showingFreeTime = true
+            } label: {
+                SideBySide {
+                    Text("Who sees when I’m free").frame(maxWidth: .infinity, alignment: .leading)
+                    Text(shares.isEmpty ? "Nobody" : shares.map(\.name).formatted(.list(type: .and)))
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                }
+                .padding(.vertical, Space.s2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .sheet(isPresented: $showingFreeTime) {
+            FreeTimeSheet(shares: handoffs.freeTimeShares, stop: handoffs.stopSharingFreeTime) { showingFreeTime = false }
+                .presentationDetents([.medium, .large])
         }
     }
 

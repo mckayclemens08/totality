@@ -7,9 +7,9 @@
 // Uploads come in pieces, because Cloudflare stops any one request at 100 MB, and a piece that's cut off
 // is simply sent again: `HEAD` says how far the upload got. A blob is finished with its size and SHA-256,
 // so a file that went wrong on the way never takes a real name, and a finished blob never changes.
-import { createHash } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { link, lstat, mkdir, open, readdir, rm, statfs, unlink } from 'node:fs/promises'
+import { link, lstat, mkdir, open, readdir, rm, statfs, unlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -98,6 +98,22 @@ export class Blobs {
     this.usage = new Map()
     this.counts = new Map()
     this.locks = new Map()
+    this.deleted = new Set()
+  }
+
+  deletedMarker(account) {
+    if (!ID.test(account)) throw new Error('not an account')
+    return join(this.root, 'deleted', account)
+  }
+
+  async isDeleted(account) {
+    if (!ID.test(account)) return false
+    if (this.deleted.has(account)) return true
+    if ((await lstatIfThere(this.deletedMarker(account))) !== null) {
+      this.deleted.add(account)
+      return true
+    }
+    return false
   }
 
   folder(account) {
@@ -273,6 +289,20 @@ export class Blobs {
     return removed
   }
 
+  /** Marks the account deleted, removes every blob and unfinished upload, and verifies the folder is gone. */
+  async removeAccount(account) {
+    const marker = this.deletedMarker(account)
+    await mkdir(join(this.root, 'deleted'), { recursive: true })
+    await writeFile(marker, '')
+    this.deleted.add(account)
+    const dir = this.folder(account)
+    await rm(dir, { recursive: true, force: true })
+    this.usage.delete(account)
+    this.counts.delete(account)
+    if ((await lstatIfThere(dir)) !== null) throw new Error('account folder remains')
+    return { deleted: true, store: 'blobs', account }
+  }
+
   /** Clears uploads nobody finished within the week. */
   async sweep(now = Date.now()) {
     let folders
@@ -306,7 +336,7 @@ export class Blobs {
  *  Only a hash of the token is kept, and only for accounts. */
 export function rememberingSignIns(checkSignIn, { clock = Date.now, seconds = 60, most = 1_000 } = {}) {
   const known = new Map()
-  return async (token) => {
+  const lookup = async (token) => {
     const key = createHash('sha256').update(token).digest('base64')
     const held = known.get(key)
     if (held && held.until > clock()) return held.account
@@ -319,21 +349,52 @@ export function rememberingSignIns(checkSignIn, { clock = Date.now, seconds = 60
     }
     return account
   }
+  lookup.forget = (accountID) => {
+    for (const [key, held] of known) {
+      if (held.account?.id === accountID) known.delete(key)
+    }
+  }
+  return lookup
 }
 
 /** No sockets in here, so every rule can be tested. `checkSignIn(token)` returns an account or null, and
  *  throws if it can't tell. `limitFor(account)` is the account's limit in bytes. `diskFree()` is the
  *  bytes left on the disk. */
 export class BlobGate {
-  constructor({ checkSignIn, blobs, limitFor, diskFree, floor = DISK_FLOOR }) {
-    Object.assign(this, { checkSignIn, blobs, limitFor, diskFree, floor })
+  constructor({ checkSignIn, blobs, limitFor, diskFree, floor = DISK_FLOOR, deletionSecret = null }) {
+    Object.assign(this, { checkSignIn, blobs, limitFor, diskFree, floor, deletionSecret })
     this.working = 0
+  }
+
+  deletionAuthorized(header) {
+    const token = TOKEN.exec(header ?? '')?.[1]
+    if (!this.deletionSecret || this.deletionSecret.length < 32 || !token) return false
+    const left = Buffer.from(token)
+    const right = Buffer.from(this.deletionSecret)
+    return left.length === right.length && timingSafeEqual(left, right)
   }
 
   /** `request` is `{ method, path, headers, body }`, where `body` is the request itself, read only once
    *  the caller is proven. Returns `{ status, headers, body }`, where `body` is a Buffer or a stream. */
   async respond({ method, path, headers = {}, body }) {
     if (path === '/blobs/health') return method === 'GET' ? json(200, { ok: true }) : empty(405)
+    const adminAccount = /^\/blobs\/admin\/accounts\/([^/]+)$/.exec(path)?.[1]
+    if (adminAccount !== undefined) {
+      if (!this.deletionSecret || this.deletionSecret.length < 32) return empty(404)
+      if (method !== 'DELETE') return empty(405)
+      if (!this.deletionAuthorized(headers.authorization)) return empty(401)
+      if (!ID.test(adminAccount)) return empty(400)
+      try {
+        const result = await this.blobs.alone(adminAccount, async () => {
+          const out = await this.blobs.removeAccount(adminAccount)
+          this.checkSignIn.forget?.(adminAccount)
+          return out
+        })
+        return json(200, result)
+      } catch {
+        return empty(503)
+      }
+    }
     const id = /^\/blobs\/([^/]*)$/.exec(path)?.[1]
     if (id === undefined) return empty(404)
     const named = id !== 'usage' && id !== 'list'
@@ -429,6 +490,7 @@ export class BlobGate {
     const declared = headers['content-length']
     if (declared !== undefined && Number(declared) > MAX_PIECE) return empty(413, { Connection: 'close' })
     return this.blobs.alone(account.id, async () => {
+      if (await this.blobs.isDeleted(account.id)) return empty(401)
       const used = await this.blobs.used(account.id)
       const free = await this.diskFree()
       const room = (more) => used + more <= limit && free - more >= this.floor
@@ -453,7 +515,10 @@ export class BlobGate {
     }
     const { size, sha256 } = request ?? {}
     if (!Number.isSafeInteger(size) || size < 1 || typeof sha256 !== 'string' || !SHA256.test(sha256)) return empty(400)
-    const status = await this.blobs.alone(account.id, () => this.blobs.finish(account.id, id, size, sha256))
+    const status = await this.blobs.alone(account.id, async () => {
+      if (await this.blobs.isDeleted(account.id)) return 401
+      return this.blobs.finish(account.id, id, size, sha256)
+    })
     return empty(status)
   }
 }
@@ -504,6 +569,9 @@ function liveGate() {
     checkSignIn: rememberingSignIns(checkSignIn),
     blobs,
     limitFor: (account) => (large.has(account.name) ? LARGE_LIMIT : LIMIT),
+    deletionSecret: process.env.ACCOUNT_DELETION_SECRET && process.env.ACCOUNT_DELETION_SECRET.length >= 32
+      ? process.env.ACCOUNT_DELETION_SECRET
+      : null,
     diskFree: async () => {
       const disk = await statfs(root)
       return disk.bavail * disk.bsize

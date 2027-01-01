@@ -52,6 +52,28 @@ private struct Searcher: ModuleSearcher {
         #expect(searcher.log.queries.isEmpty)
     }
 
+    @Test("Closing without opening a hit keeps the visible row only for its own query")
+    func scrollWithoutOpening() async throws {
+        let model = model()
+        model.query = "permit"
+        await finished(model)
+        let hit = try #require(model.results.groups.first?.hits.first)
+        model.rememberPosition(hit.id, for: "permit")
+        model.rememberPosition(nil, for: "permit")
+        #expect(model.lastScrollID == hit.id)
+        model.query = "trail"
+        #expect(model.lastScrollID == nil)
+        await finished(model)
+        let next = try #require(model.results.groups.first?.hits.first)
+        model.rememberPosition(next.id, for: "permit")
+        model.rememberPosition(hit.id, for: "trail")
+        #expect(model.lastScrollID == nil)
+        model.rememberPosition(next.id, for: "trail")
+        #expect(model.lastScrollID == next.id)
+        model.reset()
+        #expect(model.lastScrollID == nil)
+    }
+
     @Test("Typing searches, and the results arrive")
     func searches() async {
         let model = model()

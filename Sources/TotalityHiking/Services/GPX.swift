@@ -87,6 +87,8 @@ public enum GPXReader {
         var tracks: [[GPXPoint]] = []
         var routes: [[GPXPoint]] = []
         var waypoints = 0
+        /// Real files nest a handful deep; far deeper is not one.
+        static let maxDepth = 32
 
         private var path: [String] = []
         private var text = ""
@@ -101,6 +103,11 @@ public enum GPXReader {
                     return
                 }
                 sawRoot = true
+            }
+            guard path.count < Self.maxDepth else {
+                sawRoot = false
+                parser.abortParsing()
+                return
             }
             path.append(element)
             text = ""

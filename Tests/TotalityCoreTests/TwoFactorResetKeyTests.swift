@@ -33,11 +33,43 @@ struct TwoFactorResetKeyTests {
         #expect(try backup.open(with: recovery) == root)
         #expect(!backup.opens(with: try RecoveryKey(bytes: bytes(reset.publicKey))))
     }
+}
 
-    private func bytes(_ hex: String) -> Data {
-        Data(stride(from: 0, to: hex.count, by: 2).compactMap { at in
-            let start = hex.index(hex.startIndex, offsetBy: at)
-            return UInt8(hex[start..<hex.index(start, offsetBy: 2)], radix: 16)
-        })
+@Suite("The key that replaces a forgotten password")
+struct PasswordResetKeyTests {
+    private let recovery = try! RecoveryKey(bytes: Data(0..<32))
+    private let challenge = String(repeating: "ab", count: 54)
+
+    /// The vectors were made with Node, so the app and the password-reset function can't drift apart.
+    @Test func theSameRecoveryKeyAlwaysMakesTheSameKey() throws {
+        #expect(try PasswordResetKey(recovery).publicKey == "ea745560b5da48886f2a8b2590edfb56f1eec0b920ba840e8e6bfedef06a5760")
+        #expect(try PasswordResetKey(recovery).publicKey != TwoFactorResetKey(recovery).publicKey, "one is never an answer to the other")
     }
+
+    @Test func anAnswerIsForOneUsernameOneChallengeAndOnePassword() throws {
+        let key = try PasswordResetKey(recovery)
+        let signature = try bytes(key.answer(username: "maddie_h", challenge: challenge, newPassword: "lake loop at dawn"))
+        let pub = try Curve25519.Signing.PublicKey(rawRepresentation: bytes(key.publicKey))
+        let hash = "ed73defa45de816add4cae9c2e010f815178d53e50236fa9bdc8a424a5d40077"
+        #expect(pub.isValidSignature(signature, for: Data("totality/password-reset/v1\nmaddie_h\n\(challenge)\n\(hash)".utf8)))
+        for other in [
+            PasswordResetKey.message(username: "maddie_x", challenge: challenge, newPassword: "lake loop at dawn"),
+            PasswordResetKey.message(username: "maddie_h", challenge: String(repeating: "cd", count: 54), newPassword: "lake loop at dawn"),
+            PasswordResetKey.message(username: "maddie_h", challenge: challenge, newPassword: "lake loop at dusk"),
+        ] {
+            #expect(!pub.isValidSignature(signature, for: other))
+        }
+    }
+
+    @Test func itOpensNothing() throws {
+        let backup = try KeyBackup.seal(try ContentRootKey.generate(), with: recovery)
+        #expect(!backup.opens(with: try RecoveryKey(bytes: bytes(PasswordResetKey(recovery).publicKey))))
+    }
+}
+
+private func bytes(_ hex: String) -> Data {
+    Data(stride(from: 0, to: hex.count, by: 2).compactMap { at in
+        let start = hex.index(hex.startIndex, offsetBy: at)
+        return UInt8(hex[start..<hex.index(start, offsetBy: 2)], radix: 16)
+    })
 }

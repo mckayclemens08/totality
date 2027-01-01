@@ -17,8 +17,7 @@ public struct PendingGPXImport: Sendable {
     }
 }
 
-/// Groups, GPX import and export, and Statistics (owner, 2026-11-26). All of it is sealed on this iPhone,
-/// and nothing here sends anything anywhere.
+/// Groups, GPX import and export, and Statistics. Sealed with the content key and synced across devices.
 extension HikingModel {
     // MARK: Groups
 
@@ -28,36 +27,36 @@ extension HikingModel {
         guard let clean = HikeGroup.clean(name) else { return nil }
         let group = HikeGroup(name: clean)
         let before = groups
-        groups.append(group)
+        allGroups.append(group)
         guard await persistGroups() else {
-            groups = before
+            allGroups = before
             return nil
         }
         return group
     }
 
     public func renameGroup(_ group: HikeGroup, to name: String) async {
-        guard let clean = HikeGroup.clean(name), let index = groups.firstIndex(where: { $0.id == group.id }) else { return }
-        groups[index].name = clean
+        guard let clean = HikeGroup.clean(name), let index = allGroups.firstIndex(where: { $0.id == group.id }) else { return }
+        allGroups[index].name = clean
         _ = await persistGroups()
     }
 
     /// Deletes the group and moves its trails to All saved. No trail is deleted.
     public func deleteGroup(_ group: HikeGroup) async {
-        for index in saved.indices where saved[index].groupID == group.id {
-            saved[index].groupID = nil
-            try? await log?.save(saved[index])
+        for index in allSaved.indices where allSaved[index].groupID == group.id {
+            allSaved[index].groupID = nil
+            try? await log?.save(allSaved[index])
         }
-        groups.removeAll { $0.id == group.id }
+        allGroups.removeAll { $0.id == group.id }
         _ = await persistGroups()
     }
 
     /// Puts a saved trail in one group, or in none with nil.
     public func move(_ trail: Trail, to groupID: UUID?) async {
-        guard let index = saved.firstIndex(where: { $0.id == trail.id }) else { return }
+        guard let index = allSaved.firstIndex(where: { $0.id == trail.id }) else { return }
         if let groupID, !groups.contains(where: { $0.id == groupID }) { return }
-        saved[index].groupID = groupID
-        try? await log?.save(saved[index])
+        allSaved[index].groupID = groupID
+        try? await log?.save(allSaved[index])
     }
 
     public func group(named id: UUID?) -> HikeGroup? {
@@ -73,7 +72,7 @@ extension HikingModel {
     private func persistGroups() async -> Bool {
         guard let log else { return false }
         do {
-            try await log.saveGroups(groups)
+            try await log.saveGroups(allGroups)
             return true
         } catch {
             notice = "Groups couldn't be saved on this iPhone"
@@ -109,7 +108,7 @@ extension HikingModel {
         do {
             try await log.save(trail)
             guard !importsClosed else { return false }
-            saved.insert(trail, at: 0)
+            allSaved.insert(trail, at: 0)
             let place = group(named: trail.groupID).map { "Saved to \($0.name)" } ?? "Saved \(trail.name)"
             notice = place
             return true

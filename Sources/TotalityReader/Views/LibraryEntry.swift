@@ -13,12 +13,15 @@ enum LibraryEntry: Identifiable, Equatable {
     case item(ReaderItem)
     case driveFolder(DriveLink)
     case driveFile(DriveListedFile)
+    /// A Drive file opened lately that no linked folder lists at its top, so it's only known by that opening.
+    case driveRecent(DriveRecent, needsConnecting: Bool)
 
     var id: UUID {
         switch self {
         case .item(let item): item.id
         case .driveFolder(let link): UUID(derivedFrom: "totality.reader.drive.link.\(link.id)")
         case .driveFile(let file): DriveModel.readerID(account: file.account, fileID: file.entry.id)
+        case .driveRecent(let recent, _): DriveModel.shelfID(recent)
         }
     }
 
@@ -27,6 +30,7 @@ enum LibraryEntry: Identifiable, Equatable {
         case .item(let item): item.displayTitle
         case .driveFolder(let link): link.name
         case .driveFile(let file): DriveModel.title(of: file.entry.name)
+        case .driveRecent(let recent, _): DriveModel.title(of: recent.title)
         }
     }
 
@@ -35,6 +39,7 @@ enum LibraryEntry: Identifiable, Equatable {
         case .item(let item): item.typeName
         case .driveFolder: "Folder"
         case .driveFile(let file): file.entry.typeName
+        case .driveRecent(let recent, _): DriveEntry(id: recent.id, name: recent.title, mime: recent.mime).typeName
         }
     }
 
@@ -49,6 +54,9 @@ enum LibraryEntry: Identifiable, Equatable {
             ReaderItem(id: id, kind: .file, title: title, collection: nil, mime: GoogleDrive.readerMime(for: file.entry)?.opensAs ?? file.entry.mime,
                        byteCount: file.entry.size ?? 0, createdAt: file.entry.modifiedAt ?? .distantPast,
                        updatedAt: file.entry.modifiedAt ?? .distantPast, listenPosition: 0)
+        case .driveRecent(let recent, _):
+            ReaderItem(id: id, kind: .file, title: title, collection: nil, mime: recent.mime, byteCount: 0,
+                       createdAt: recent.openedAt, updatedAt: recent.openedAt, listenPosition: 0)
         }
     }
 
@@ -67,7 +75,10 @@ extension ReaderModel {
         let contents = library.contents(of: folder, sortedBy: sort)
         let linked = folder == nil ? (drive?.links ?? []) + (drive?.elsewhere ?? []) : []
         guard !linked.isEmpty else { return (contents.folders + contents.items).map(LibraryEntry.item) }
-        return sorted(contents.folders.map(LibraryEntry.item) + linked.map(LibraryEntry.driveFolder), by: sort)
+        return sorted(contents.folders.map(LibraryEntry.item) + linked.map { link in
+            if let file = link.file { return LibraryEntry.driveFile(DriveListedFile(account: link.account, folderID: file.id, entry: file)) }
+            return .driveFolder(link)
+        }, by: sort)
             + contents.items.map(LibraryEntry.item)
     }
 
@@ -77,6 +88,22 @@ extension ReaderModel {
         let files = (drive?.files ?? []).filter { LibraryEntry.filter(for: $0.entry) == filter }
         guard !files.isEmpty else { return own }
         return sorted(own + files.map(LibraryEntry.driveFile), by: sort)
+    }
+
+    /// The front page's list: the top of the library, the linked Drive folders and the Drive files opened
+    /// lately, mixed together in the chosen order.
+    func frontEntries(sortedBy sort: ReaderSort) -> [LibraryEntry] {
+        let contents = library.contents(of: nil, sortedBy: sort)
+        var rows = (contents.folders + contents.items).map(LibraryEntry.item)
+        rows += ((drive?.links ?? []) + (drive?.elsewhere ?? [])).filter { $0.file == nil }.map(LibraryEntry.driveFolder)
+        for recent in drive?.recent ?? [] where !recent.isFolder {
+            if let file = drive?.files.first(where: { $0.account == recent.account && $0.entry.id == recent.id }) {
+                rows.append(.driveFile(file))
+            } else {
+                rows.append(.driveRecent(recent, needsConnecting: drive?.needsConnecting(recent.account) ?? false))
+            }
+        }
+        return sorted(rows, by: sort)
     }
 
     private func sorted(_ entries: [LibraryEntry], by sort: ReaderSort) -> [LibraryEntry] {
@@ -97,6 +124,7 @@ extension ReaderModel {
                 case .driveFile(let file):
                     let changed = file.entry.modifiedAt ?? .distantPast
                     return (entry, sort == .opened ? opened[GoogleDrive.key(file.account, file.entry.id)] ?? changed : changed)
+                case .driveRecent(let recent, _): return (entry, recent.openedAt)
                 }
             }
             return dated.sorted { $0.1 == $1.1 ? byName($0.0, $1.0) : $0.1 > $1.1 }.map(\.0)
@@ -113,12 +141,16 @@ extension ReaderModel {
             if let problem = drive.problem(link.folderID, account: link.account), !problem.isPassing { return problem.message }
             if drive.needsAllowing.contains(link.account) { return DriveProblem.notAllowed.message }
             return "Google Drive · Not end-to-end encrypted"
-        case .driveFile(let file): return "\(file.entry.detail) · Google Drive"
+        case .driveFile(let file): return "Google Drive · Not end-to-end encrypted · \(file.entry.detail)"
+        case .driveRecent(_, let needsConnecting):
+            return needsConnecting ? "Google Drive · Connect to see" : "Google Drive · Not end-to-end encrypted"
         }
     }
 
     func route(for entry: LibraryEntry) -> ReaderRoute {
         switch entry {
+        // Never pushed: its row asks for it by ID instead.
+        case .driveRecent: return .find(nil)
         case .item(let item): return item.kind == .folder ? .folder(item.id) : .item(item)
         case .driveFolder(let link): return .drive(DriveLocation(account: link.account, folderID: link.folderID, name: link.name))
         case .driveFile(let file):

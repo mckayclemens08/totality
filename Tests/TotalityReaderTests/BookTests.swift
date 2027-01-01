@@ -197,7 +197,7 @@ happen in the head first.</p><ul><li>Commit</li><li>to the &ldquo;move&rdquo;</l
     }
 }
 
-@Suite struct BookReaderTests {
+@Suite(ScratchFolder()) struct BookReaderTests {
     @Test("An EPUB reads in order, with its title and headings, and without its styles or scripts")
     func readsAnEPUB() throws {
         let second = #"<html><body><h2>Chapter Two</h2><p>Accept the fall.</p></body></html>"#
@@ -367,7 +367,7 @@ happen in the head first.</p><ul><li>Commit</li><li>to the &ldquo;move&rdquo;</l
 
     @Test("A book made by the real zip tool opens")
     func realZip() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         for file in epub(chapters: [chapterOne]) {
             let url = directory.appendingPathComponent(file.name)
@@ -382,7 +382,7 @@ happen in the head first.</p><ul><li>Commit</li><li>to the &ldquo;move&rdquo;</l
 
     @Test("A real .docx from macOS's own converter opens")
     func realWord() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let html = "<html><body><p>Rent is due Friday.</p><p>Book the campsite.</p></body></html>"

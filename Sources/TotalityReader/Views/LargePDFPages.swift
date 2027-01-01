@@ -9,9 +9,18 @@ struct LargePDFPages: View {
     private static let coordinateSpaceName = "largePDFScroll"
 
     let pdf: LargePDF
+    var marks: [ReaderMarks.Version] = []
     let follow: PDFFollow?
     let startPage: Int?
     let onPage: (Int) -> Void
+    var session: MarkingSession?
+    /// The mark chosen on the marks page.
+    var goTo: ReaderMarks.Version?
+
+    /// While a tool drags, one finger marks and two scroll.
+    private var drags: Bool {
+        session?.isMarking == true && [MarkTool.highlight, .draw, .erase].contains(session?.tool)
+    }
 
     @State private var started = false
     @State private var pendingStartPage: Int?
@@ -30,7 +39,9 @@ struct LargePDFPages: View {
                 ScrollView {
                     LazyVStack(spacing: Space.s3) {
                         ForEach(0..<pdf.pageCount, id: \.self) { index in
-                            LargePDFPage(pdf: pdf, index: index, width: geometry.size.width, follow: follow)
+                            LargePDFPage(
+                                pdf: pdf, index: index, width: geometry.size.width, follow: follow, kept: marks,
+                                session: session, drags: drags)
                                 .id(index)
                                 .background(
                                     GeometryReader { pageGeometry in
@@ -44,6 +55,9 @@ struct LargePDFPages: View {
                     }
                     .padding(.vertical, Space.s3)
                     .background(ScrollWatcher { follow?.onScroll() })
+                    #if canImport(UIKit)
+                    .background(ScrollFingers(fingers: drags ? 2 : 1))
+                    #endif
                 }
                 .coordinateSpace(name: Self.coordinateSpaceName)
                 .onPreferenceChange(VisiblePDFPageFramesKey.self) { frames in
@@ -58,6 +72,9 @@ struct LargePDFPages: View {
                         currentVisiblePage = startPage
                         proxy.scrollTo(startPage, anchor: .top)
                     }
+                }
+                .onChange(of: goTo?.revision) {
+                    if let page = goTo?.mark.spots.first?.page { withMotion(Motion.smooth) { proxy.scrollTo(page, anchor: .top) } }
                 }
                 .task(id: FollowTarget(sentence: follow?.highlight?.sentence, isFollowing: follow?.isFollowing ?? false)) {
                     scrollToFollow(with: proxy, viewportHeight: geometry.size.height, width: geometry.size.width)
@@ -139,6 +156,9 @@ private struct LargePDFPage: View {
     let index: Int
     let width: CGFloat
     let follow: PDFFollow?
+    let kept: [ReaderMarks.Version]
+    var session: MarkingSession?
+    var drags = false
 
     @State private var image: CGImage?
     @Environment(\.displayScale) private var displayScale
@@ -159,20 +179,21 @@ private struct LargePDFPage: View {
             } else {
                 Rectangle().fill(theme.surface.color)
             }
-            ForEach(Array(marks.enumerated()), id: \.offset) { _, mark in
-                Rectangle()
-                    .fill(mark.color)
-                    .frame(width: mark.rect.width, height: mark.rect.height)
-                    .offset(x: mark.rect.minX, y: mark.rect.minY)
-                    // Over the page like a highlighter, so the words still show through.
-                    .blendMode(.multiply)
-                    .allowsHitTesting(false)
-            }
+            highlights(ownMarks.fills + marks)
+            ownWriting(ownMarks)
         }
         .frame(width: width, height: height)
         .clipped()
         .contentShape(Rectangle())
         .onTapGesture(coordinateSpace: .local) { point in tapped(at: point) }
+        .overlay {
+            if drags, let session {
+                PageTouches(
+                    color: session.tool == .draw ? PDFMarks.ink(session.color) : nil,
+                    lineWidth: session.width * width / max(1, pdf.size(of: index).width),
+                    onDrag: dragged, onTap: tapped)
+            }
+        }
         .accessibilityLabel("Page \(index + 1)")
         .task(id: width) {
             let pixels = Int(width * displayScale)
@@ -184,9 +205,60 @@ private struct LargePDFPage: View {
         .onDisappear { image = nil }
     }
 
-    private struct Mark {
-        let rect: CGRect
-        let color: Color
+    private typealias Mark = LargePageMarks.Fill
+
+    private var ownMarks: LargePageMarks {
+        guard kept.contains(where: { $0.mark.spots.contains { $0.page == index } }) else { return LargePageMarks() }
+        return LargePageMarks(kept, page: index, to: pdf.viewTransform(page: index, width: width))
+    }
+
+    private func highlights(_ fills: [Mark]) -> some View {
+        ForEach(Array(fills.enumerated()), id: \.offset) { _, mark in
+            Rectangle()
+                .fill(mark.color)
+                .frame(width: mark.rect.width, height: mark.rect.height)
+                .offset(x: mark.rect.minX, y: mark.rect.minY)
+                // Over the page like a highlighter, so the words still show through.
+                .blendMode(.multiply)
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// Drawings, typed words and the sign that words have a note.
+    @ViewBuilder private func ownWriting(_ own: LargePageMarks) -> some View {
+        ForEach(Array(own.lines.enumerated()), id: \.offset) { _, line in
+            Path { $0.addLines(line.points) }
+                .stroke(line.color, style: StrokeStyle(lineWidth: line.width, lineCap: .round, lineJoin: .round))
+                .allowsHitTesting(false)
+        }
+        ForEach(Array(own.words.enumerated()), id: \.offset) { _, words in
+            Text(words.text)
+                // The page's own lettering, as PDFMarks writes it into a PDF, not the app's type.
+                .font(Font(CTFontCreateUIFontForLanguage(.system, words.size, nil)!))
+                .foregroundStyle(words.color)
+                .frame(width: words.rect.width, height: words.rect.height, alignment: .topLeading)
+                .offset(x: words.rect.minX, y: words.rect.minY)
+                .allowsHitTesting(false)
+        }
+        ForEach(Array(own.notes.enumerated()), id: \.offset) { _, note in
+            Image(systemName: "note.text")
+                .foregroundStyle(note.color)
+                .offset(x: note.rect.maxX, y: note.rect.minY)
+                .accessibilityLabel("Note")
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// A finger dragged across the page, in the page's own points.
+    private func dragged(_ points: [CGPoint]) {
+        guard let session else { return }
+        let onPage = points.compactMap { pdf.pagePoint($0, page: index, width: width) }
+        let text = session.tool == .highlight ? pdf.textPage(index) : nil
+        Task {
+            await session.dragged(onPage, page: index, words: text?.page)
+            // The page's copy lives as long as its document.
+            withExtendedLifetime(text) {}
+        }
     }
 
     /// The sentence being read, and its word, wherever they fall on this page.
@@ -215,6 +287,7 @@ private struct LargePDFPage: View {
             if DocText.isOpenable(link.url) { openURL(link.url) }
             return
         }
+        if session?.tapped(onPage, page: index) == true { return }
         guard let follow, let text = pdf.textPage(index) else { return }
         let page = text.page
         let character = page.characterIndex(at: onPage)
@@ -222,3 +295,162 @@ private struct LargePDFPage: View {
         follow.onTap(offset)
     }
 }
+
+/// One person's marks on a large page, placed on the page as it's shown.
+struct LargePageMarks {
+    struct Fill {
+        let rect: CGRect
+        let color: Color
+    }
+    struct Line {
+        let points: [CGPoint]
+        let width: CGFloat
+        let color: Color
+    }
+    struct Words {
+        let text: String
+        let rect: CGRect
+        let size: CGFloat
+        let color: Color
+    }
+
+    var fills: [Fill] = []
+    var lines: [Line] = []
+    var words: [Words] = []
+    var notes: [Fill] = []
+
+    init() {}
+
+    @MainActor
+    init(_ marks: [ReaderMarks.Version], page: Int, to view: CGAffineTransform) {
+        let scale = hypot(view.a, view.b)
+        // Replies show nothing of their own.
+        for mark in marks.map(\.mark) where mark.parent == nil {
+            for spot in mark.spots where spot.page == page {
+                let rects = spot.rects.map { $0.rect.applying(view) }
+                let color = PDFMarks.token(mark.color, kind: mark.kind).color
+                switch mark.kind {
+                case .highlight: fills += rects.map { Fill(rect: $0, color: color) }
+                case .underline:
+                    fills += rects.map { Fill(rect: CGRect(x: $0.minX, y: $0.maxY - 2, width: $0.width, height: 2), color: color) }
+                case .comment:
+                    fills += rects.map { Fill(rect: $0, color: color) }
+                    if let first = rects.first { notes.append(Fill(rect: first, color: PDFMarks.ink(mark.color).color)) }
+                case .text:
+                    if let first = rects.first {
+                        words.append(Words(text: mark.body ?? "", rect: first, size: 14 * scale, color: PDFMarks.ink(mark.color).color))
+                    }
+                case .ink:
+                    if let stroke = mark.stroke {
+                        lines.append(Line(
+                            points: stroke.points.map { $0.applying(view) }, width: stroke.width * scale,
+                            color: PDFMarks.ink(mark.color).color))
+                    }
+                }
+            }
+        }
+    }
+}
+
+#if canImport(UIKit)
+/// One finger on a page while a tool is out: a drag draws, erases or runs over words, and a tap is a tap.
+private struct PageTouches: UIViewRepresentable {
+    let color: ColorToken?
+    let lineWidth: CGFloat
+    let onDrag: ([CGPoint]) -> Void
+    let onTap: (CGPoint) -> Void
+
+    func makeUIView(context: Context) -> Touches { Touches() }
+
+    func updateUIView(_ view: Touches, context: Context) {
+        view.line.strokeColor = color?.platformColor.cgColor
+        view.line.lineWidth = lineWidth
+        view.onDrag = onDrag
+        view.onTap = onTap
+    }
+
+    final class Touches: UIView {
+        let line = CAShapeLayer()
+        var onDrag: ([CGPoint]) -> Void = { _ in }
+        var onTap: (CGPoint) -> Void = { _ in }
+        private var points: [CGPoint] = []
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            line.fillColor = nil
+            line.lineCap = .round
+            line.lineJoin = .round
+            layer.addSublayer(line)
+            let pen = UIPanGestureRecognizer(target: self, action: #selector(moved))
+            pen.maximumNumberOfTouches = 1
+            addGestureRecognizer(pen)
+            addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        @objc private func moved(_ pen: UIPanGestureRecognizer) {
+            switch pen.state {
+            case .began, .changed:
+                points.append(pen.location(in: self))
+                let path = CGMutablePath()
+                path.addLines(between: points)
+                line.path = path
+            case .ended:
+                onDrag(points)
+                points = []
+                line.path = nil
+            default:
+                points = []
+                line.path = nil
+            }
+        }
+
+        @objc private func tapped(_ tap: UITapGestureRecognizer) { onTap(tap.location(in: self)) }
+    }
+}
+
+/// How many fingers scroll the pages.
+private struct ScrollFingers: UIViewRepresentable {
+    let fingers: Int
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        let fingers = fingers
+        // It has no superview yet on the first pass.
+        Task { @MainActor [weak view] in
+            var parent = view?.superview
+            while let current = parent, !(current is UIScrollView) { parent = current.superview }
+            (parent as? UIScrollView)?.panGestureRecognizer.minimumNumberOfTouches = fingers
+        }
+    }
+}
+#else
+private struct PageTouches: View {
+    let color: ColorToken?
+    let lineWidth: CGFloat
+    let onDrag: ([CGPoint]) -> Void
+    let onTap: (CGPoint) -> Void
+
+    @State private var points: [CGPoint] = []
+
+    var body: some View {
+        ZStack {
+            if let color { Path { $0.addLines(points) }.stroke(color.color, lineWidth: lineWidth) }
+            Color.clear.contentShape(Rectangle())
+        }
+        .onTapGesture(coordinateSpace: .local) { onTap($0) }
+        .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .local)
+            .onChanged { points.append($0.location) }
+            .onEnded { _ in
+                onDrag(points)
+                points = []
+            })
+    }
+}
+#endif

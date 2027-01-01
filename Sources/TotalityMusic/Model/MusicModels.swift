@@ -9,6 +9,9 @@ public enum MusicSourceKind: String, Codable, Sendable, CaseIterable, Hashable {
     case spotify
     case youTubeMusic
 
+    /// Speed is only for audio this app plays itself: the person's own files and server.
+    public var allowsSpeed: Bool { self == .upload || self == .openSubsonic }
+
     public var displayName: String {
         switch self {
         case .upload: "My Files"
@@ -72,6 +75,8 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
     public var byteCount: Int
     public var isLiked: Bool
     public var isOfflineSaved: Bool
+    /// Whether this uploaded track's audio file joins the sealed store sync (MUS-01, GAP-38).
+    public var syncAudio: Bool
     public var addedAt: Date
     public var updatedAt: Date
 
@@ -91,6 +96,7 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
         byteCount: Int = 0,
         isLiked: Bool = false,
         isOfflineSaved: Bool = false,
+        syncAudio: Bool = false,
         addedAt: Date = Date(),
         updatedAt: Date? = nil
     ) {
@@ -109,13 +115,47 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
         self.byteCount = byteCount
         self.isLiked = isLiked
         self.isOfflineSaved = isOfflineSaved
+        self.syncAudio = syncAudio
         self.addedAt = addedAt
         self.updatedAt = updatedAt ?? addedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        artist = try c.decode(String.self, forKey: .artist)
+        album = try c.decode(String.self, forKey: .album)
+        duration = try c.decode(TimeInterval.self, forKey: .duration)
+        formatLabel = try c.decode(String.self, forKey: .formatLabel)
+        source = try c.decode(MusicSourceKind.self, forKey: .source)
+        sourceID = try c.decode(String.self, forKey: .sourceID)
+        fileExtension = try c.decode(String.self, forKey: .fileExtension)
+        serverID = try c.decodeIfPresent(UUID.self, forKey: .serverID)
+        artworkID = try c.decodeIfPresent(UUID.self, forKey: .artworkID)
+        serverCoverID = try c.decodeIfPresent(String.self, forKey: .serverCoverID)
+        byteCount = try c.decode(Int.self, forKey: .byteCount)
+        isLiked = try c.decode(Bool.self, forKey: .isLiked)
+        isOfflineSaved = try c.decode(Bool.self, forKey: .isOfflineSaved)
+        syncAudio = try c.decodeIfPresent(Bool.self, forKey: .syncAudio) ?? false
+        addedAt = try c.decode(Date.self, forKey: .addedAt)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? addedAt
     }
 
     /// The artist and album, then where it's from. A file with neither says where it's from once.
     public var subtitleAndSource: String {
         subtitle == source.displayName ? subtitle : "\(subtitle) · \(source.displayName)"
+    }
+
+    /// A row's second line: the artist, then which service or place the song is from.
+    public var rowDetail: String {
+        let place = switch source {
+        case .upload: "your file"
+        case .openSubsonic: "your server"
+        default: source.displayName
+        }
+        let name = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? place : "\(name) · \(place)"
     }
 
     public var subtitle: String {
@@ -159,6 +199,24 @@ public struct MusicShareItem: Identifiable, Equatable, Sendable {
         return cleanArtist.isEmpty ? cleanTitle : "\(cleanTitle) — \(cleanArtist)"
     }
 
+    /// Searches on other services, so someone without this one can still open the song. Built here; nothing is asked.
+    public var otherServiceLinks: [(source: MusicSourceKind, url: URL)] {
+        let words = "\(title) \(artist)".trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return [] }
+        let places: [(MusicSourceKind, String, String)] = [
+            (.appleMusic, "https://music.apple.com/us/search", "term"),
+            (.youTubeMusic, "https://music.youtube.com/search", "q"),
+        ]
+        return places.compactMap { place, base, name in
+            guard place != source, var parts = URLComponents(string: base) else { return nil }
+            parts.queryItems = [URLQueryItem(name: name, value: words)]
+            return parts.url.map { (place, $0) }
+        }
+    }
+
+    /// The title and one link. Other services are offered where the song is opened, never pasted alongside.
+    public var shareText: String { "\(headline)\n\(url.absoluteString)" }
+
     public func chatRequest() -> ShareRequest {
         ShareRequest(
             ref: ContentRef(module: .player, kind: .audio, id: id, keyRef: .plain, preview: .init(title: headline)),
@@ -167,7 +225,7 @@ public struct MusicShareItem: Identifiable, Equatable, Sendable {
             snippet: url.absoluteString,
             link: url,
             linkReason: nil,
-            text: "\(headline)\n\(url.absoluteString)"
+            text: shareText
         )
     }
 
@@ -229,6 +287,11 @@ public struct MusicCatalog: Codable, Equatable, Sendable, MergedRecord {
     public var removedTrackDates: [UUID: Date]
     public var removedPlaylistDates: [UUID: Date]
     public var removedServerDates: [UUID: Date]
+    /// When true, all uploaded audio files join the sealed store sync (MUS-01).
+    public var syncAllUploads: Bool
+    public var syncAllUpdatedAt: Date
+    /// Audio blob UUIDs explicitly removed from sync (or deleted), so sync clears them from the server.
+    public var removedAudioDates: [UUID: Date]
 
     public init(
         tracks: [MusicTrack] = [],
@@ -236,7 +299,10 @@ public struct MusicCatalog: Codable, Equatable, Sendable, MergedRecord {
         servers: [OpenSubsonicServer] = [],
         removedTrackDates: [UUID: Date] = [:],
         removedPlaylistDates: [UUID: Date] = [:],
-        removedServerDates: [UUID: Date] = [:]
+        removedServerDates: [UUID: Date] = [:],
+        syncAllUploads: Bool = false,
+        syncAllUpdatedAt: Date = .distantPast,
+        removedAudioDates: [UUID: Date] = [:]
     ) {
         self.tracks = tracks
         self.playlists = playlists
@@ -244,6 +310,22 @@ public struct MusicCatalog: Codable, Equatable, Sendable, MergedRecord {
         self.removedTrackDates = removedTrackDates
         self.removedPlaylistDates = removedPlaylistDates
         self.removedServerDates = removedServerDates
+        self.syncAllUploads = syncAllUploads
+        self.syncAllUpdatedAt = syncAllUpdatedAt
+        self.removedAudioDates = removedAudioDates
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tracks = try c.decode([MusicTrack].self, forKey: .tracks)
+        playlists = try c.decode([MusicPlaylist].self, forKey: .playlists)
+        servers = try c.decode([OpenSubsonicServer].self, forKey: .servers)
+        removedTrackDates = try c.decode([UUID: Date].self, forKey: .removedTrackDates)
+        removedPlaylistDates = try c.decode([UUID: Date].self, forKey: .removedPlaylistDates)
+        removedServerDates = try c.decode([UUID: Date].self, forKey: .removedServerDates)
+        syncAllUploads = try c.decodeIfPresent(Bool.self, forKey: .syncAllUploads) ?? false
+        syncAllUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .syncAllUpdatedAt) ?? .distantPast
+        removedAudioDates = try c.decodeIfPresent([UUID: Date].self, forKey: .removedAudioDates) ?? [:]
     }
 
     public static func merged(_ one: MusicCatalog, _ other: MusicCatalog) -> MusicCatalog {
@@ -271,13 +353,21 @@ public struct MusicCatalog: Codable, Equatable, Sendable, MergedRecord {
             serverMap[item.id] = item
         }
 
+        let removedAudio = one.removedAudioDates.merging(other.removedAudioDates, uniquingKeysWith: max)
+        let (syncAll, syncAllAt) = other.syncAllUpdatedAt > one.syncAllUpdatedAt
+            ? (other.syncAllUploads, other.syncAllUpdatedAt)
+            : (one.syncAllUploads, one.syncAllUpdatedAt)
+
         return MusicCatalog(
             tracks: trackMap.values.sorted { $0.addedAt > $1.addedAt },
             playlists: playlistMap.values.sorted { $0.updatedAt > $1.updatedAt },
             servers: serverMap.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending },
             removedTrackDates: removedTracks,
             removedPlaylistDates: removedPlaylists,
-            removedServerDates: removedServers
+            removedServerDates: removedServers,
+            syncAllUploads: syncAll,
+            syncAllUpdatedAt: syncAllAt,
+            removedAudioDates: removedAudio
         )
     }
 }
@@ -285,10 +375,18 @@ public struct MusicCatalog: Codable, Equatable, Sendable, MergedRecord {
 public enum MusicFilterTab: String, CaseIterable, Identifiable, Sendable {
     case library = "Library"
     case playlists = "Playlists"
-    case uploads = "Files & servers"
-    case connections = "Connections"
+    case liked = "Liked"
+    case albums = "Albums"
 
     public var id: String { rawValue }
+}
+
+/// The library's songs that share an album name.
+public struct MusicAlbum: Identifiable, Equatable, Sendable {
+    public let name: String
+    public let artist: String
+    public let tracks: [MusicTrack]
+    public var id: String { "\(artist)\u{1F}\(name)" }
 }
 
 public enum MusicRepeatMode: String, Codable, Sendable, CaseIterable {

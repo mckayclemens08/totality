@@ -8,6 +8,49 @@ import UIKit
 import AppKit
 #endif
 
+/// Seconds since the library tap (screen entry for direct launches) and the first timing event.
+/// Neither the document nor its ID is written to the log.
+@MainActor
+enum WritingTiming {
+    #if DEBUG
+    private static let launched = ProcessInfo.processInfo.systemUptime
+    private static var tapped = 0.0
+    private static var lines = ""
+
+    private static var pending: UUID?
+
+    static func tappedRow(_ id: UUID) {
+        pending = id
+        tap()
+    }
+
+    static func entered(_ id: UUID) {
+        if pending != id { tap() }
+        pending = nil
+        mark("screen")
+    }
+
+    static func tap() {
+        _ = launched
+        tapped = ProcessInfo.processInfo.systemUptime
+        mark("tap")
+    }
+
+    static func mark(_ step: String) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let line = String(format: "TLDOC %@ %.3f (app %.3f)\n", step, tapped == 0 ? 0 : now - tapped, now - launched)
+        print(line, terminator: "")
+        lines += line
+        try? lines.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("tl-writing-timing.txt"), atomically: true, encoding: .utf8)
+    }
+    #else
+    static func tappedRow(_: UUID) {}
+    static func entered(_: UUID) {}
+    static func tap() {}
+    static func mark(_: String) {}
+    #endif
+}
+
 /// Runs one doc's writing page. The page holds the text while it's open. It sends the text here after
 /// every pause in typing, and on request, and this keeps the latest copy so a save never waits on the page.
 @MainActor
@@ -20,6 +63,7 @@ final class WritingEditorController: NSObject {
 
     private static let startupLimit: Duration = .seconds(12)
 
+    var privateJournal = false
     private(set) var phase = Phase.starting
     /// Goes up whenever newer text has arrived, so the screen knows there's something to save.
     private(set) var revision = 0
@@ -48,8 +92,20 @@ final class WritingEditorController: NSObject {
     @ObservationIgnored var onSynced: ((String, Int) -> Void)?
     /// The synced blocks' source rooms the doc refers to now.
     private(set) var syncedRooms: [String] = []
+    /// A tag in the words was tapped.
+    @ObservationIgnored var onTag: ((String) -> Void)?
+    /// The words were tapped before the page was ready.
+    @ObservationIgnored private var wantsFocus = false
     /// Where a followed wiki link goes: the title it names and the heading, if any.
     @ObservationIgnored var onWikiLink: ((String, String) -> Void)?
+    /// Pulling the page down reads the doc again.
+    @ObservationIgnored var onRefresh: (() async -> Void)?
+    /// A comment's words were tapped.
+    @ObservationIgnored var onMark: ((UUID) -> Void)?
+    /// What was last painted, put back if the page starts again.
+    @ObservationIgnored private var marks: [WritingMarkSpan] = []
+    /// What choosing words offers beside the system's own Copy.
+    @ObservationIgnored private var passages: (actions: [BookAction], pick: (BookAction) -> Void)?
     /// Where the person is: the cursor's place in the text, and how far down, from 0 to 1.
     @ObservationIgnored var onPlace: ((Int, Double) -> Void)?
     /// Where to put the cursor and the scroll once the doc is on the page, the first time only.
@@ -82,20 +138,34 @@ final class WritingEditorController: NSObject {
     /// Makes the page once. The doc goes in when it's ready.
     func start() async {
         guard webView == nil else { return }
-        guard let resources = await WritingPage.bundledResources.value else {
-            phase = .failed("The writing page is missing from this build.")
-            return
+        WritingTiming.mark("start")
+        // The page kept ready, if there is one: it has never had a doc in it.
+        if rules === WritingRules.shared { WritingPagePool.shared.opening(self) }
+        let spare = rules === WritingRules.shared ? WritingPagePool.shared.take() : nil
+        var resources: (script: String, style: String)?
+        var made = spare
+        if made == nil {
+            guard let found = await WritingPage.bundledResources.value else {
+                phase = .failed("The writing page is missing from this build.")
+                return
+            }
+            guard let list = await rules.list() else {
+                phase = .failed("The writing page couldn't be shut off from the internet, so it didn't open.")
+                return
+            }
+            guard webView == nil, !Task.isCancelled else { return }
+            WritingTiming.mark("rules")
+            resources = found
+            made = WritingPagePool.page(rules: list)
         }
-        guard let list = await rules.list() else {
-            phase = .failed("The writing page couldn't be shut off from the internet, so it didn't open.")
-            return
-        }
-        guard webView == nil, !Task.isCancelled else { return }
-        let view = WritingWebView(frame: .zero, configuration: WritingPage.configuration(rules: list, handler: MessageRelay(self)))
+        guard let (view, relay) = made else { return }
+        relay.controller = self
         view.navigationDelegate = self
         view.uiDelegate = self
         view.allowsLinkPreview = false
         #if os(iOS)
+        view.privateJournal = privateJournal
+        view.passages = passages
         view.isOpaque = false
         // Clear, so the page sits on the backdrop.
         view.backgroundColor = .clear
@@ -107,7 +177,28 @@ final class WritingEditorController: NSObject {
         view.allowsMagnification = false
         #endif
         webView = view
-        loadPage(view, resources: resources)
+        #if os(iOS)
+        if let onRefresh {
+            let pull = UIRefreshControl()
+            pull.addAction(UIAction { [weak pull] _ in
+                Task { await onRefresh(); pull?.endRefreshing() }
+            }, for: .valueChanged)
+            view.scrollView.refreshControl = pull
+        }
+        #endif
+        WritingTiming.mark(spare == nil ? "webview" : "warm page")
+        if let resources {
+            loadPage(view, resources: resources)
+            return
+        }
+        // Already loading, or loaded. Its first load may still be waiting to be let through.
+        expectingLoad = !relay.isReady
+        wearsDark = relay.isDark
+        if relay.isReady {
+            receive(.ready)
+        } else {
+            armDeadline(view)
+        }
     }
 
     private func loadPage(_ view: WKWebView, resources: (script: String, style: String)) {
@@ -115,19 +206,41 @@ final class WritingEditorController: NSObject {
         wearsDark = ThemeStore.shared.isDark
         phase = .starting
         expectingLoad = true
+        armDeadline(view)
+        let html = WritingPage.document(script: resources.script, style: resources.style)
+        WritingTiming.mark("WebKit load requested")
+        view.loadHTMLString(html, baseURL: nil)
+    }
+
+    private func armDeadline(_ view: WKWebView) {
         readinessDeadline?.cancel()
         readinessDeadline = Task { @MainActor [weak self, weak view] in
-            do { try await Task.sleep(for: Self.startupLimit) } catch { return }
+            guard (try? await Self.waited(for: { self?.pageReady ?? true })) == false else { return }
             guard let self, let view, self.webView === view, !self.pageReady else { return }
             self.phase = .failed("The editor took too long to open. Your document is still saved.")
         }
-        view.loadHTMLString(WritingPage.document(script: resources.script, style: resources.style), baseURL: nil)
+    }
+
+    /// Waits for the page, and says whether it answered. The limit is counted in pauses this app was awake for, not
+    /// read off a clock: after the app was suspended or the main thread was busy, the page's answer is still queued,
+    /// and it gets its turn before the page is called too slow.
+    static func waited(
+        for answered: @MainActor () -> Bool, limit: Duration = startupLimit, step: Duration = .milliseconds(20),
+        pause: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async throws -> Bool {
+        var spent = Duration.zero
+        while !answered() {
+            guard spent < limit else { return false }
+            try await pause(step)
+            spent += step
+        }
+        return true
     }
 
     /// Puts a doc in the page, replacing what's there.
     func load(
         _ text: String, placeholder: String = "Start writing", settings: WritingSettings = WritingSettings(),
-        library: Data = Data("[]".utf8), docs: [String] = [], photos: [NotePhoto] = []
+        library: Data = Data("[]".utf8), docs: [String] = [], photos: [NotePhoto] = [], readOnly: Bool = false
     ) {
         latestText = text
         hasText = true
@@ -139,7 +252,7 @@ final class WritingEditorController: NSObject {
         lastLibraryData = library
         self.settings = settings
         options = ["placeholder": placeholder, "settings": settings.dictionary, "library": Self.items(library),
-                   "docs": docs, "photos": Self.photoURLs(photos)]
+                   "docs": docs, "photos": Self.photoURLs(photos), "readOnly": readOnly]
         revision += 1
         sendLoad()
     }
@@ -169,10 +282,24 @@ final class WritingEditorController: NSObject {
                     "window.totality.load(text, options)", arguments: ["text": latestText, "options": options],
                     in: nil, contentWorld: .page
                 )
-                phase = .ready
+                WritingTiming.mark("doc in page")
                 if let place = startPlace {
                     startPlace = nil
                     _ = await call("restore", ["cursor": place.cursor, "scroll": place.scroll])
+                }
+                // Drawn before it takes the place of the words standing there. The timer is for a page that
+                // isn't on screen, which draws no frames.
+                _ = try? await webView.callAsyncJavaScript(
+                    "await document.fonts.ready; await new Promise((done) => { setTimeout(done, 100); requestAnimationFrame(() => requestAnimationFrame(done)); })",
+                    arguments: [:], in: nil, contentWorld: .page
+                )
+                phase = .ready
+                WritingTiming.mark(options["readOnly"] as? Bool == true ? "reading" : "typing")
+                // The next page is made once this one has finished, so the two never load at once.
+                Task { await WritingPagePool.shared.refill() }
+                if wantsFocus {
+                    wantsFocus = false
+                    focus()
                 }
             } catch {
                 phase = .failed("The doc couldn't be put on the page.")
@@ -221,7 +348,15 @@ final class WritingEditorController: NSObject {
     /// Puts the cursor in the page, ready to type.
     func focus() {
         guard let webView, pageReady else { return }
+        #if os(iOS)
+        webView.becomeFirstResponder()
+        #endif
         Task { _ = try? await webView.callAsyncJavaScript("window.totality.focus()", arguments: [:], in: nil, contentWorld: .page) }
+    }
+
+    /// Puts the cursor in the page as soon as it can be typed in. Nothing can be typed before then.
+    func focusWhenReady() {
+        if phase == .ready { focus() } else { wantsFocus = true }
     }
 
     /// How a mention is written in a doc. A person goes in as a link too, since in a doc a bare `@priya` is
@@ -285,6 +420,18 @@ final class WritingEditorController: NSObject {
         await call("replaceSynced", ["room": room, "index": index, "text": text]) as? Bool ?? false
     }
 
+    func showMarks(_ spans: [WritingMarkSpan]) {
+        marks = spans
+        run("marks", spans.map(\.argument))
+    }
+
+    func offer(_ actions: [BookAction], pick: @escaping (BookAction) -> Void) {
+        passages = (actions, pick)
+        #if os(iOS)
+        (webView as? WritingWebView)?.passages = passages
+        #endif
+    }
+
     func run(_ command: String, _ argument: Any? = nil) {
         Task { _ = await call(command, argument) }
     }
@@ -307,10 +454,7 @@ final class WritingEditorController: NSObject {
         let editor = WritingEditorController()
         editor.load("", library: references)
         await editor.start()
-        let deadline = ContinuousClock.now + startupLimit
-        while editor.phase == .starting, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        _ = try await waited(for: { editor.phase != .starting })
         try Task.checkCancellation()
         guard editor.phase == .ready, let document = await editor.exportDocument(markdown, title: title) else {
             throw ReaderError.notReadable
@@ -410,9 +554,10 @@ final class WritingEditorController: NSObject {
         self.revision += 1
     }
 
-    fileprivate func receive(_ message: WritingMessage) {
+    func receive(_ message: WritingMessage) {
         switch message {
         case .ready:
+            WritingTiming.mark("page")
             readinessDeadline?.cancel()
             readinessDeadline = nil
             pageReady = true
@@ -441,6 +586,10 @@ final class WritingEditorController: NSObject {
             matches = found
         case .wiki(let target, let heading):
             onWikiLink?(target, heading)
+        case .tag(let tag):
+            onTag?(tag)
+        case .mark(let id):
+            onMark?(id)
         case .synced(let room, let index):
             onSynced?(room, index)
         case .syncedRooms(let rooms):
@@ -510,24 +659,162 @@ extension WritingEditorController: WKNavigationDelegate, WKUIDelegate {
 }
 
 /// Holds the controller weakly, because the web view's content controller holds its handler strongly.
-private final class MessageRelay: NSObject, WKScriptMessageHandler {
+/// It hands the page its fonts before saying it's ready, whether or not a doc is waiting for it yet.
+final class MessageRelay: NSObject, WKScriptMessageHandler {
     weak var controller: WritingEditorController?
-
-    init(_ controller: WritingEditorController) {
-        self.controller = controller
-    }
+    weak var view: WKWebView?
+    private(set) var isReady = false
+    /// The look the page was made with.
+    var isDark = false
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         // Only the page itself speaks: not a frame inside it, and not some other web view.
-        guard let controller, message.frameInfo.isMainFrame, message.webView === controller.webView,
+        guard let view, message.frameInfo.isMainFrame, message.webView === view,
               let parsed = WritingMessage.parse(message.body)
         else { return }
-        controller.receive(parsed)
+        guard case .ready = parsed else {
+            if controller?.webView === view { controller?.receive(parsed) }
+            return
+        }
+        isReady = false
+        #if DEBUG
+        view.evaluateJavaScript("""
+            (() => {
+                const start = performance.getEntriesByName('tl-start')[0].startTime;
+                const end = performance.getEntriesByName('tl-end')[0].startTime;
+                return [start, end - start, performance.now() - end].map(Math.round).join('/');
+            })()
+            """) { value, _ in
+            WritingTiming.mark("page before script/script/bridge wait ms \(value as? String ?? "unknown")")
+        }
+        #endif
+        Task { [weak self, weak view] in
+            guard let view else { return }
+            WritingTiming.mark("font loading started")
+            await WritingPage.loadFonts(view)
+            guard let self else { return }
+            self.isReady = true
+            WritingTiming.mark("fonts")
+            if self.controller?.webView === view { self.controller?.receive(.ready) }
+        }
+    }
+}
+
+/// One writing page made ahead of time, once the Reader has been opened, so a doc doesn't wait for one. A
+/// page is handed out once and never comes back, so no doc, photo or undo step can pass from one to the next,
+/// or from one account to another.
+@MainActor
+final class WritingPagePool: NSObject, WKNavigationDelegate {
+    static let shared = WritingPagePool()
+
+    private var spare: (view: WritingWebView, relay: MessageRelay)?
+    /// The Reader has been opened, and nothing has asked for the page to be let go since.
+    private var wanted = false
+    private var warming = false
+    private var observing = false
+    /// The pages on their way to a doc. None is made ahead while one is.
+    private let editors = NSHashTable<WritingEditorController>.weakObjects()
+
+    func opening(_ editor: WritingEditorController) { editors.add(editor) }
+
+    var hasSpare: Bool { spare != nil }
+    var spareView: WKWebView? { spare?.view }
+
+    static func page(rules: WKContentRuleList) -> (view: WritingWebView, relay: MessageRelay) {
+        let relay = MessageRelay()
+        let view = WritingWebView(frame: .zero, configuration: WritingPage.configuration(rules: rules, handler: relay))
+        relay.view = view
+        relay.isDark = ThemeStore.shared.isDark
+        return (view, relay)
+    }
+
+    func warm() async {
+        wanted = true
+        #if os(iOS)
+        if !observing {
+            observing = true
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+            ) { _ in MainActor.assumeIsolated { WritingPagePool.shared.empty() } }
+        }
+        #endif
+        guard spare == nil, !warming, !editors.allObjects.contains(where: { $0.phase == .starting }) else { return }
+        warming = true
+        defer { warming = false }
+        guard let resources = await WritingPage.bundledResources.value, let list = await WritingRules.shared.list(),
+              wanted, spare == nil, !editors.allObjects.contains(where: { $0.phase == .starting })
+        else { return }
+        let made = Self.page(rules: list)
+        made.view.navigationDelegate = self
+        spare = made
+        made.view.loadHTMLString(WritingPage.document(script: resources.script, style: resources.style), baseURL: nil)
+    }
+
+    /// Hands out the page kept ready.
+    func take() -> (view: WritingWebView, relay: MessageRelay)? {
+        let made = spare
+        spare = nil
+        return made
+    }
+
+    /// Makes another page, if one is wanted.
+    func refill() async {
+        if wanted { await warm() }
+    }
+
+    /// Memory is short, or someone signed out.
+    func empty() {
+        wanted = false
+        spare = nil
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if spare?.view === webView { spare = nil }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        if spare?.view === webView { spare = nil }
+    }
+}
+
+/// What the app tells the writing page's keeper.
+public enum ReaderWritingPages {
+    /// Nothing is kept ready for whoever signs in next.
+    @MainActor public static func signedOut() {
+        WritingPagePool.shared.empty()
     }
 }
 
 #if os(iOS)
 final class WritingWebView: WKWebView {
+    var privateJournal = false
+    var passages: (actions: [BookAction], pick: (BookAction) -> Void)?
+
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        if let passages, builder.system == .context {
+            let ours = passages.actions.map { action in
+                UIAction(title: action.title, image: UIImage(systemName: action.symbol)) { _ in passages.pick(action) }
+            }
+            builder.insertChild(UIMenu(options: .displayInline, children: ours), atStartOfMenu: .root)
+        }
+        if privateJournal, builder.system == .context {
+            builder.remove(menu: .share)
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard privateJournal else { return }
+        func disableDragging(_ view: UIView) {
+            for case let drag as UIDragInteraction in view.interactions where drag.isEnabled {
+                drag.isEnabled = false
+            }
+            for child in view.subviews { disableDragging(child) }
+        }
+        disableDragging(scrollView)
+    }
+
     /// The app's own bar rides above the keyboard, so the system's Previous, Next and Done row stays away.
     override var inputAccessoryView: UIView? { nil }
 }

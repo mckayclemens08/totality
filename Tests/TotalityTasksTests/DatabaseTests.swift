@@ -485,14 +485,14 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
     }
 }
 
-@MainActor @Suite struct DatabaseAutomationTests {
+@MainActor @Suite(ScratchFolder()) struct DatabaseAutomationTests {
     func setup() throws -> (DBSchema, DBProperty, DBProperty, DBAutomation, DatabaseAutomations) {
         let schema = DBSchema.starter(title: "Launch tracker")
         let title = try #require(schema.titleProperty)
         let status = try #require(schema.properties.first { $0.kind == .select })
         let rule = DBAutomation(name: "Announce", docID: UUID(), property: status.id, value: status.options.last!,
                                 channelRoom: "!c:usetotality.com", channelName: "general", template: "{\(title.name)} is done.")
-        let store = DatabaseAutomations(folder: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        let store = DatabaseAutomations(folder: ScratchFolder.root.appending(path: UUID().uuidString))
         store.open(owner: "owner-1")
         return (schema, title, status, rule, store)
     }
@@ -610,7 +610,12 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         store.save(rule, rows: [])
         store.close()
         store.open(owner: "owner-1")
-        #expect(store.rules == [rule])
+        let loaded = try #require(store.rules.first)
+        #expect(store.rules.count == 1)
+        #expect(loaded.id == rule.id)
+        #expect(loaded.name == rule.name)
+        #expect(loaded.updatedAt != nil)
+        #expect(loaded.executionDevice == "this iPhone")
         store.erase(owner: "owner-1")
         store.open(owner: "owner-1")
         #expect(store.rules.isEmpty)
@@ -637,7 +642,7 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
     }
 }
 
-@MainActor @Suite struct DatabaseReviewFixTests {
+@MainActor @Suite(ScratchFolder()) struct DatabaseReviewFixTests {
     @Test func aSnapshotWithTwoSpellingsOfOneRowDoesNotCrash() throws {
         let schema = DBSchema.starter(title: "T")
         let id = UUID()
@@ -680,7 +685,7 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         let status = try #require(schema.properties.first { $0.kind == .select })
         let rule = DBAutomation(name: "x", docID: UUID(), property: status.id, value: status.options.last!,
                                 channelRoom: "!c", channelName: "c", template: "{\(title.name)} done")
-        let store = DatabaseAutomations(folder: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        let store = DatabaseAutomations(folder: ScratchFolder.root.appending(path: UUID().uuidString))
         store.open(owner: "o")
         let row = DBRow(order: 1, values: [title.id.uuidString: "Kit", status.id.uuidString: status.options.first!])
         store.save(rule, rows: [row])
@@ -824,5 +829,143 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         let latest = DBView(name: "Sown", sort: DBSort(property: sown.id, ascending: false), groupBy: status.id)
         #expect(latest.parts([status, sown]).map(\.text) == ["Sown, latest first", "Grouped by Status"])
         #expect(DBView(name: "All rows").parts([status]).isEmpty)
+    }
+}
+
+@Suite struct DatabaseColumnTests {
+    let title = DBProperty(name: "Name", kind: .text)
+    let bed = DBProperty(name: "Bed", kind: .text)
+    let who = DBProperty(name: "Who", kind: .text)
+    let members = [SharedRoomMember(username: "dana", level: 50)]
+
+    private func row(_ values: [DBProperty: String]) -> DBRow {
+        DBRow(order: 1, values: Dictionary(uniqueKeysWithValues: values.map { ($0.key.id.uuidString, $0.value) }))
+    }
+
+    @Test func movingKeepsTheNamingColumnFirst() {
+        let all = [title, bed, who]
+        #expect(DBColumns.moved(all, who.id, by: -1) == [title, who, bed])
+        #expect(DBColumns.moved(all, bed.id, by: -1) == nil, "nothing moves ahead of the name")
+        #expect(DBColumns.moved(all, who.id, by: 1) == nil)
+        #expect(DBColumns.moved(all, title.id, by: 1) == nil)
+    }
+
+    @Test func aChangeOfTypeCountsWhatWontFitBeforeAnythingChanges() {
+        let rows = [row([bed: "Bed 2"]), row([bed: "1,200"]), row([bed: "3"]), row([:])]
+        let change = DBConversion.make(bed, to: .number, rows: rows, members: members)
+        #expect(change.lost == ["Bed 2"])
+        #expect(change.rows.map { $0.values[bed.id.uuidString] } == [nil, "1200"])
+        #expect(change.warning?.title == "1 row won’t fit")
+        #expect(change.warning?.detail == "“Bed 2” isn’t a number. It’ll be empty.")
+    }
+
+    @Test func eachTypeReadsTheValuesItCan() {
+        func convert(_ value: String, _ to: DBProperty.Kind, from: DBProperty.Kind = .text) -> String? {
+            DBConversion.convert(value, from: from, to: to, members: members)
+        }
+        #expect(convert("3/14/2026", .date) == "2026-03-14")
+        #expect(convert("Mar 14, 2026", .date) == "2026-03-14")
+        #expect(convert("soon", .date) == nil)
+        #expect(convert("@Dana", .person) == "dana")
+        #expect(convert("priya", .person) == nil)
+        #expect(convert("seeds.example", .link) == "seeds.example")
+        #expect(convert("seed packet", .link) == nil)
+        #expect(convert("Yes", .checkbox) == "true")
+        #expect(convert("no", .checkbox) == "")
+        #expect(convert("true", .text, from: .checkbox) == "Yes")
+    }
+
+    @Test func aSelectTakesItsChoicesFromTheValuesUpToTheLimit() {
+        let rows = (0...DBLimits.options).map { row([bed: "Bed \($0)"]) }
+        let change = DBConversion.make(bed, to: .select, rows: rows, members: members)
+        #expect(change.after.options.count == DBLimits.options)
+        #expect(change.lost == ["Bed \(DBLimits.options)"])
+    }
+
+    @Test func undoPutsBackOnlyWhatNobodyChangedSince() {
+        var rows = [row([bed: "Bed 2"]), row([bed: "Bed 3"]), row([bed: "Bed 4"])]
+        let change = DBConversion.make(bed, to: .number, rows: rows, members: members)
+        rows = change.rows
+        rows[1].values[bed.id.uuidString] = "7"
+        rows.remove(at: 2)
+        let back = change.restoring(rows)
+        #expect(back.rows.map { $0.values[bed.id.uuidString] } == ["Bed 2"])
+        #expect(back.cells == [rows[0].id.uuidString: [bed.id.uuidString]])
+    }
+
+    @Test func searchLooksOnlyInTheRowsItIsGiven() {
+        let date = DBProperty(name: "Date", kind: .date)
+        let rows = [row([title: "Tomatoes", who: "Dana"]), row([title: "Kale", date: "2026-03-14"])]
+        let all = [title, who, date]
+        #expect(DatabaseQuery.search(rows, "dana", properties: all) == [rows[0]])
+        #expect(DatabaseQuery.search(rows, "  ", properties: all) == rows)
+        #expect(DatabaseQuery.search([rows[1]], "tomato", properties: all).isEmpty)
+    }
+}
+
+@Suite struct DatabaseCellTwoUserTests {
+    /// Ana's edits were made on a phone that hadn't seen McKay's, and reach the room after it.
+    private func replay(_ timeline: [SharedRoomEvent], docID: UUID) -> DatabaseState {
+        let history = SharedRoomHistory.reading(
+            timeline: [.roles(["mckay": 100, "ana": 50])] + timeline, creators: ["mckay"],
+            members: [SharedRoomMember(username: "mckay", level: 100), SharedRoomMember(username: "ana", level: 50)],
+            reachedStart: true
+        )
+        return DatabaseState.build(history: GroupDocReplay.replay(history, expectedDocID: docID, owner: "mckay").sanitizedHistory)
+    }
+
+    private func event(_ id: String, _ sender: String, _ post: DatabasePost) throws -> SharedRoomEvent {
+        .post(id: id, sender: sender, date: .now, body: try post.encoded())
+    }
+
+    @Test func twoPeopleEditingOfflineBothKeepTheirCells() throws {
+        let docID = UUID()
+        let schema = DBSchema.starter(title: "Garden")
+        let (name, status) = (schema.properties[0].id.uuidString, schema.properties[1].id.uuidString)
+        let row = DBRow(order: 1, values: [name: "Tomatoes", status: "Planned"])
+        func edit(_ key: String, _ value: String) -> DatabasePost {
+            var next = row
+            next.values[key] = value
+            var post = DatabasePost(kind: .dbRow, docID: docID, row: next)
+            post.changed = [row.id.uuidString: [key]]
+            return post
+        }
+        let opening = [
+            try event("e1", "mckay", DatabasePost(kind: .doc, docID: docID, schema: schema)),
+            try event("e2", "mckay", DatabasePost(kind: .dbRow, docID: docID, row: row)),
+        ]
+        let state = replay(opening + [try event("e3", "mckay", edit(status, "Done")),
+                                      try event("e4", "ana", edit(name, "Cherry tomatoes"))], docID: docID)
+        #expect(state.rows.first?.values == [name: "Cherry tomatoes", status: "Done"])
+
+        // An older app sends no list of cells: its whole row counts, as before.
+        var old = edit(name, "Old app")
+        old.changed = nil
+        let older = replay(opening + [try event("e3", "mckay", edit(status, "Done")), try event("e4", "ana", old)], docID: docID)
+        #expect(older.rows.first?.values == [name: "Old app", status: "Planned"])
+    }
+
+    @Test func anEditSentAfterAnEditorWasMadeAViewerIsIgnored() throws {
+        let docID = UUID()
+        let schema = DBSchema.starter(title: "Garden")
+        let name = schema.properties[0].id.uuidString
+        let row = DBRow(order: 1, values: [name: "Tomatoes"])
+        var changed = row
+        changed.values[name] = "Weeds"
+        var edit = DatabasePost(kind: .dbRow, docID: docID, row: changed)
+        edit.changed = [row.id.uuidString: [name]]
+        var renamed = schema
+        renamed.properties[0].name = "Theirs"
+        let timeline = [
+            try event("e1", "mckay", DatabasePost(kind: .doc, docID: docID, schema: schema)),
+            try event("e2", "ana", DatabasePost(kind: .dbRow, docID: docID, row: row)),
+            .roles(["mckay": 100, "ana": 0]),
+            try event("e3", "ana", edit),
+            try event("e4", "ana", DatabasePost(kind: .dbSchema, docID: docID, schema: renamed)),
+            try event("e5", "ana", DatabasePost(kind: .dbRemoveRow, docID: docID, rowID: row.id)),
+        ]
+        let state = replay(timeline, docID: docID)
+        #expect(state.rows == [row], "what she did as an editor stays; nothing after counts")
+        #expect(state.schema?.properties.first?.name == schema.properties.first?.name)
     }
 }

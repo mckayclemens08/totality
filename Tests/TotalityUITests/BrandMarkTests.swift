@@ -12,6 +12,12 @@ import Testing
         #expect(bounds.width > 40 && bounds.height > 40)
     }
 
+    @MainActor @Test func onlyImportShowsTheLaunchArtwork() {
+        #expect(!LaunchView().showsProgress)
+        #expect(LaunchView(showsProgress: true).showsProgress)
+        #expect(Metric.launchArtwork == 88)
+    }
+
     @Test("The launch screen never holds anyone longer than about a second and a half")
     func launchLimit() {
         #expect(LaunchView.limit <= .seconds(1))

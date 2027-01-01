@@ -80,6 +80,35 @@ public struct SearchBox: View {
     }
 }
 
+/// A search box that opens a page of its own. It looks like the raised field, and it's a button.
+public struct SearchBoxButton: View {
+    let prompt: String
+    let action: () -> Void
+
+    public init(_ prompt: String, action: @escaping () -> Void) {
+        self.prompt = prompt
+        self.action = action
+    }
+
+    public var body: some View {
+        let theme = Theme.current
+        Button(action: action) {
+            HStack(spacing: Space.s2) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(theme.textSecondary.color)
+                    .accessibilityHidden(true)
+                placeholder(prompt)
+                Spacer(minLength: 0)
+            }
+            .font(Typeface.body)
+            .raisedField()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityLabel(prompt)
+    }
+}
+
 extension View {
     /// True while the keyboard is up, for a bar that should make way for it.
     public func tracksKeyboard(_ isUp: Binding<Bool>) -> some View {

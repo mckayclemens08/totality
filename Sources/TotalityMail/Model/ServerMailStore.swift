@@ -473,6 +473,7 @@ public actor ServerMailStore: MailStore {
         let reader = OutsideReader(maker: outsideCheck.maker, google: google)
         let since = OutsideReading.since(now())
         var problems: [String] = []
+        var expiredGmail: [UUID: String] = [:]
         var views: [UUID: OutsideProviderView] = [:]
         for account in accounts {
             guard !Task.isCancelled else { break }
@@ -514,13 +515,17 @@ public actor ServerMailStore: MailStore {
             } catch {
                 let problem = (error as? OutsideAccountError) ?? .problem(OutsideMailProblem.from(error))
                 guard problem != .cancelled else { continue }
-                problems.append("\(account.address): \(OutsideWording.problem(problem, provider: account.provider))")
+                let line = "\(account.address): \(OutsideWording.signedOut(problem, provider: account.provider) ?? OutsideWording.problem(problem, provider: account.provider))"
+                problems.append(line)
+                if account.provider == .gmail, problem == .problem(.expired) {
+                    expiredGmail[account.id] = line
+                }
             }
         }
         // Changes made at each provider come in, and changes made here go out, before it's shown.
         if !Task.isCancelled { await syncOutside(views) }
         guard let mailbox = try? await stored() else { return nil }
-        return OutsideDownloadResult(mailbox: mailbox, problems: problems)
+        return OutsideDownloadResult(mailbox: mailbox, problems: problems, expiredGmail: expiredGmail)
     }
 
     // MARK: Changes
@@ -705,6 +710,14 @@ public actor ServerMailStore: MailStore {
         try await vault.deleteDraft(draft)
     }
 
+    public func messageExists(_ id: UUID) async -> Bool? {
+        do {
+            return try await server.list().messages.contains { $0.id == id }
+        } catch {
+            return nil
+        }
+    }
+
     // MARK: Sending
 
     public nonisolated func retireSynchronously() {
@@ -795,21 +808,23 @@ public actor ServerMailStore: MailStore {
                 StorageActivity.didChange()
             } catch let error where error is MailServerError || (error as? MailStoreError) == .noAccount {
                 // Always persist local Sent tracking once a message left so a retired retry cannot resend it.
-                try await vault.keepUnkept(stored)
+                try? await vault.keepUnkept(stored)
                 keptCopy = false
             }
             sent = id
         }
 
         var remaining: MailDraft?
+        // Once it has left for anyone this answers, whatever the draft's records do: a thrown error reads as
+        // nothing sent, and it would be sent again.
         if delivered.count == outcomes.count {
-            try await vault.deleteDraft(draft.id)
+            do { try await vault.deleteDraft(draft.id) } catch where !delivered.isEmpty {}
         } else {
             var rest = draft
             rest.to.removeAll { delivered.contains($0.key) }
             rest.cc.removeAll { delivered.contains($0.key) }
             rest.bcc.removeAll { delivered.contains($0.key) }
-            try await vault.save(rest, at: now())
+            do { try await vault.save(rest, at: now()) } catch where !delivered.isEmpty {}
             remaining = rest
         }
         return MailSendResult(recipients: outcomes, sent: sent, keptCopy: keptCopy, remaining: remaining)
@@ -848,18 +863,20 @@ public actor ServerMailStore: MailStore {
             let copy = OutsideFetchedMessage(
                 outside: id, providerID: providerID, received: date, raw: withBcc, isUnread: false, labels: ["SENT"]
             )
-            try await vault.keepFetched(copy)
+            try? await vault.keepFetched(copy)
             sent = MailVault.fetchedID(id, providerID: providerID, account: self.account)
         }
         var remaining: MailDraft?
+        // Once it has left for anyone this answers, whatever the draft's records do: a thrown error reads as
+        // nothing sent, and it would be sent again.
         if delivered.count == outcomes.count {
-            try await vault.deleteDraft(draft.id)
+            do { try await vault.deleteDraft(draft.id) } catch where !delivered.isEmpty {}
         } else {
             var rest = draft
             rest.to.removeAll { delivered.contains($0.key) }
             rest.cc.removeAll { delivered.contains($0.key) }
             rest.bcc.removeAll { delivered.contains($0.key) }
-            try await vault.save(rest, at: now())
+            do { try await vault.save(rest, at: now()) } catch where !delivered.isEmpty {}
             remaining = rest
         }
         return MailSendResult(recipients: outcomes, sent: sent, keptCopy: true, remaining: remaining)
@@ -886,7 +903,8 @@ public actor ServerMailStore: MailStore {
             subject: MailWriter.oneLine(draft.subject), text: draft.body, inReplyTo: inReplyTo, references: references,
             attachments: draft.attachments.map {
                 let name = MailWriter.oneLine($0.name).trimmingCharacters(in: .whitespaces)
-                return MailOutsideMessage.file(named: name.isEmpty ? "attachment" : String(name.prefix(255)), type: MailWriter.mimeType($0), data: $0.data)
+                return MailOutsideMessage.file(named: name.isEmpty ? "attachment" : String(name.prefix(255)), type: MailWriter.mimeType($0), data: $0.data,
+                                               calendarMethod: MailWriter.calendarMethod($0))
             }
         )
         do {
@@ -982,6 +1000,22 @@ extension ServerMailStore: OutsideAccountStore {
         try await checkRoom(for: candidate)
         try await vault.save(candidate, credential: .appPassword(signIn.appPassword), at: now())
         return candidate
+    }
+
+    public func renewAppPassword(_ id: UUID, appPassword: String) async throws {
+        func here() async throws -> OutsideAccount {
+            guard let outside = try await vault.outsideAccounts().first(where: { $0.id == id }),
+                  !outside.provider.signsInWithGoogle else { throw OutsideAccountError.notFound }
+            return outside
+        }
+        let outside = try await here()
+        guard let signIn = OutsideSignIn(provider: outside.provider, address: outside.address, appPassword: appPassword) else {
+            throw OutsideAccountError.problem(.wrongPassword)
+        }
+        if let problem = await outsideCheck.checkReading(signIn) { throw OutsideAccountError.problem(problem) }
+        if outside.canSend, let problem = await outsideCheck.checkSending(signIn) { throw OutsideAccountError.problem(problem) }
+        // Read again after the wait: removed meanwhile, it stays removed.
+        try await vault.save(try await here(), credential: .appPassword(signIn.appPassword), at: now())
     }
 
     public func googleSignIn(for id: UUID?, sending: Bool) async throws -> GoogleSignInRequest {

@@ -8,31 +8,76 @@ public struct AccountView: View {
     private let model: AccountModel
     private let activity: AccountActivity?
     private let onOpenActivity: ((ModuleID) -> Void)?
+    private let opensRecoveryKey: Bool
+    private let showsInShell: Bool
+    #if DEBUG
+    private let debugRoute: String?
+    #endif
     private let onClose: () -> Void
-    @State private var creating = false
 
+    #if DEBUG
     public init(
         model: AccountModel, activity: AccountActivity? = nil,
-        onOpenActivity: ((ModuleID) -> Void)? = nil, onClose: @escaping () -> Void
+        onOpenActivity: ((ModuleID) -> Void)? = nil, opensRecoveryKey: Bool = false,
+        showsInShell: Bool = false,
+        debugRoute: String? = nil, onClose: @escaping () -> Void
     ) {
         self.model = model
         self.activity = activity
         self.onOpenActivity = onOpenActivity
+        self.opensRecoveryKey = opensRecoveryKey
+        self.showsInShell = showsInShell
+        self.debugRoute = debugRoute
         self.onClose = onClose
     }
+    #else
+    public init(
+        model: AccountModel, activity: AccountActivity? = nil,
+        onOpenActivity: ((ModuleID) -> Void)? = nil, opensRecoveryKey: Bool = false,
+        showsInShell: Bool = false,
+        onClose: @escaping () -> Void
+    ) {
+        self.model = model
+        self.activity = activity
+        self.onOpenActivity = onOpenActivity
+        self.opensRecoveryKey = opensRecoveryKey
+        self.showsInShell = showsInShell
+        self.onClose = onClose
+    }
+    #endif
 
     public var body: some View {
         let theme = Theme.current
         NavigationStack {
             if case .signedIn(let username) = model.phase {
-                AccountPage(
-                    model: model, username: username, activity: activity,
-                    onOpenActivity: onOpenActivity, onClose: onClose
-                )
-            } else if model.signInStep != .password {
-                SignInSecondStep(model: model)
+                if model.showWelcomeAfterSignUp {
+                    YoureInView(model: model, onStart: model.finishWelcome)
+                } else {
+                    #if DEBUG
+                    AccountPage(
+                        model: model, username: username, activity: activity,
+                        onOpenActivity: onOpenActivity, opensRecoveryKey: opensRecoveryKey,
+                        showsInShell: showsInShell,
+                        debugRoute: debugRoute, onClose: onClose
+                    )
+                    #else
+                    AccountPage(
+                        model: model, username: username, activity: activity,
+                        onOpenActivity: onOpenActivity, opensRecoveryKey: opensRecoveryKey,
+                        showsInShell: showsInShell,
+                        onClose: onClose
+                    )
+                    #endif
+                }
+            } else if model.phase == .loading {
+                ScrollView { PageShape(.list).padding(Space.s4) }
+                    .background(Backdrop())
+                    .sheetHeader("Account", onClose: onClose)
             } else {
-                signIn
+                SignInFlow(model: model, start: .signIn, onClose: onClose)
+                    #if os(iOS)
+                    .toolbar(.hidden, for: .navigationBar)
+                    #endif
             }
         }
         // Signing in or out drops whatever was opened from the Account page, as it did from Settings.
@@ -43,40 +88,5 @@ public struct AccountView: View {
 
     private var isSignedIn: Bool {
         if case .signedIn = model.phase { true } else { false }
-    }
-
-    private var signIn: some View {
-        Group {
-            #if os(iOS)
-            // Keep sign-in notices above the keyboard.
-            ScrollViewReader { proxy in
-                ScrollView { form }
-                    .scrollDismissesKeyboard(.interactively)
-                    .onChange(of: model.notice) {
-                        guard model.notice != nil else { return }
-                        withMotion(Motion.snappy) { proxy.scrollTo(SignInForm.noticeID, anchor: .bottom) }
-                    }
-            }
-            #else
-            ScrollView { form }
-            #endif
-        }
-        .background(Backdrop())
-        .sheetHeader("Account", onClose: onClose)
-    }
-
-    private var form: some View {
-        VStack(alignment: .leading, spacing: Space.s4) {
-            switch model.phase {
-            case .loading:
-                LoadingCard("Account", status: "Loading your account")
-            case .signedOut:
-                SignInForm(model: model, creating: $creating)
-            case .signedIn:
-                EmptyView()
-            }
-        }
-        .padding(Space.s4)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }

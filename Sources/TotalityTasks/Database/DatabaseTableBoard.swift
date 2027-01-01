@@ -14,9 +14,20 @@ extension DatabaseDocView {
         let page = Array(rows.prefix(tableRows))
         VStack(alignment: .leading, spacing: Space.s3) {
             DatabaseTable(
-                rows: page, titleProperty: titleProperty, columns: properties.filter { $0.id != titleProperty?.id },
-                sort: current.sort, title: title, onSort: sortBy, onOpen: { editing = $0 }
+                rows: page, titleProperty: titleProperty, columns: properties.filter { $0.id != titleProperty?.id && !hiddenColumns.contains($0.id.uuidString) },
+                sort: current.sort, title: title, onSort: sortBy, onOpen: { editing = $0 },
+                members: state.members,
+                onCell: canEdit ? { row, property, value in await save(cell: property, of: row, to: value) } : nil,
+                menu: { AnyView(columnMenu($0)) }
             )
+            let hidden = properties.filter { $0.id != titleProperty?.id && hiddenColumns.contains($0.id.uuidString) }
+            if !hidden.isEmpty {
+                HeaderMenu("Hidden columns", systemImage: "eye") {
+                    ForEach(hidden) { property in
+                        Button("Show \(property.name)") { setHidden(hiddenColumns.subtracting([property.id.uuidString])) }
+                    }
+                }
+            }
             if rows.count > page.count {
                 HeaderPill("Show \(min(Self.tablePage, rows.count - page.count)) more", expands: true) { tableRows += Self.tablePage }
             }
@@ -58,17 +69,9 @@ extension DatabaseDocView {
     }
 
     private func boardColumn(_ column: DatabaseQuery.Group, property: DBProperty, columns: [DatabaseQuery.Group]) -> some View {
-        let theme = Theme.current
         let name = columnName(column.key, property: property)
         return VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(spacing: Space.s2) {
-                Text(name)
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(1)
-                Spacer(minLength: Space.s2)
-                DatabaseChip(text: "\(column.rows.count)")
-            }
+            DatabaseChip(text: "\(name) \(column.rows.count)", tint: column.key.flatMap { property.tint($0) })
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(column.rows.count == 1 ? "\(name), 1 row" : "\(name), \(column.rows.count) rows")
             .accessibilityAddTraits(.isHeader)
@@ -81,9 +84,8 @@ extension DatabaseDocView {
                 }
             }
         }
-        .padding(Space.s3)
-        .frame(width: Space.s8 * 4)
-        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+        .frame(width: Space.s8 * 4, alignment: .leading)
+        .contentShape(Rectangle())
         .dropDestination(for: String.self) { ids, _ in
             guard canEdit, !isBusy, let id = ids.first.flatMap(UUID.init), let row = state.rows.first(where: { $0.id == id }) else { return false }
             move(row, to: column.key, property: property)
@@ -94,19 +96,17 @@ extension DatabaseDocView {
     @ViewBuilder
     private func boardCard(_ row: DBRow, in column: DatabaseQuery.Group, property: DBProperty, columns: [DatabaseQuery.Group]) -> some View {
         let theme = Theme.current
-        let detail = [
-            property.kind == .person ? nil : personProperty.flatMap { row.value($0) }.map { "@\($0)" },
-            DBDay.short(dateProperty.flatMap { row.value($0) }),
-        ].compactMap { $0 }.joined(separator: " · ")
+        let detail = cardDetail(row, skipping: property.id)
         let card = Button { editing = row } label: {
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(title(row))
-                    .font(Typeface.callout.weight(.medium))
+                    .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
                     .multilineTextAlignment(.leading)
-                    .lineLimit(3)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
                 if !detail.isEmpty {
-                    Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(1)
+                    Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                        .multilineTextAlignment(.leading)
                 }
             }
             .padding(Space.s3)
@@ -129,6 +129,10 @@ extension DatabaseDocView {
         }
     }
 
+    func cardDetail(_ row: DBRow, skipping: UUID? = nil) -> String {
+        DatabaseQuery.cardDetail(row, properties: properties, view: current, hidden: hiddenColumns, skipping: skipping)
+    }
+
     private func columnName(_ key: String?, property: DBProperty) -> String {
         guard let key else { return "No \(property.name.lowercased())" }
         switch property.kind {
@@ -143,11 +147,39 @@ extension DatabaseDocView {
         guard canEdit, row.value(property) != key else { return }
         var moved = row
         moved.values[property.id.uuidString] = key
-        Task { _ = await save(row: .save(moved)) }
+        Task { _ = await save(row: .save(moved, from: row)) }
     }
 }
 
 extension DatabaseQuery {
+    /// What a card says under its name: the database's other text column (the bed, in a garden), and whatever
+    /// the view is sorted by. A database with no other text column says who and when. `skipping` is the property
+    /// the card already stands under.
+    static func cardDetail(_ row: DBRow, properties: [DBProperty], view: DBView, hidden: Set<String>, skipping: UUID? = nil) -> String {
+        let title = properties.first { $0.kind == .text }?.id
+        let open = properties.filter { $0.id != title && $0.id != skipping && !hidden.contains($0.id.uuidString) }
+        var shown: [DBProperty] = []
+        if let extra = open.first(where: { $0.kind == .text }) {
+            shown = [extra]
+            if let sorted = open.first(where: { $0.id == view.sort?.property }), sorted.id != extra.id,
+               [.person, .date, .number].contains(sorted.kind) {
+                shown.append(sorted)
+            }
+        } else {
+            shown = [open.first { $0.kind == .person },
+                     open.first { $0.id == view.dateProperty } ?? open.first { $0.kind == .date }].compactMap { $0 }
+        }
+        return shown.compactMap { property in
+            row.value(property).map { value in
+                switch property.kind {
+                case .person: "@\(value)"
+                case .date: DBDay.short(value) ?? value
+                default: value
+                }
+            }
+        }.joined(separator: " · ")
+    }
+
     /// A board's columns. A Select's every choice gets one, in its own order, so there's somewhere to put a row.
     static func board(_ rows: [DBRow], by property: DBProperty, hidesEmpty: Bool) -> [Group] {
         groups(rows, view: DBView(name: "", groupBy: property.id, hideEmptyGroups: hidesEmpty), properties: [property])
@@ -157,11 +189,13 @@ extension DatabaseQuery {
 /// A value from a set of choices, or a count.
 struct DatabaseChip: View {
     let text: String
+    /// A choice's own color.
+    var tint: Color?
 
     var body: some View {
         Text(text)
             .font(Typeface.caption.weight(.medium))
-            .foregroundStyle(Theme.current.textSecondary.color)
+            .foregroundStyle(tint ?? Theme.current.textSecondary.color)
             .lineLimit(1)
             .padding(.horizontal, Space.s2)
             .padding(.vertical, Space.s1)
@@ -178,8 +212,14 @@ private struct DatabaseTable: View {
     let title: (DBRow) -> String
     let onSort: (DBProperty) -> Void
     let onOpen: (DBRow) -> Void
+    let members: [SharedRoomMember]
+    /// Nil for someone who can't edit: a tap on a cell then opens the row.
+    let onCell: ((UUID, DBProperty, String) async -> Bool)?
+    let menu: (DBProperty) -> AnyView
     /// One height for every row, so the two halves line up at any text size.
     @ScaledMetric(relativeTo: .body) private var height = Space.s7
+    /// Columns grow with the text, so larger words still fit their column.
+    @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -210,7 +250,7 @@ private struct DatabaseTable: View {
                                 // An empty cell still holds its place, or the next value slides under its heading.
                                 Color.clear
                                     .frame(width: width(property), height: height)
-                                    .overlay(alignment: .leading) { cell(row, property).padding(.horizontal, Space.s3) }
+                                    .overlay(alignment: .leading) { editable(row, property).padding(.horizontal, Space.s3) }
                             }
                         }
                         .contentShape(Rectangle())
@@ -229,18 +269,25 @@ private struct DatabaseTable: View {
     private var line: some View { Rectangle().fill(Theme.current.highlight.color).frame(height: Space.hairline) }
 
     private func width(_ property: DBProperty) -> CGFloat {
-        switch property.kind {
-        case .checkbox, .number, .date: Space.s8 + Space.s7
-        case .select, .person: Space.s8 * 2
-        case .text, .link: Space.s8 * 3
+        // A column of short words is narrow, so more of the table is on the screen.
+        let isShort = property.kind == .text && rows.allSatisfy { ($0.value(property)?.count ?? 0) <= 8 }
+        let width = switch property.kind {
+        case .checkbox, .number, .date, .select: Space.s8 + Space.s7
+        case .person: Space.s8 + Space.s4
+        case .text: isShort ? Space.s8 + Space.s4 : Space.s8 * 3
+        case .link: Space.s8 * 3
         }
+        return width * max(1, scale)
     }
 
     @ViewBuilder
     private func heading(_ property: DBProperty?, fallback: String, width: CGFloat) -> some View {
         let theme = Theme.current
         let sorted = property.flatMap { sort?.property == $0.id ? sort : nil }
-        Button { if let property { onSort(property) } } label: {
+        // A tap sorts; holding the name opens the column's menu.
+        Menu {
+            if let property { menu(property) }
+        } label: {
             HStack(spacing: Space.s1) {
                 Text(property?.name ?? fallback).lineLimit(1)
                 if let sorted { Image(systemName: sorted.ascending ? "arrow.up" : "arrow.down").font(Typeface.micro) }
@@ -250,10 +297,21 @@ private struct DatabaseTable: View {
             .padding(.horizontal, Space.s3)
             .frame(width: width, height: height, alignment: .leading)
             .contentShape(Rectangle())
+        } primaryAction: {
+            if let property { onSort(property) }
         }
-        .buttonStyle(SoftPress())
         .accessibilityLabel(property?.name ?? fallback)
         .accessibilityValue(sorted.map { $0.ascending ? "Sorted, first to last" : "Sorted, last to first" } ?? "Not sorted")
+    }
+
+    @ViewBuilder
+    private func editable(_ row: DBRow, _ property: DBProperty) -> some View {
+        if let onCell {
+            DatabaseCell(property: property, value: row.value(property) ?? "", members: members,
+                         onChange: { await onCell(row.id, property, $0) }) { cell(row, property) }
+        } else {
+            cell(row, property)
+        }
     }
 
     @ViewBuilder
@@ -266,7 +324,7 @@ private struct DatabaseTable: View {
                 .accessibilityLabel(on ? "\(property.name), checked" : "\(property.name), not checked")
         } else if let value = row.value(property) {
             if property.kind == .select {
-                DatabaseChip(text: value)
+                DatabaseChip(text: value, tint: property.tint(value))
             } else {
                 Text(Self.shown(value, property))
                     .font(Typeface.callout)
@@ -289,5 +347,17 @@ private struct DatabaseTable: View {
         ([title(row)] + columns.compactMap { property in
             row.value(property).map { "\(property.name), \(property.kind == .checkbox ? ($0 == "true" ? "checked" : "not checked") : Self.shown($0, property))" }
         }).joined(separator: ". ")
+    }
+}
+
+extension DBProperty {
+    /// A choice keeps one of five colors by its place in the list. Nil for a value that isn't a choice.
+    func tintIndex(_ value: String) -> Int? {
+        kind == .select ? options.firstIndex(of: value).map { $0 % 5 } : nil
+    }
+
+    func tint(_ value: String) -> Color? {
+        let theme = Theme.current
+        return tintIndex(value).map { [theme.clay, theme.pine, theme.gold, theme.teal, theme.blue][$0].color }
     }
 }

@@ -94,8 +94,22 @@ extension WeatherModule: ForecastProvider {
         return DayForecast(
             day: day.date, place: cached.name, high: units.degrees(day.high), low: units.degrees(day.low),
             unit: units.temperature.symbol, conditions: day.condition.name, systemImage: day.condition.systemImage(),
-            chance: chance >= 10 ? chance : nil
+            chance: chance >= 10 ? chance : nil, change: firstChange(forecast, on: day.date)
         )
+    }
+
+    /// The first time that day, from 6 AM, that rain or snow starts or stops.
+    static func firstChange(_ forecast: Forecast, on day: Date) -> String? {
+        let calendar = forecast.calendar
+        let hours = forecast.hours.filter {
+            calendar.isDate($0.time, inSameDayAs: day) && calendar.component(.hour, from: $0.time) >= 6
+        }
+        func isWet(_ hour: Forecast.Hour) -> Bool { hour.chance >= 50 }
+        guard let first = hours.first, let turn = hours.first(where: { isWet($0) != isWet(first) }) else { return nil }
+        let wet = isWet(first) ? first : turn
+        let kind = wet.condition.isSnow || wet.snowfall > 0 ? "Snow" : "Rain"
+        let when = WeatherClock.hour(turn.time, in: calendar.timeZone)
+        return isWet(first) ? "\(kind) until \(when)" : "\(kind) after \(when)"
     }
 }
 
@@ -103,6 +117,17 @@ extension WeatherModule: PlaceForecastProvider {
     /// A place-aware card can identify a slightly older forecast, with a separate stale state.
     static let placeForecastLifetime: TimeInterval = 3 * 60 * 60
     static let trailMatchDistance: Double = 5_000
+
+    public func cachedHour(for location: PlaceForecastLocation, at date: Date) async -> HourForecast? {
+        guard let places = await book?.connectionPlaces(), let target = Self.target(for: location, among: places),
+              let id = target.id, let cached = await cache?.read(id.uuidString),
+              cached.coordinate.map({ $0 == target.coordinate.rough }) ?? (cached.name == target.name),
+              (0..<Self.placeForecastLifetime).contains(now().timeIntervalSince(cached.forecast.fetchedAt)),
+              let hour = cached.forecast.hours.last(where: { $0.time <= date }),
+              date.timeIntervalSince(hour.time) < 3_600 else { return nil }
+        return HourForecast(temperature: units().degrees(hour.temperature), conditions: hour.condition.name,
+                            systemImage: hour.condition.systemImage())
+    }
 
     public func cachedPlaceForecast(for location: PlaceForecastLocation, on date: Date, in display: Calendar) async -> PlaceForecastState {
         guard let places = await book?.connectionPlaces() else { return .noMatch }

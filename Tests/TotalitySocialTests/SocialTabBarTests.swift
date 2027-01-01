@@ -25,6 +25,65 @@ import Testing
 }
 
 @Suite struct SocialHomeTileTests {
+    @MainActor @Test func savedPictureIsReadyBeforeTheFeedAndBoundToItsPath() async throws {
+        let model = SocialModel(server: FakeSocialWorld().person("maya"))
+        var shown = post("ana", 1)
+        var bytes = sampleJPEG(width: 120, height: 80)
+        bytes.append(Data(repeating: 0, count: 2_000_001))
+        shown.media = [PostMedia(kind: .photo, path: path(), size: bytes.count)]
+        let resized = await SocialHomeCopy.pictureData(bytes)
+        let picture = try #require(resized)
+        #expect(picture.count <= MediaLimits.photoBytes)
+        let copy = try #require(SocialHomeCopy(shown, avatar: nil, picture: picture))
+        let encoded = try JSONEncoder().encode(copy)
+        model.restoreHomeCopy(try JSONDecoder().decode(SocialHomeCopy.self, from: encoded))
+        #expect(model.homeImage(for: model.visibleHomeCopy) != nil)
+        model.phase = .ready
+        #expect(model.homeImage(for: model.matchingHomeCopy(for: shown)) != nil)
+        shown.media = [PostMedia(kind: .photo, path: path(), size: picture.count)]
+        #expect(model.matchingHomeCopy(for: shown) == nil)
+        model.forgetAccount()
+        #expect(model.homeImage(for: copy) == nil)
+    }
+
+    @MainActor @Test func savedCardOpensByIDWithoutRestoringFeedAccess() throws {
+        let model = SocialModel(server: FakeSocialWorld().person("maya"))
+        let shown = post("ana", 1)
+        let copy = try #require(SocialHomeCopy(shown, avatar: nil, picture: nil))
+        model.restoreHomeCopy(try JSONDecoder().decode(SocialHomeCopy.self, from: JSONEncoder().encode(copy)))
+        let tile = SocialHomeTile(model: model, size: .large)
+        let preview = try #require(model.visibleHomeCopy?.preview)
+        #expect(model.glance?.lines == [shown.headline])
+        #expect(model.following.isEmpty)
+        tile.open(preview)
+        #expect(model.requestedPost == shown.id)
+        model.phase = .ready
+        #expect(model.visibleHomeCopy == nil)
+        #expect(model.homeCopy == nil)
+        let privatePost = SocialPost(id: UUID(), author: "ana", audience: .friends, body: "Dinner", date: .now)
+        #expect(SocialHomeCopy(privatePost, avatar: nil, picture: nil) == nil)
+    }
+
+    #if DEBUG
+    @MainActor @Test func homeSampleSurvivesRefreshAndOpensTheDisplayedPost() async throws {
+        let model = SocialModel(server: FakeSocialWorld().person("maya"))
+        model.applyDebugSample()
+        var opened: UUID?
+        let tile = SocialHomeTile(model: model, size: .large) {
+            opened = model.requestedPost
+        }
+        let shown = try #require(tile.posts.first)
+        await model.refreshForHome()
+        await model.load()
+        #expect(tile.posts.first?.id == shown.id)
+        tile.open(shown)
+        let id = try #require(opened)
+        #expect(id == shown.id)
+        #expect(model.post(id)?.displayName == "Ana Reyes")
+        #expect(model.post(id)?.headline == "Sunrise at the pass")
+    }
+    #endif
+
     private func post(_ author: String, _ minutes: Double) -> SocialPost {
         SocialPost(id: UUID(), author: author, audience: .everyone, body: "hi", date: Date(timeIntervalSince1970: minutes * 60))
     }

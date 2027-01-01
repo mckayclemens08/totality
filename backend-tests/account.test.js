@@ -2,7 +2,7 @@
 import { test, before, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { newDatabase, newUser, as } from './harness.js'
+import { newDatabase, newUser, as, signIn } from './harness.js'
 
 let db, n = 0
 before(async () => { db = await newDatabase() })
@@ -17,6 +17,57 @@ const addDevice = (user, owner, pub) => as(db, user, (q) => q(
 const devices = (user) => as(db, user, (q) => q('select id from public.devices'))
 
 describe('devices', () => {
+  const bind = (user, pub, matrix) => as(db, user, q => q(
+    "select public.bind_native_device($1, $2, 'iPhone', 'ios', $3)", [user.id, pub, matrix]))
+  const revoke = (user, row, finish = false) => as(db, user, q => q(
+    'select public.revoke_native_device($1, $2, $3)', [row.id, row.native_binding, finish]))
+  const linked = user => as(db, user, q => q('select id, native_binding, native_matrix from public.devices'))
+  const alive = async user => (await db.query('select 1 from auth.sessions where id = $1', [user.session])).rows.length === 1
+
+  test('only the confirmed phone loses its sessions and a Matrix retry keeps its registration', async () => {
+    const [here, stranger] = await pair()
+    const away = await signIn(db, here)
+    const again = await signIn(db, here)
+    const third = await signIn(db, here)
+    await bind(away, key('c1'), 'PHONE_A')
+    const [stale] = await linked(here)
+    await bind(again, key('c1'), null)
+    const [row] = await linked(here)
+    assert.equal(row.native_matrix, 'PHONE_A')
+    assert.notEqual(row.native_binding, stale.native_binding)
+    await assert.rejects(revoke(here, stale))
+    await assert.rejects(revoke(away, row))
+    await assert.rejects(revoke(stranger, row))
+    await assert.rejects(revoke(null, row))
+    await assert.rejects(revoke(here, row, true))
+    await assert.rejects(as(db, here, q => q("update public.devices set native_sessions = '{}'")))
+    assert.ok(await alive(away))
+    await revoke(here, row)
+    assert.equal(await alive(away), false)
+    assert.equal(await alive(again), false)
+    assert.ok(await alive(here))
+    assert.ok(await alive(third))
+    assert.ok(await alive(stranger))
+    assert.deepEqual(await linked(here), [row])
+    await revoke(here, row)
+    await revoke(here, row, true)
+    assert.deepEqual(await linked(here), [])
+  })
+
+  test('a replacement sign-in survives a delayed sign-out confirmation', async () => {
+    const [here] = await pair()
+    const away = await signIn(db, here)
+    await bind(away, key('d1'), 'OLD')
+    const [row] = await linked(here)
+    await revoke(here, row)
+    const replacement = await signIn(db, here)
+    await bind(replacement, key('d1'), 'NEW')
+    await assert.rejects(revoke(here, row, true))
+    await assert.rejects(revoke(here, row))
+    assert.ok(await alive(replacement))
+    assert.equal((await linked(here))[0].native_matrix, 'NEW')
+  })
+
   test('a user can add and read their own device', async () => {
     const [user1] = await pair()
     await addDevice(user1, user1.id, key('a1'))
@@ -41,6 +92,43 @@ describe('devices', () => {
   test('a device key must be 32 bytes', async () => {
     const [user1] = await pair()
     await assert.rejects(addDevice(user1, user1.id, Buffer.from('a1', 'hex')), /device_pub/)
+  })
+})
+
+describe('account deletion grace period on local data', () => {
+  const request = user => as(db, user, async q =>
+    (await q('select public.request_account_deletion($1) as status', [user.email.split('@')[0]]))[0].status)
+  const cancel = user => as(db, user, async q =>
+    (await q('select public.cancel_account_deletion() as cancelled'))[0].cancelled)
+  const due = user => db.query("update private.account_deletions set scheduled_for = now() - interval '1 second' where owner_id = $1", [user.id])
+
+  test('repeat requests preserve the deadline and only the owner can cancel before it', async () => {
+    const [owner, stranger] = await pair()
+    const first = await request(owner)
+    assert.equal((await request(owner)).scheduledFor, first.scheduledFor)
+    assert.equal(await cancel(stranger), false)
+    await assert.rejects(db.query("select public.account_deletion_mark_step($1, 'mailbox')", [owner.id]))
+    assert.equal(await cancel(owner), true)
+    await due(owner)
+    await assert.rejects(db.query('select public.account_deletion_purge_db($1)', [owner.id]))
+    await request(owner)
+    await due(owner)
+    assert.equal(await cancel(owner), false)
+    await assert.rejects(as(db, owner, q => q('select public.account_deletion_purge_db($1)', [owner.id])))
+    await db.query("select public.account_deletion_mark_step($1, 'mailbox')", [owner.id])
+    assert.deepEqual((await request(owner)).completedSteps, ['mailbox'])
+  })
+
+  test('group pages block both initial scheduling and a later purge', async () => {
+    const [owner] = await pair()
+    const page = () => db.query("insert into public.group_pages(owner_id, name, binding) values ($1, 'Trail Crew', repeat('a', 64))", [owner.id])
+    await page()
+    await assert.rejects(request(owner))
+    await db.query('delete from public.group_pages where owner_id = $1', [owner.id])
+    await request(owner)
+    await due(owner)
+    await page()
+    await assert.rejects(db.query('select public.account_deletion_purge_db($1)', [owner.id]))
   })
 })
 
@@ -273,4 +361,14 @@ describe('sign-in home layouts', () => {
     )), /row-level security/)
     await assert.rejects(as(db, null, (q) => q(`select public.save_home_layout('iphone', '{}'::jsonb, now())`)), /permission denied/)
   })
+})
+
+test('a legacy owner DELETE ends only the sessions bound to that device', async () => {
+  const [owner, other] = await pair()
+  const away = await signIn(db, owner)
+  await as(db, away, q => q("select public.bind_native_device($1,$2,'Phone','ios')", [owner.id,key('ce')]))
+  await as(db, owner, q => q('delete from public.devices where owner_id=$1', [owner.id]))
+  for (const u of [owner, other, away]) {
+    assert.equal((await db.query('select id from auth.sessions where id=$1',[u.session])).rows.length, u === away ? 0 : 1)
+  }
 })

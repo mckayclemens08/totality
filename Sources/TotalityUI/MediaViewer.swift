@@ -32,6 +32,18 @@ public struct MediaViewer<Page: View, Controls: View>: View {
     private let page: (ViewedMedia) -> Page
     private let controls: (ViewedMedia) -> Controls
 
+    /// Set by `onBlack`. Nil is the usual look.
+    private var more: ((ViewedMedia) -> AnyView)? = nil
+    @State private var showsCount = true
+
+    /// Black in both modes, as Photos shows it: close, the name and date and More on top, and only the
+    /// controls underneath.
+    public func onBlack<More: View>(@ViewBuilder more: @escaping (ViewedMedia) -> More) -> Self {
+        var copy = self
+        copy.more = { AnyView(more($0)) }
+        return copy
+    }
+
     public init(
         _ items: [ViewedMedia], current: Binding<String?>, onClose: @escaping () -> Void, onShare: (() -> Void)? = nil,
         @ViewBuilder page: @escaping (ViewedMedia) -> Page, @ViewBuilder controls: @escaping (ViewedMedia) -> Controls
@@ -51,7 +63,11 @@ public struct MediaViewer<Page: View, Controls: View>: View {
 
     public var body: some View {
         ZStack {
-            Backdrop().ignoresSafeArea()
+            if more == nil {
+                Backdrop().ignoresSafeArea()
+            } else {
+                PhotoOverlay.backdrop.color.ignoresSafeArea()
+            }
             #if os(iOS)
             TabView(selection: $current) {
                 ForEach(items) { item in page(item).tag(Optional(item.id)) }
@@ -63,9 +79,9 @@ public struct MediaViewer<Page: View, Controls: View>: View {
             #endif
         }
         .environment(\.mediaBarHeight, barHeight)
-        .overlay(alignment: .top) { top }
+        .overlay(alignment: .top) { if let more { blackTop(more) } else { top } }
         .overlay(alignment: .bottom) { bottom.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 } }
-        .foregroundStyle(Theme.current.textPrimary.color)
+        .foregroundStyle(more == nil ? Theme.current.textPrimary.color : PhotoOverlay.ink.color)
         .tint(Theme.current.accent.color)
         .onKeyPress(.escape) { onClose(); return .handled }
         #if os(macOS)
@@ -87,8 +103,59 @@ public struct MediaViewer<Page: View, Controls: View>: View {
         .padding(Space.s4)
     }
 
+    private func blackTop(_ more: @escaping (ViewedMedia) -> AnyView) -> some View {
+        VStack(spacing: Space.s2) {
+            HStack(spacing: Space.s2) {
+                Button(action: onClose) { plain("xmark") }
+                    .buttonStyle(SoftPress())
+                    .accessibilityLabel("Close")
+                Spacer(minLength: 0)
+                if let index {
+                    VStack(spacing: Space.hairline) {
+                        Text(items[index].title).font(Typeface.headline)
+                        if let detail = items[index].detail { Text(detail).font(Typeface.caption) }
+                    }
+                    .lineLimit(1)
+                    .accessibilityElement(children: .combine)
+                }
+                Spacer(minLength: 0)
+                if let index {
+                    Menu { more(items[index]) } label: { plain("ellipsis") }
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .menuIndicator(.hidden)
+                        .accessibilityLabel("More")
+                }
+            }
+            if showsCount, items.count > 1, let index {
+                Text("\(index + 1) of \(items.count)")
+                    .font(Typeface.caption)
+                    .padding(.horizontal, Space.s3)
+                    .padding(.vertical, Space.s1)
+                    .background(PhotoOverlay.chip.color, in: Capsule())
+            }
+        }
+        .padding(Space.s4)
+        .task(id: current) {
+            showsCount = true
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { withMotion(Motion.snappy) { showsCount = false } }
+        }
+    }
+
+    private func plain(_ icon: String) -> some View {
+        Image(systemName: icon)
+            .font(Typeface.body.weight(.semibold))
+            .foregroundStyle(PhotoOverlay.ink.color)
+            .fixedIcon()
+            .frame(width: Metric.headerButton, height: Metric.headerButton)
+            .contentShape(Rectangle())
+    }
+
     @ViewBuilder private var bottom: some View {
-        if let index {
+        if more != nil, let index {
+            controls(items[index]).padding(Space.s4)
+        } else if let index {
             let item = items[index]
             VStack(spacing: Space.s3) {
                 HStack(alignment: .center, spacing: Space.s3) {
@@ -138,14 +205,16 @@ public struct MediaViewer<Page: View, Controls: View>: View {
 /// Pinch or double-tap to zoom, drag to look around, and swipe down at normal size to close.
 public struct Zoomable<Content: View>: View {
     private let onClose: () -> Void
+    private let onSwipeUp: (() -> Void)?
     private let content: Content
     @State private var scale: CGFloat = 1
     @State private var settledScale: CGFloat = 1
     @State private var offset: CGSize = .zero
     @State private var settledOffset: CGSize = .zero
 
-    public init(onClose: @escaping () -> Void, @ViewBuilder content: () -> Content) {
+    public init(onClose: @escaping () -> Void, onSwipeUp: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
         self.onClose = onClose
+        self.onSwipeUp = onSwipeUp
         self.content = content()
     }
 
@@ -187,6 +256,9 @@ public struct Zoomable<Content: View>: View {
                     settledOffset = offset
                 } else if value.translation.height > 120, abs(value.translation.height) > abs(value.translation.width) {
                     onClose()
+                } else if value.translation.height < -80, abs(value.translation.height) > abs(value.translation.width) * 2,
+                          let onSwipeUp {
+                    onSwipeUp()
                 } else {
                     withMotion(Motion.snappy) { offset = .zero }
                 }
@@ -317,15 +389,21 @@ public struct PlayerPicture: View {
 public struct SystemShareSheet: UIViewControllerRepresentable {
     private let items: [Any]
     private let onDone: () -> Void
+    private let onShared: () -> Void
 
-    public init(items: [Any], onDone: @escaping () -> Void = {}) {
+    /// `onShared` runs only when something was really done with them, not when the sheet was put away.
+    public init(items: [Any], onDone: @escaping () -> Void = {}, onShared: @escaping () -> Void = {}) {
         self.items = items
+        self.onShared = onShared
         self.onDone = onDone
     }
 
     public func makeUIViewController(context: Context) -> UIActivityViewController {
         let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
-        sheet.completionWithItemsHandler = { _, _, _, _ in onDone() }
+        sheet.completionWithItemsHandler = { _, completed, _, _ in
+            if completed { onShared() }
+            onDone()
+        }
         return sheet
     }
 

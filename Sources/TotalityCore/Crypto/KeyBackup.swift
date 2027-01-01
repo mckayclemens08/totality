@@ -120,6 +120,13 @@ public struct KeyBackup: Codable, Sendable, Equatable {
         return SHA256.hash(data: Data(parts.joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Canonical SHA-256 hex digest of every field sent during recovery-key replacement.
+    /// Matches `backupDigest` in `supabase/functions/replace-key-backup/lib.ts`.
+    public var replacementDigest: String {
+        let parts = [keyID, check.iv, check.ciphertext, check.mac, secret.iv, secret.ciphertext, secret.mac]
+        return SHA256.hash(data: Data(parts.joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     /// IDs end up in URL paths, so one from a server is checked before it's used.
     public var hasValidID: Bool {
         keyID.count == 32 && keyID.allSatisfy { $0.isASCII && $0.isHexDigit && !$0.isUppercase }

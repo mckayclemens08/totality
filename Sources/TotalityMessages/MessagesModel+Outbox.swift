@@ -19,6 +19,118 @@ struct LocalPost: Codable, Sendable {
     var key: String { room + "|local:" + id.uuidString }
 }
 
+/// A file kept for a connection. The file itself stays sealed in its chat's own drafts.
+struct WaitingFile: Codable, Sendable, Equatable {
+    let id: UUID
+    let room: String
+    let thread: String?
+    let title: String
+    let name: String
+
+    var key: String { room + "|file:" + id.uuidString }
+}
+
+struct LiveDelivery {
+    weak var delivery: ComposerDelivery?
+}
+
+extension MessagesModel {
+    /// Neither the iPhone nor the chat server says there's no connection.
+    var isOnline: Bool { connection != .offline && !Outbox.shared.isOffline }
+
+    static func readFiles(from store: ComposerStore) -> [WaitingFile] {
+        (try? store.read("waiting-files")).flatMap { $0 }.flatMap { try? JSONDecoder().decode([WaitingFile].self, from: $0) } ?? []
+    }
+
+    func delivery(room: String, thread: String?, title: String) -> ComposerDelivery {
+        let place = room + "|" + (thread ?? "")
+        if let known = deliveries[place]?.delivery { return known }
+        let made = ComposerDelivery(store: service?.composerStore?.scoped(room: room, thread: thread))
+        let session = generation
+        made.destination = (title, room)
+        made.retry = { [weak self, weak made] id, disappearing in
+            made?.wait([id], reply: nil, disappearing: disappearing)
+            Task { await self?.drainFiles() }
+        }
+        made.changed = { [weak self] waiting in
+            guard let self, generation == session else { return }
+            let files = waitingFiles.filter { $0.room != room || $0.thread != thread }
+                + waiting.map { WaitingFile(id: $0.id, room: room, thread: thread, title: title, name: $0.displayName) }
+            saveFiles(files)
+        }
+        deliveries = deliveries.filter { $0.value.delivery != nil }
+        deliveries[place] = LiveDelivery(delivery: made)
+        return made
+    }
+
+    func saveFiles(_ files: [WaitingFile]) {
+        guard files != waitingFiles else { return }
+        waitingFiles = files
+        do { try service?.composerStore?.write(files.isEmpty ? nil : JSONEncoder().encode(files), as: "waiting-files") }
+        catch { notice = "Couldn’t save what's waiting to send." }
+    }
+
+    /// Sends files kept for a connection, oldest first, one at a time. A file handed to the chat's own queue isn't
+    /// one of these any more, so none goes twice.
+    public func drainFiles() async {
+        guard !drainingFiles, phase == .ready, service != nil else { return }
+        let session = generation
+        drainingFiles = true
+        defer { if generation == session { drainingFiles = false } }
+        while generation == session, isOnline, let next = waitingFiles.first {
+            if await send(next) {
+                guard generation == session else { return }
+                saveFiles(waitingFiles.filter { $0.id != next.id })
+            } else {
+                do { try await Task.sleep(for: fileRetryDelay) } catch { return }
+            }
+        }
+    }
+
+    /// False when it has to wait longer.
+    private func send(_ file: WaitingFile) async -> Bool {
+        guard let service else { return false }
+        let session = generation
+        let delivery = delivery(room: file.room, thread: file.thread, title: file.title)
+        await delivery.settled()
+        guard generation == session, let item = delivery.waitingItems.first(where: { $0.id == file.id }),
+              let waiting = item.waiting else { return true }
+        do {
+            let channel = try await service.openChat(file.room)
+            defer { channel.close() }
+            var destination = channel
+            if let thread = file.thread { destination = try await channel.openThread(root: thread) }
+            defer { if file.thread != nil { destination.close() } }
+            guard generation == session else { return true }
+            guard isOnline else { return false }
+            guard destination.channelAccess?.canPost != false else { throw MessagesError.failed(ChannelLabels.followerNote) }
+            _ = await delivery.deliver(file.id, channel: destination, reply: waiting.reply, disappearing: waiting.disappearing)
+            return !delivery.waitingItems.contains { $0.id == file.id }
+        } catch {
+            guard generation == session, error as? MessagesError != .offline else { return false }
+            delivery.stopWaiting(file.id, because: Self.describe(error))
+            return true
+        }
+    }
+}
+
+extension MessagesModel {
+    /// What was typed or queued for a room this person is no longer in: nothing of it goes or stays.
+    func dropKept(of room: String) {
+        let threads = Set(localPosts.filter { $0.room == room }.compactMap(\.thread)
+            + waitingFiles.filter { $0.room == room }.compactMap(\.thread))
+        if localPosts.contains(where: { $0.room == room }) {
+            do { try savePosts(localPosts.filter { $0.room != room }) } catch { localPosts.removeAll { $0.room == room } }
+        }
+        if waitingFiles.contains(where: { $0.room == room }) { saveFiles(waitingFiles.filter { $0.room != room }) }
+        parkedOutbox[room] = nil
+        liveChats.removeAll { $0.model?.chatID == room }
+        for thread in [String?.none] + threads.map(Optional.some) {
+            try? service?.composerStore?.scoped(room: room, thread: thread).erase()
+        }
+    }
+}
+
 extension MessagesModel: OutboxSource {
     func savePosts(_ posts: [LocalPost]) throws {
         guard let store = service?.composerStore else { throw MessagesError.offline }
@@ -86,6 +198,10 @@ extension MessagesModel: OutboxSource {
         let id = chat.chatID
         liveChats.removeAll { $0.model == nil || $0.model?.chatID == id }
         liveChats.append(LiveChat(model: chat))
+        observeTimeline(chat)
+        chat.onThreadOpened = { [weak self] thread in
+            self?.trackThread(thread)
+        }
         parkedOutbox[id] = nil
         chat.onClosing = { [weak self, weak chat] in
             guard let self, let chat else { return }
@@ -148,7 +264,11 @@ extension MessagesModel: OutboxSource {
                        detail: "Messages · " + post.title, state: post.failed ? .failed : .waiting,
                        canRetry: post.failed, canCancel: post.id != sendingPost, place: post.title, keepsDraft: true)
         }
-        return (queued + live + parked).filter { seen.insert($0.id).inserted }
+        let files = waitingFiles.map { file in
+            OutboxItem(id: file.key, module: .messages, title: file.name, detail: "Messages · " + file.title, state: .waiting,
+                       place: file.title)
+        }
+        return (queued + files + live + parked).filter { seen.insert($0.id).inserted }
     }
 
     public func retryOutbox(_ id: String) async {
