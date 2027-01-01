@@ -28,6 +28,6 @@ import Testing
         #expect(!WikiLinks.tags(in: ReaderModel.writingSampleText).isEmpty)
         #expect(ReaderModel.writingSampleBacklinks().count == 2)
         #expect(ReaderModel.writingSampleVersions().count == 2)
-        #expect(ReaderModel.writingRoutes.count == 7)
+        #expect(ReaderModel.writingRoutes.count == 8)
     }
 }

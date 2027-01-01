@@ -120,8 +120,8 @@ extension GroupsModel {
         debugDocsPage = page
         debugDocState = state
         debugDocHistory = nil
-        if ["gfile", "comments", "m-comment"].contains(page) {
-            debugDocHistory = Self.trailNotes(empty: state == "empty")
+        if ["gfile", "comments", "m-comment", "gmarks"].contains(page) {
+            debugDocHistory = page == "gmarks" ? Self.markedNotes() : Self.trailNotes(empty: state == "empty")
             docsLoadState[room] = .ready(rows)
             return
         }
@@ -145,6 +145,27 @@ extension GroupsModel {
 
 #if DEBUG
 extension GroupsModel {
+    /// The route notes with made-up highlights and a note from two people, in the shape a mark is posted in.
+    static func markedNotes() -> SharedRoomHistory {
+        var history = trailNotes(empty: false)
+        let marks: [(String, String, String, String?)] = [
+            ("Dana", "highlight", "microspikes on at the bridge", nil),
+            ("mckay", "comment", "second cairn", "Flag it on the way up.")]
+        let posts = marks.enumerated().compactMap { number, made -> SharedRoomEvent? in
+            let (author, kind, words, note) = made
+            var mark: [String: Any] = [
+                "id": UUID().uuidString, "kind": kind, "color": number == 0 ? "yellow" : "blue", "spots": [Any](),
+                "passage": words, "made": Double(number), "anchor": ["quote": words, "before": "", "after": "", "start": 0]]
+            if let note { mark["body"] = note }
+            let body: [String: Any] = ["v": 1, "kind": GroupDocMarkKind.added, "mark": mark]
+            return (try? JSONSerialization.data(withJSONObject: body)).map {
+                .post(id: "mark\(number)", sender: author, date: .now, body: String(decoding: $0, as: UTF8.self))
+            }
+        }
+        history = SharedRoomHistory(events: history.events + posts, members: history.members, isEncrypted: true)
+        return history
+    }
+
     static func trailNotes(empty: Bool) -> SharedRoomHistory {
         let words = empty ? [] : [
             "Leave the [Lake Blanche](https://maps.apple.com/?q=Lake%20Blanche%20Utah) lot by 7. The first mile is icy, so microspikes on at the bridge.",

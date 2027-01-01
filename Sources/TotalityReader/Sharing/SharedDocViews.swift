@@ -169,6 +169,8 @@ struct ShareDocSheet: View {
     let shared: SharedDocsModel
     let target: ShareDocTarget
     let onDone: (String?) -> Void
+    /// The people picked, while the person says whether their marks go too.
+    @State private var asking: [String: SharedRole]?
 
     var body: some View {
         ShareWithSheet(
@@ -178,10 +180,16 @@ struct ShareDocSheet: View {
         ) { invitees in
             switch target {
             case .item(let item):
-                onDone(await model.share(item, with: invitees))
+                if await model.movingMarks(of: item.id).isEmpty { onDone(await model.share(item, with: invitees)) }
+                else { asking = invitees }
             case .room(let room):
                 for (person, role) in invitees.sorted(by: { $0.key < $1.key }) { _ = await shared.invite(person, as: role, to: room) }
                 onDone(room)
+            }
+        }
+        .asksAboutMarks(isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })) { [asking] share in
+            if case .item(let item) = target, let asking {
+                Task { onDone(await model.share(item, with: asking, sharingMarks: share)) }
             }
         }
     }

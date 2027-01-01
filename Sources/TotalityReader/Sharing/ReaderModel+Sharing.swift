@@ -4,7 +4,8 @@ import TotalityCore
 extension ReaderModel {
     /// Shares a doc (issue 228): puts it into a new end-to-end encrypted room so everyone collaborates
     /// live in one shared doc, and moves the solo note to Recently Deleted. Returns the room.
-    public func share(_ item: ReaderItem, with people: [String: SharedRole]) async -> String? {
+    /// `sharingMarks` is only true once the person has said their highlights and notes go too.
+    public func share(_ item: ReaderItem, with people: [String: SharedRole], sharingMarks: Bool = false) async -> String? {
         guard let shared, item.kind == .note else { return nil }
         let opened: (item: ReaderItem, text: String, photos: [NotePhoto])
         do {
@@ -19,6 +20,20 @@ extension ReaderModel {
                 shared.notice = nil
             }
             return nil
+        }
+        if let docID = shared.doc(room)?.docID {
+            var staying = await movingMarks(of: item.id)
+            if sharingMarks {
+                var failed: [ReaderMark] = []
+                for mark in staying {
+                    let post = try? RoomMarkPost.adding(mark, to: docID)
+                    if let post, await shared.comment(post, in: room) { continue }
+                    failed.append(mark)
+                }
+                staying = failed
+                if !failed.isEmpty { notice = "Some marks weren’t shared. They’re still yours on the shared doc." }
+            }
+            await keepPrivately(staying, on: docID)
         }
         SharedFrom.remember(opened.item.id, for: room, in: sharedFrom)
         await delete(opened.item)

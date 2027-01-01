@@ -1091,7 +1091,8 @@ struct ChatView: View {
     }
 
     private var chatName: some View {
-        PageBarTitle(chatTitle, detail: model.channelAccess != nil ? ChannelLabels.followers(model.channelFollowers) : model.disappearing == .off ? nil
+        PageBarTitle(chatTitle, detail: model.channelAccess != nil ? ChannelLabels.followers(model.channelFollowers)
+            : model.disappearing == .off ? messages.managedDetails[model.chatID]
             : model.disappearing == .afterViewing ? "Messages disappear once read" : "Messages disappear \(model.disappearing.timeWords)")
     }
 

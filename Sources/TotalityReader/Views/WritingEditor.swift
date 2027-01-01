@@ -51,6 +51,8 @@ final class WritingEditorController: NSObject {
     private(set) var syncedRooms: [String] = []
     /// Where a followed wiki link goes: the title it names and the heading, if any.
     @ObservationIgnored var onWikiLink: ((String, String) -> Void)?
+    /// Pulling the page down reads the doc again.
+    @ObservationIgnored var onRefresh: (() async -> Void)?
     /// A comment's words were tapped.
     @ObservationIgnored var onMark: ((UUID) -> Void)?
     /// What was last painted, put back if the page starts again.
@@ -116,6 +118,15 @@ final class WritingEditorController: NSObject {
         view.allowsMagnification = false
         #endif
         webView = view
+        #if os(iOS)
+        if let onRefresh {
+            let pull = UIRefreshControl()
+            pull.addAction(UIAction { [weak pull] _ in
+                Task { await onRefresh(); pull?.endRefreshing() }
+            }, for: .valueChanged)
+            view.scrollView.refreshControl = pull
+        }
+        #endif
         loadPage(view, resources: resources)
     }
 
@@ -152,7 +163,7 @@ final class WritingEditorController: NSObject {
     /// Puts a doc in the page, replacing what's there.
     func load(
         _ text: String, placeholder: String = "Start writing", settings: WritingSettings = WritingSettings(),
-        library: Data = Data("[]".utf8), docs: [String] = [], photos: [NotePhoto] = []
+        library: Data = Data("[]".utf8), docs: [String] = [], photos: [NotePhoto] = [], readOnly: Bool = false
     ) {
         latestText = text
         hasText = true
@@ -164,7 +175,7 @@ final class WritingEditorController: NSObject {
         lastLibraryData = library
         self.settings = settings
         options = ["placeholder": placeholder, "settings": settings.dictionary, "library": Self.items(library),
-                   "docs": docs, "photos": Self.photoURLs(photos)]
+                   "docs": docs, "photos": Self.photoURLs(photos), "readOnly": readOnly]
         revision += 1
         sendLoad()
     }

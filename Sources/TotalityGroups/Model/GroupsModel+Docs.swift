@@ -1683,6 +1683,12 @@ extension GroupsModel {
     }
 
     /// A new Reader doc with these words, sealed into its own room.
+    /// Whether there are marks of the person's own to ask about before these words become a group doc.
+    func asksAboutMarks(_ writing: GroupDocText) async -> Bool {
+        guard let source = writing.source, let host = docHosts[.reader] else { return false }
+        return await host.hasMarks(on: source)
+    }
+
     public func createDoc(title: String, text: String, in shown: Group) async -> String? {
         await createDoc(GroupDocText(title: title, text: text), in: shown)
     }
@@ -1796,7 +1802,7 @@ extension GroupsModel {
     /// Posts a comment (`SharedRoomMarker.groupDocComment`) from a host view, supporting either encoded
     /// `GroupDocCommentPost` JSON or plain comment text.
     public func postDocCommentPayload(_ payload: String, in doc: GroupDoc, group shown: Group) async throws {
-        if GroupCommentChange.decode(payload) != nil {
+        if GroupCommentChange.decode(payload) != nil || GroupDocMarkKind.isMark(payload) {
             try await sendCommentBody(payload, in: doc, group: shown)
         } else if let decoded = GroupDocCommentPost.decode(payload) {
             try await postDocComment(decoded.text, targetID: decoded.targetID ?? decoded.taskID, in: doc, group: shown)
