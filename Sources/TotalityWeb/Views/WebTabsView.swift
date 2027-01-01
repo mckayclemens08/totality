@@ -3,6 +3,7 @@ import TotalityUI
 
 /// Every open tab, to switch to or close. Ordinary and private tabs are kept apart.
 struct WebTabsView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let model: WebModel
     let onClose: () -> Void
 
@@ -42,7 +43,7 @@ struct WebTabsView: View {
                     EmptyCard("No private tabs", systemImage: "eye.slash", detail: WebCopy.privateTab)
                         .padding(Space.s4)
                 } else {
-                    LazyVGrid(columns: WebTabTile.columns, spacing: Space.s4) {
+                    LazyVGrid(columns: WebTabTile.columns(for: typeSize), spacing: Space.s4) {
                         ForEach(shown) { tab in
                             WebTabTile(tab: tab, isCurrent: tab.id == model.currentID, onClose: { model.close(tab) }) {
                                 model.select(tab)

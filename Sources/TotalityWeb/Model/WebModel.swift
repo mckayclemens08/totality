@@ -135,6 +135,8 @@ public final class WebModel {
     @ObservationIgnored var eraseSiteData: ((Date) async -> Void)?
     public private(set) var history: [WebVisit] = []
     public private(set) var isLoaded = false
+    /// The bookmarks and history on this iPhone couldn't be read.
+    public private(set) var libraryFailed = false
     public private(set) var downloads: [WebDownload] = []
     public var notice: String?
     /// Something reached the Reader, so its library has to look again.
@@ -221,6 +223,7 @@ public final class WebModel {
         dataStore = nil
         notice = nil
         isLoaded = false
+        libraryFailed = false
     }
 
     /// Reads what's sealed on this device. Open tabs come back without loading, and each one loads when
@@ -251,8 +254,9 @@ public final class WebModel {
             downloads = folder?.existing().map { WebDownload(finished: $0) } ?? []
             restoreTabs(tabs)
             isLoaded = true
+            libraryFailed = false
         } catch {
-            notice = "Your bookmarks and history couldn't be opened."
+            libraryFailed = true
         }
     }
 
@@ -1045,7 +1049,15 @@ public final class WebModel {
     #if DEBUG
     /// Invented pages and bookmarks for photographs. Nothing is fetched, and with no account nothing is kept.
     public func applyDebugState(_ screen: String?, state: String) {
-        guard state == "sample" || state == "normal" else { return }
+        guard ["sample", "normal", "empty", "offline", "failed"].contains(state) else { return }
+        // First time: a new tab with nothing open and nothing kept.
+        if state == "empty" {
+            allBookmarks = []
+            tabs = [WebTab()]
+            currentID = tabs[0].id
+            return
+        }
+        libraryFailed = state == "failed"
         let date = now()
         allBookmarks = [
             ("Avalanche forecast", "https://utahavalanchecenter.org", ""), ("Forest Service roads", "https://fs.usda.gov", "Trip planning"),
@@ -1053,14 +1065,16 @@ public final class WebModel {
         ].compactMap { title, address, folder in
             URL(string: address).map { WebBookmark(id: UUID(), title: title, url: $0, folder: folder, updatedAt: date) }
         }
-        tabs = ["Canyon forecast", "Lake Blanche", "Cabin rentals", "REI, fuel"].map { title in
+        // Newest last, and the start page shows the newest first. Each address draws its own picture.
+        tabs = [("REI, fuel", "fuel"), ("Cabin rentals", "stay"), ("Lake Blanche", "peak"), ("Canyon forecast", "forecast")].map { title, site in
             let tab = WebTab()
             tab.savedTitle = title
-            tab.address = URL(string: "https://example.com")
+            tab.address = URL(string: "https://\(site).example")
             tab.showing = .page
             return tab
         }
         let blank = WebTab(isPrivate: false)
+        blank.address = URL(string: "https://canyon.example")
         tabs.append(blank)
         currentID = blank.id
         switch screen {
