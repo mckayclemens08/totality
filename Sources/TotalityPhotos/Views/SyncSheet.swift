@@ -20,7 +20,7 @@ struct SyncSheet: View {
     var body: some View {
         let theme = Theme.current
         let record = model.syncRecord ?? SyncRecord()
-        PhotoSheetLayout("Back up this iPhone", onClose: { dismiss() }, fits: true) {
+        PhotoSheetLayout("Back up this iPhone", onClose: { dismiss() }) {
             GlassGroup {
                 VStack(spacing: 0) {
                     Toggle("Back up photos", isOn: Binding(get: { record.isOn }, set: { on in Task { await turn(on) } }))
@@ -117,7 +117,7 @@ struct SyncSheet: View {
                 note("Encrypted on this iPhone before it’s sent. \(BackupText.deleting)")
             }
         }
-        .underGrabber()
+        .sheetFitsContent()
         // Again as a run moves on, so the month's count keeps up.
         .task(id: "\(record.isOn) \(record.videos) \(record.months.count) \(record.synced.count) \(model.syncProgress?.done ?? -1)") {
             access = PhotoKitSource.access

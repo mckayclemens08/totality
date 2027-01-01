@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import TotalityCore
+import TotalityUI
 @testable import TotalityClock
 
 @MainActor
@@ -101,6 +102,21 @@ struct ClockFrontTests {
     }
 
     #if DEBUG
+    @Test func refreshProblemsKeepTheSavedClockVisible() async {
+        let model = await make(TestClock(moment(2026, 12, 25, 9)))
+        model.applyDebugState("offline")
+        #expect(model.phase == .ready)
+        #expect(model.sampleBanner == .offline)
+        #expect(model.alarms.first?.label == "Dawn hike")
+        model.applyDebugState("failed")
+        #expect(model.phase == .ready)
+        #expect(model.sampleBanner == .failed)
+        #expect(model.items.cities.count == 3)
+        model.applyDebugState("empty")
+        #expect(model.sampleBanner == nil)
+        #expect(model.alarms.isEmpty)
+    }
+
     @Test("The sample screens write nothing and set nothing with iOS")
     func sampleStaysInMemory() async {
         let time = TestClock(moment(2026, 12, 25, 9))

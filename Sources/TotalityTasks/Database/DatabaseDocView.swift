@@ -231,7 +231,7 @@ struct DatabaseDocView: View {
             if !allowed, !personal.contains(where: { $0.id == current.id }) { resetView() }
         }
         .sheet(item: $editing) { row in
-            DatabaseRowEditor(row: row, properties: properties, members: state.members, canEdit: canEdit,
+            DatabaseRowEditor(row: row, databaseTitle: state.title, properties: properties, members: state.members, canEdit: canEdit,
                               isNew: !state.rows.contains { $0.id == row.id },
                               buttons: buttons, onButton: { await run($0, on: $1) }) { action in
                 await save(row: action)

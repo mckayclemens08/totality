@@ -69,6 +69,7 @@ struct SpotifyPlayerSheet: View {
             .frame(maxWidth: .infinity)
         }
         .background(Backdrop())
+        .fullSheet()
         .trackSharePreview($sharingItem, model: model, onHandoff: onShareHandoff)
     }
 

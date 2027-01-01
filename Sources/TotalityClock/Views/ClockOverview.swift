@@ -18,6 +18,13 @@ struct ClockOverview: View {
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(spacing: Space.s3) {
+                    #if DEBUG
+                    switch model.sampleBanner {
+                    case .offline: OfflineLine()
+                    case .failed: FailedRefreshCard { model.sampleBanner = nil }
+                    case nil: EmptyView()
+                    }
+                    #endif
                     TimelineView(.everyMinute) { _ in alarms(at: model.now) }
                         .id(ClockModel.Tab.alarms)
                     TimelineView(.periodic(from: .now, by: 1)) { context in

@@ -232,7 +232,7 @@ private struct RankedChoiceSheet<Option: Identifiable & Equatable>: View {
             .padding(Space.s4)
         }
         .background(Backdrop().ignoresSafeArea())
-        .presentationDragIndicator(.visible)
+        .sheetFitsContent()
     }
 }
 

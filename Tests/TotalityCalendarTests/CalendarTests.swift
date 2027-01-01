@@ -1824,6 +1824,23 @@ private actor EventWeatherProvider: PlaceForecastProvider {
     }
 
     #if DEBUG
+    @Test func guestsRouteUsesTheOpenedEventsInMemoryAnswers() throws {
+        let model = try model()
+        model.applyDebugSample()
+        model.applyDebugRoute("guests")
+        guard case .own(let occurrence)? = model.debugEntry?.source else {
+            Issue.record("Guests needs its own event")
+            return
+        }
+        let guests = try #require(model.sampleGuests(for: occurrence.event.id))
+        #expect(occurrence.event.guests == guests)
+        #expect(guests.map(\.name) == ["Dana", "Priya", "Sam"])
+        #expect(guests.map(\.answer) == [.yes, .maybe, nil])
+        #expect(model.sampleGuests(for: UUID()) == nil)
+        model.applyDebugRoute("cal-event")
+        #expect(model.sampleGuests(for: occurrence.event.id) == nil)
+    }
+
     @Test func homeSampleShowsDentistAtTen() throws {
         let model = try model()
         model.applyDebugSample()

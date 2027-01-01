@@ -335,12 +335,11 @@ public struct SearchView: View {
     private func recentRow(_ item: SearchRecent) -> some View {
         let theme = Theme.current
         let entry = modules.first { $0.id == item.hit.module }
-        let badge = Self.badge(for: item.hit.module, theme: theme)
         return Button {
             if isHitVisible(item.hit) { onOpen(item.hit) }
         } label: {
             HStack(spacing: Space.s3) {
-                TileIconSquare(entry?.systemImage ?? badge.icon, color: badge.color, size: 40)
+                TileIconSquare(ModuleMark.icon(item.hit.module), color: ModuleMark.color(item.hit.module, theme), size: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.hit.title)
                         .font(Typeface.tileRow.weight(.semibold))
@@ -365,19 +364,6 @@ public struct SearchView: View {
                 }
             ]
         )
-    }
-
-    private static func badge(for module: ModuleID, theme: Theme) -> (icon: String, color: Color) {
-        switch module {
-        case .reader: ("book", theme.pine.color)
-        case .mail: ("envelope", theme.blue.color)
-        case .hiking: ("figure.hiking", theme.pine.color)
-        case .tasks: ("tablecells", theme.gold.color)
-        case .photos: ("photo.on.rectangle", theme.gold.color)
-        case .contacts: ("person.crop.circle", theme.plum.color)
-        case .messages: ("bubble.left", theme.blue.color)
-        default: ("magnifyingglass", theme.textSecondary.color)
-        }
     }
 
     private func removeRecent(_ item: SearchRecent) {

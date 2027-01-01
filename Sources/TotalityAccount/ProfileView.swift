@@ -315,7 +315,6 @@ struct EditProfileView: View {
         }
         .sheet(isPresented: $sharingProfile) {
             ShareProfileView(model: model, isSheet: true) { sharingProfile = false }
-                .presentationDetents([.fraction(0.76), .large])
         }
         .onAppear { model.notice = nil }
         .photoChooser(isPresented: $choosingPhoto) { media in

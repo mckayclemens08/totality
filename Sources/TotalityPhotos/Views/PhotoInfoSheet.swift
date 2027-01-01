@@ -56,6 +56,7 @@ struct PhotoInfoSheet: View {
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
         }
+        .sheetFitsContent()
         .onAppear { caption = details.caption ?? "" }
         .task {
             info = await model.info(item)

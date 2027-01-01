@@ -8,7 +8,11 @@ struct DatabaseRowEditor: View {
     enum Action { case save(DBRow, from: DBRow?), remove(UUID) }
 
     @State var row: DBRow
-    let title: String
+    let databaseTitle: String
+    let nameProperty: DBProperty?
+    @State private var renaming = false
+    @State private var newName = ""
+    private var title: String { nameProperty.flatMap { row.value($0) } ?? "Untitled" }
     @State var original: DBRow
     let buttons: [DBAutomation]
     let onButton: (DBAutomation, UUID) async -> DBRow?
@@ -26,16 +30,17 @@ struct DatabaseRowEditor: View {
     /// A row that exists saves itself; only a new one waits to be added.
     private var isDirty: Bool { canEdit && !isNew && !isGone && row.values != original.values }
 
-    init(row: DBRow, properties: [DBProperty], members: [SharedRoomMember], canEdit: Bool, isNew: Bool,
+    init(row: DBRow, databaseTitle: String, properties: [DBProperty], members: [SharedRoomMember], canEdit: Bool, isNew: Bool,
          buttons: [DBAutomation] = [], onButton: @escaping (DBAutomation, UUID) async -> DBRow? = { _, _ in nil },
          onAction: @escaping (Action) async -> Bool) {
         _row = State(initialValue: row)
         _original = State(initialValue: row)
         self.buttons = buttons
         self.onButton = onButton
-        let name = properties.first { $0.kind == .text }.flatMap { row.value($0) }
-        title = isNew ? "New row" : name ?? "Untitled"
-        self.properties = properties
+        self.databaseTitle = databaseTitle
+        let name = isNew ? nil : properties.first { $0.kind == .text }
+        nameProperty = name
+        self.properties = properties.filter { $0.id != name?.id }
         self.members = members
         self.canEdit = canEdit
         self.isNew = isNew
@@ -44,43 +49,23 @@ struct DatabaseRowEditor: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s3) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(properties) { property in
-                            if property.id != properties.first?.id { RowLine() }
-                            DatabaseRowLine(property: property, value: text(property), members: members)
-                        }
+            rowPage
+                .alert("Rename", isPresented: $renaming) {
+                    TextField(nameProperty?.name ?? "Name", text: $newName)
+                    Button("Save") {
+                        if let nameProperty { text(nameProperty).wrappedValue = newName }
                     }
-                    .itemCard()
-                    if canEdit, !isNew {
-                        ForEach(buttons.filter { !$0.buttonChanges([original]).isEmpty }) { button in
-                            HeaderPill(button.name, systemImage: "bolt", expands: true) { press(button) }
-                        }
-                    }
-                    if canEdit, !isNew {
-                        HeaderPill("Delete row", systemImage: "trash") { confirmingRemove = true }
-                            .padding(.top, Space.s3)
-                    }
+                    Button("Cancel", role: .cancel) {}
                 }
-                .padding(Space.s4)
-                .disabled(!canEdit || isBusy)
-            }
-            .background(Backdrop())
-            .sheetHeader(title, close: canEdit && isNew ? "Cancel" : "Done", onClose: close) {
-                if canEdit, isNew {
-                    HeaderPill("Save", isProminent: true) { Task { await run(.save(row, from: nil)) } }.disabled(isBusy)
+                .confirmationDialog("Couldn’t save this row", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+                    Button("Discard changes", role: .destructive) { dismiss() }
+                    Button("Keep editing", role: .cancel) {}
                 }
-            }
-            .confirmationDialog("Couldn’t save this row", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-                Button("Discard changes", role: .destructive) { dismiss() }
-                Button("Keep editing", role: .cancel) {}
-            }
-            .confirmationDialog("Delete this row?", isPresented: $confirmingRemove, titleVisibility: .visible) {
-                Button("Delete row", role: .destructive) { Task { await run(.remove(row.id)) } }
-            } message: {
-                Text("Everyone with access to this database loses it.")
-            }
+                .confirmationDialog("Delete this row?", isPresented: $confirmingRemove, titleVisibility: .visible) {
+                    Button("Delete row", role: .destructive) { Task { await run(.remove(row.id)) } }
+                } message: {
+                    Text("Everyone with access to this database loses it.")
+                }
         }
         // Held until what was typed is saved, a moment after the typing stops.
         .interactiveDismissDisabled(isBusy || isDirty)
@@ -92,6 +77,69 @@ struct DatabaseRowEditor: View {
             Task { await save() }
         }
         .fullSheet()
+    }
+
+    private var fields: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s3) {
+                if !properties.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(properties) { property in
+                            if property.id != properties.first?.id { RowLine() }
+                            DatabaseRowLine(property: property, value: text(property), members: members)
+                        }
+                    }
+                    .itemCard()
+                }
+                if canEdit, !isNew {
+                    ForEach(buttons.filter { !$0.buttonChanges([original]).isEmpty }) { button in
+                        HeaderPill(button.name, systemImage: "bolt", expands: true) { press(button) }
+                    }
+                }
+            }
+            .padding(Space.s4)
+            .disabled(!canEdit || isBusy)
+        }
+        .background(Backdrop())
+    }
+
+    @ViewBuilder private var rowPage: some View {
+        if isNew {
+            fields.sheetHeader("New row", close: "Cancel", onClose: close) {
+                if canEdit {
+                    HeaderPill("Save", isProminent: true) { Task { await run(.save(row, from: nil)) } }.disabled(isBusy)
+                }
+            }
+        } else {
+            fields.pageHeader(onBack: swipeBack) { savedRowHeader }
+        }
+    }
+
+    private var swipeBack: (() -> Void)? {
+        guard !isBusy else { return nil }
+        return { close() }
+    }
+
+    private var savedRowHeader: some View {
+        ModuleHeader(title, subtitle: databaseTitle, backTitle: "Back",
+                     isBackDisabled: isBusy, onBack: { close() }) {
+            if canEdit { rowMenu }
+        }
+    }
+
+    private var rowMenu: some View {
+        HeaderMenu("Row actions", systemImage: "ellipsis") {
+            if let nameProperty {
+                Button("Rename", systemImage: "pencil") {
+                    newName = text(nameProperty).wrappedValue
+                    renaming = true
+                }
+            }
+            Button("Delete row", systemImage: "trash", role: .destructive) {
+                confirmingRemove = true
+            }
+        }
+        .disabled(isBusy)
     }
 
     @discardableResult private func save() async -> Bool {

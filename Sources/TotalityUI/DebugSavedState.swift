@@ -7,16 +7,16 @@ public enum DebugSavedState: String, Sendable {
     case failed, offline
 
     /// Modules whose saved screens are photographed this way.
-    public static let modules: Set<String> = ["calendar", "weather", "hiking", "health", "web", "news"]
+    public static let modules: Set<String> = ["calendar", "clock", "weather", "hiking", "health", "web", "news"]
 
     public init?(module: String, state: String) {
         guard Self.modules.contains(module) else { return nil }
         self.init(rawValue: state)
     }
 
-    /// Calendar draws its own notice, so nothing is laid over it.
+    /// Calendar and Clock show their notices below their own headers.
     public static func notice(module: String, state: String) -> DebugSavedState? {
-        module == "calendar" ? nil : DebugSavedState(module: module, state: state)
+        module == "calendar" || module == "clock" ? nil : DebugSavedState(module: module, state: state)
     }
 }
 

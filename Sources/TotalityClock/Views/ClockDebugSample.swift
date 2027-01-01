@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import TotalityUI
 import TotalityCore
 
 extension ClockModel {
@@ -7,6 +8,7 @@ extension ClockModel {
     /// `unsaved`, `preset`, `bed` or `stopwatch`.
     public func applyDebugSample(at page: String? = nil) {
         isSample = true
+        sampleBanner = nil
         var home = Calendar(identifier: .gregorian)
         home.timeZone = calendar.timeZone
         homeSampleDate = TimeZone(identifier: "Europe/London").flatMap { london in
@@ -52,13 +54,19 @@ extension ClockModel {
         phase = .ready
     }
 
-    /// The empty, failed and loading screens, in memory only.
+    /// A refresh problem leaves the saved Clock visible.
     public func applyDebugState(_ state: String) {
+        if let banner = DebugSavedState(module: "clock", state: state) {
+            if !isSample || phase != .ready || device.alarms.isEmpty { applyDebugSample() }
+            sampleBanner = banner
+            return
+        }
         isSample = true
+        sampleBanner = nil
         device = ClockDevice()
         items = ClockItems()
         focus = FocusLog()
-        phase = state == "failed" ? .failed : state == "loading" ? .loading : .ready
+        phase = state == "loading" ? .loading : .ready
     }
 }
 #endif

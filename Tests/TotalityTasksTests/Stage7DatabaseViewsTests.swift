@@ -81,3 +81,32 @@ import TotalityCore
     }
 }
 #endif
+
+@MainActor @Suite struct RowPageTests {
+    @Test func onlySavedRowsMoveTheTitleOutOfTheFields() {
+        let name = DBProperty(name: "Name", kind: .text)
+        let bed = DBProperty(name: "Bed", kind: .text)
+        let status = DBProperty(name: "Status", kind: .select)
+        let fields = [status, name, bed]
+        let row = DBRow(order: 1, values: [name.id.uuidString: "Tomatoes"])
+        for isNew in [true, false] {
+            let editor = DatabaseRowEditor(row: row, databaseTitle: "Garden plan", properties: fields,
+                                           members: [], canEdit: true, isNew: isNew) { _ in true }
+            #expect(editor.nameProperty == (isNew ? nil : name))
+            #expect(editor.properties == (isNew ? fields : [status, bed]))
+        }
+    }
+
+    @Test func answerPencilIsAMenuActionOnlyWhenAllowed() throws {
+        var form = DBForm(title: "Volunteer sign-up", fields: [])
+        var answered = false
+        let actions = DatabaseFormsSheet.answerActions(for: form, canRespond: true) { answered = true }
+        let pencil = try #require(actions.first)
+        #expect(pencil.systemImage == "square.and.pencil")
+        pencil.action()
+        #expect(answered)
+        #expect(DatabaseFormsSheet.answerActions(for: form, canRespond: false, answer: {}).isEmpty)
+        form.accepting = false
+        #expect(DatabaseFormsSheet.answerActions(for: form, canRespond: true, answer: {}).isEmpty)
+    }
+}

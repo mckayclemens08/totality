@@ -4,6 +4,14 @@ import TotalityUI
 
 @Suite struct DebugSavedStateTests {
     #if DEBUG
+    @Test func clockDrawsItsOwnNoticeBelowTheTitle() {
+        for state in [DebugSavedState.offline, .failed] {
+            #expect(DebugSavedState(module: "clock", state: state.rawValue) == state)
+            #expect(DebugSavedState.notice(module: "clock", state: state.rawValue) == nil)
+        }
+        #expect(DebugSavedState(module: "clock", state: "empty") == nil)
+    }
+
     @Test("Each saved-state route gives its state")
     func routes() {
         for module in ["calendar", "weather", "hiking", "health", "web", "news"] {

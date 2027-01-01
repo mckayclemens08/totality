@@ -77,6 +77,7 @@ struct GoogleImportSheet: View {
                 GlassGroup { Text(PhotosModel.googleSummary(report)) }
             }
         }
+        .sheetFitsContent()
         .task { connections = model.googleConnections() }
     }
 

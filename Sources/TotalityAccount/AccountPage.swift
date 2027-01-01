@@ -150,7 +150,6 @@ struct AccountPage: View {
         .sheet(isPresented: $showingShareProfileDebug) {
             ShareProfileView(model: DebugPreviewAccount.model, isSheet: true) { showingShareProfileDebug = false }
                 .task { await DebugPreviewAccount.model.loadProfile() }
-                .presentationDetents([.fraction(0.76), .large])
         }
         #endif
         .sheet(isPresented: $confirmingSignOut) {
@@ -771,7 +770,6 @@ struct ProfileScreen: View {
         }
         .sheet(isPresented: $sharing) {
             ShareProfileView(model: model, isSheet: true) { sharing = false }
-                .presentationDetents([.fraction(0.76), .large])
         }
     }
 }
