@@ -118,6 +118,7 @@ struct MarksSheet: View {
     /// Who made each mark, on a doc other people have too.
     var who: (@MainActor (ReaderMarks.Version) -> String)? = nil
     var author: (@MainActor (ReaderMarks.Version) -> MarkAuthor)? = nil
+    var filters: [MarkAuthor]? = nil
     @State private var selected = MarkAuthor.everyone
     var mayRemove: @MainActor (ReaderMarks.Version) -> Bool = { _ in false }
     var onRemove: ((ReaderMarks.Version) -> Void)? = nil
@@ -131,7 +132,7 @@ struct MarksSheet: View {
 
     var body: some View {
         let theme = Theme.current
-        let choices = MarkAuthor.choices(marks.map { author?($0) ?? .mine })
+        let choices = filters ?? MarkAuthor.choices(marks.map { author?($0) ?? .mine })
         let visible = removal.visible(marks).listed.filter {
             selected == .everyone || !choices.contains(selected) || author?($0) == selected
         }

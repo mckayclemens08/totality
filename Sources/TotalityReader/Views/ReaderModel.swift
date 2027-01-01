@@ -172,11 +172,11 @@ public final class ReaderModel {
 
     func marks(of item: UUID) async -> [ReaderMarks.Version] {
         #if DEBUG
-        // Only for `-show reader -at marks`: the mockup's doc has none.
+        // Only for `-show reader -at doc-marks`: the mockup's doc has none.
         if sampleWriting, item == Self.writingSampleID {
             if sampleWritingMarks == nil {
                 var marks = ReaderMarks(item: item)
-                if ProcessInfo.processInfo.arguments.contains("marks") {
+                if ProcessInfo.processInfo.arguments.contains("doc-marks") {
                     for version in Self.writingSampleMarks() { marks.add(version.mark, as: version.revision) }
                 }
                 sampleWritingMarks = marks
@@ -554,7 +554,7 @@ public final class ReaderModel {
             sampleWriting = true
             addWritingSample()
         }
-        debugPDF = DebugPDF.routes.contains(route) ? DebugPDF(locked: route == "pdf-lock", drawing: route == "draw") : nil
+        debugPDF = DebugPDF.routes.contains(route) ? DebugPDF(locked: route == "pdf-lock", drawing: route == "draw", shared: route == "marks") : nil
         let now = Date()
         func item(_ id: UUID, _ kind: ReaderItem.Kind, _ title: String, folder: UUID? = nil) -> ReaderItem {
             ReaderItem(id: id, kind: kind, title: title, mime: kind == .file ? "application/pdf" : nil, byteCount: 1_000,

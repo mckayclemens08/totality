@@ -103,7 +103,18 @@ struct DebugPDF {
     let file: ReaderFile
     var marks: ReaderMarks
 
-    init(locked: Bool, drawing: Bool = false) {
+    var sharedAuthors: [UUID: String] = [:]
+
+    func author(_ version: ReaderMarks.Version) -> MarkAuthor {
+        sharedAuthors[version.mark.id].map(MarkAuthor.person) ?? .mine
+    }
+
+    func byline(_ version: ReaderMarks.Version) -> String {
+        guard let name = sharedAuthors[version.mark.id] else { return "You · just me" }
+        return version.mark.kind == .ink ? "\(name), yesterday" : "\(name), 9:14 AM"
+    }
+
+    init(locked: Bool, drawing: Bool = false, shared: Bool = false) {
         let id = UUID(uuidString: "00000000-0000-0000-0000-000000000105")!
         let now = Date()
         item = ReaderItem(
@@ -121,7 +132,8 @@ struct DebugPDF {
         }
         if var note = mark(Self.camp, .yellow) {
             note.kind = .comment
-            note.body = Self.words
+            note.body = shared ? "The spot by Naomi is too close" : Self.words
+            if shared { sharedAuthors[note.id] = "Dana" }
             _ = marks.add(note, as: UUID())
             for reply in ["Agreed, the bench is flatter.", "I’ll mark it on the map."] {
                 _ = marks.add(ReaderMark(
@@ -134,7 +146,12 @@ struct DebugPDF {
             let turn = Double(step) / 40 * 2 * .pi
             return CGPoint(x: 180 + 90 * cos(turn), y: 440 + 30 * sin(turn))
         }
-        _ = marks.add(.ink(InkStroke(points: ring, width: InkStroke.thin), on: 2, color: .red), as: UUID())
+        let drawingMark = ReaderMark.ink(InkStroke(points: ring, width: InkStroke.thin), on: 2, color: .red)
+        _ = marks.add(drawingMark, as: UUID())
+        if shared {
+            sharedAuthors[drawingMark.id] = "Sam"
+            return
+        }
         if let start = mark("Store food", .red)?.spots.first?.rects.first?.rect,
            let end = mark("trailhead.", .red)?.spots.first?.rects.last?.rect {
             let bounds = CGRect(x: 22, y: end.minY - 6, width: 316, height: start.maxY - end.minY + 12)

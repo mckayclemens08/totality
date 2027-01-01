@@ -38,20 +38,26 @@ struct DocLine: Equatable {
         for line in raw {
             for match in line.matches(of: /\[\^([^\]\s]+)\]/) where notes[String(match.1)] == nil { notes[String(match.1)] = notes.count + 1 }
         }
+        var skipUntil = 0
         for (index, line) in raw.enumerated() {
+            if index < skipUntil { continue }
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if index <= frontEnd {
                 lines.append(DocLine(kind: .code, words: line))
             } else if let open = fence {
                 if trimmed.hasPrefix(open) { fence = nil }
                 lines.append(DocLine(kind: .code, words: line))
+            } else if line == "```totality-synced", index + 2 < raw.count,
+                      index == 0 || raw[index - 1].trimmingCharacters(in: .whitespaces).isEmpty,
+                      index + 3 == raw.count || raw[index + 3].trimmingCharacters(in: .whitespaces).isEmpty,
+                      let room = SyncedBlockText.referencedRoom(raw[index...index + 2].joined(separator: "\n")) {
+                lines.append(DocLine(kind: .synced(room: room)))
+                skipUntil = index + 3
             } else if let marker = trimmed.firstMatch(of: /^(`{3,}|~{3,})/) {
                 fence = String(marker.1)
                 lines.append(DocLine(kind: .code, words: line))
             } else if trimmed.isEmpty {
                 lines.append(DocLine(kind: .blank))
-            } else if let room = SyncedBlockText.referencedRoom(trimmed) {
-                lines.append(DocLine(kind: .synced(room: room)))
             } else if let heading = line.wholeMatch(of: /(#{1,6})\s+(.*)/) {
                 lines.append(DocLine(kind: .heading(heading.1.count), words: inline(String(heading.2), notes: notes)))
             } else if trimmed.wholeMatch(of: /(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,}/) != nil {
@@ -193,9 +199,9 @@ struct DocWords: View {
                 Image(systemName: done ? "checkmark.circle.fill" : "circle")
                     .resizable()
                     .frame(width: size * 1.3, height: size * 1.3)
-                    .foregroundStyle(theme.accent.color)
+                    .foregroundStyle((done ? theme.gold : theme.teal).color)
                     .accessibilityLabel(done ? "Done" : "Not done")
-                boxed(styled(line.words, size: size, secondary: done, struck: done, known: known), size: size)
+                boxed(styled(line.words, size: size, secondary: done, known: known), size: size)
             }
             .frame(minHeight: Metric.headerButton)
         case .bullet:
@@ -305,6 +311,7 @@ struct DocWords: View {
                 styled[run.range].font = Typeface.writing(size * 0.8, .sans, bold: true)
                 styled[run.range].backgroundColor = theme.chip.color
             case "tl-note":
+                styled[run.range].underlineStyle = .single
                 styled[run.range].link = nil
                 styled[run.range].font = Typeface.writing(size * 0.75, face)
                 styled[run.range].baselineOffset = size * 0.35

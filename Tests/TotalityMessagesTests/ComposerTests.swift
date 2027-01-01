@@ -8,6 +8,20 @@ struct ComposerTests {
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     private let content = Data("Uncoated paper, second proof".utf8)
 
+    @Test func channelComposerAndSenderStayDistinctFromChatsAndThreads() {
+        let channel = ChatPresentation(managed: true, thread: false)
+        #expect(channel.prompt(title: "general") == "Message general")
+        #expect(!channel.inlineSender)
+        #expect(channel.quickCamera)
+        #expect(ThreadActivity(count: 4, latest: nil).label == "4 replies")
+        let chat = ChatPresentation(managed: false, thread: false)
+        #expect(chat.prompt(title: "Dana") == "Message")
+        #expect(!chat.inlineSender && chat.quickCamera)
+        let thread = ChatPresentation(managed: true, thread: true)
+        #expect(thread.prompt(title: "general") == "Reply")
+        #expect(thread.inlineSender && !thread.quickCamera)
+    }
+
     @Test func channelPinsMoveOutOfMoreOnlyWhenThereIsAPin() {
         #expect(ChannelPinLocation(count: 0) == .menu)
         #expect(ChannelPinLocation(count: 1) == .header)

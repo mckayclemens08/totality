@@ -1,11 +1,17 @@
 import Foundation
+import TotalityCore
 
 extension ReaderModel {
     /// The mockup screens of one doc, for `-show reader -at NAME`.
-    static let writingRoutes: Set<String> = ["doc", "m-doc", "outline", "writing", "cite", "versions", "export", "marks"]
+    static let writingRoutes: Set<String> = ["doc", "m-doc", "outline", "writing", "cite", "versions", "export", "doc-marks"]
     static let writingSampleID = UUID(uuidString: "00000000-0000-0000-0000-000000000110")!
 
     #if DEBUG
+    static let sampleBlock = SyncedBlockInfo(
+        room: "!parking:sample.invalid", name: "In 3 docs",
+        text: "Gate code and parking: lot opens at 5, code is in the pinned message.",
+        state: .ready, canEdit: false, usedIn: [])
+
     static let writingSampleText = """
         For the [[Uintas trip]], December 26 to 29.
         #winter
@@ -13,10 +19,12 @@ extension ReaderModel {
         - [x] Spare stove
         - [ ] Two ropes
         - [ ] First aid kit
-        ## Clothes
-        Weather is on [[Dawn hike]]. Ask @[Dana](totality:person/dana) about the bear can.
-        ## Food
-        Gate code and parking: lot opens at 5.
+
+        ```totality-synced
+        \(sampleBlock.room)
+        ```
+
+        Weather is on [[Dawn hike]]. Ask @[Dana](totality:person/dana) about the bear can.[^1]
         """
 
     func addWritingSample() {
@@ -41,7 +49,7 @@ extension ReaderModel {
         return (item, Self.writingSampleText, [])
     }
 
-    /// Made-up marks for `-show reader -at marks`: a highlight, a note, and one whose words are gone.
+    /// Made-up marks for `-show reader -at doc-marks`: a highlight, a note, and one whose words are gone.
     static func writingSampleMarks() -> [ReaderMarks.Version] {
         var marks = ReaderMarks(item: writingSampleID)
         for (words, kind, body) in [("Spare stove", ReaderMark.Kind.highlight, nil), ("bear can", .comment, "Dana has the big one."),

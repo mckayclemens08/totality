@@ -79,6 +79,26 @@ struct LargePDFMarkingTests {
 
 @MainActor
 struct MarkingSampleTests {
+    @Test func marksOpensTheSharedPermitAndExportsItsAnnotations() throws {
+        #expect(!ReaderModel.writingRoutes.contains("marks"))
+        #expect(ReaderModel.writingRoutes.contains("doc-marks"))
+        #expect(DebugPDF.routes.contains("marks"))
+        let sample = DebugPDF(locked: false, shared: true)
+        let marks = sample.marks.shown
+        let rows = marks.listed
+        #expect(rows.map { $0.mark.color } == [.yellow, .blue, .red])
+        #expect(rows.map { sample.author($0) } == [.person("Dana"), .mine, .person("Sam")])
+        #expect(rows.map { sample.byline($0) } == ["Dana, 9:14 AM", "You · just me", "Sam, yesterday"])
+        let first = try #require(rows.first)
+        #expect(marks.replies(to: first.mark.id).count == 2)
+        #expect(rows.last?.title == "Drawing, page 3")
+        let original = try ReadableText.whole(sample.file)
+        let data = try #require(MarkedCopyMaker.pdf(original, marks: marks, password: nil))
+        let pdf = try #require(PDFDocument(data: data))
+        #expect(pdf.page(at: 0)?.annotations.isEmpty == false)
+        #expect(pdf.page(at: 2)?.annotations.isEmpty == false)
+    }
+
     @Test func theSamplesMarksAreOnItsWordsAndItsLockedCopyStaysShut() throws {
         let sample = DebugPDF(locked: false)
         #expect(sample.marks.shown.listed.map(\.title).contains(DebugPDF.words))

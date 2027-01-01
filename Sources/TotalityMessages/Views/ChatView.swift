@@ -99,6 +99,19 @@ struct ChatScreen: View {
     }
 }
 
+struct ChatPresentation {
+    let managed: Bool
+    let thread: Bool
+
+    func prompt(title: String) -> String {
+        if thread { return "Reply" }
+        return managed ? "Message \(title)" : "Message"
+    }
+
+    var quickCamera: Bool { !thread }
+    var inlineSender: Bool { thread }
+}
+
 enum ChannelPinLocation {
     case menu, header
 
@@ -227,6 +240,10 @@ struct ChatView: View {
         ChatMediaViewer(start: message, model: model, name: { $0.isOwn ? "You" : messages.people.name(ofMatrixID: $0.sender) }) { viewing = nil }
     }
 
+    private var presentation: ChatPresentation {
+        ChatPresentation(managed: model.isManaged, thread: model.threadRoot != nil)
+    }
+
     var keepsEncryptionVisible: Bool {
         model.channelAccess == nil && model.threadRoot == nil && !model.pins.isEmpty
     }
@@ -303,7 +320,7 @@ struct ChatView: View {
                             if model.isManaged, model.threadRoot == nil, let root = message.matrixEventID,
                                let activity = message.threadActivity, activity.count > 0 {
                                 Button { threadSheet = ThreadDestination(root: root) } label: {
-                                    ThreadLabel(activity: activity).touchTarget()
+                                    ThreadLabel(activity: activity).underline().touchTarget()
                                 }
                                 .buttonStyle(.plain)
                                 .frame(maxWidth: .infinity, alignment: message.isOwn ? .trailing : .leading)
@@ -1377,10 +1394,10 @@ struct ChatView: View {
         ChatComposer(
             draft: $model.draft, writing: $writing,
             busy: model.sendingPhoto || model.sendingVideo,
-            promptText: model.threadRoot == nil ? "Message" : "Reply",
+            promptText: presentation.prompt(title: chatTitle),
             onAdd: { showingPhotos = true },
             hasAttachments: offersAttachmentReview,
-            onQuickCamera: model.delivery.items.isEmpty && model.threadRoot == nil && model.channelAccess == nil ? { startOnceCapture() } : nil,
+            onQuickCamera: model.delivery.items.isEmpty && presentation.quickCamera && model.channelAccess == nil ? { startOnceCapture() } : nil,
             onSend: requestSend,
             onDraftChanged: {
                 // A pick whose words were deleted is forgotten, so typing them again by hand sends plain text.
@@ -1804,6 +1821,10 @@ private struct ReplyBar: View {
 struct Bubble: View {
     let message: ChatMessage
     let model: ChatModel
+    private var senderInsideBubble: Bool {
+        quotesInside && ChatPresentation(managed: model.isManaged, thread: model.threadRoot != nil).inlineSender
+    }
+
     let showsSender: Bool
     /// The sender's profile name, or their handle.
     var senderName: String = ""
@@ -1845,7 +1866,7 @@ struct Bubble: View {
             OnceNoticeRow(message: message, kind: noticeKind, actorName: actor, targetName: targetName)
         } else {
         VStack(alignment: message.isOwn ? .trailing : .leading, spacing: Space.s1) {
-            if showsSender && !(model.threadRoot != nil && quotesInside) {
+            if showsSender && !senderInsideBubble {
                 let name = senderName.isEmpty ? MessagesUsername.display(message.sender) : senderName
                 let label = HStack(spacing: Space.s1) {
                     if onOpenSender != nil {
@@ -2017,7 +2038,7 @@ struct Bubble: View {
             let edited = Text(message.isEdited && message.decrypted ? "  edited" : "").font(Typeface.micro)
                 .foregroundStyle(isAccent ? theme.accentOn.color : theme.textSecondary.color)
             let text = VStack(alignment: .leading, spacing: Space.s1) {
-                if showsSender, model.threadRoot != nil, quotesInside {
+                if showsSender, senderInsideBubble {
                     Button { onOpenSender?() } label: {
                         Text(senderName.split(separator: " ").first.map(String.init) ?? MessagesUsername.display(message.sender))
                             .font(Typeface.caption.weight(.semibold)).foregroundStyle(ink)
@@ -2047,6 +2068,9 @@ struct Bubble: View {
 
     @ViewBuilder private var menu: some View {
         Section(message.time.formatted(date: .abbreviated, time: .shortened)) { reactionChoices }
+        if model.isManaged, let onOpenSender, !message.isOwn {
+            Button("View \(senderName)’s profile", systemImage: "person", action: onOpenSender)
+        }
         if let marker = model.marker(for: message) { Label(marker, systemImage: "timer") }
         actions
     }

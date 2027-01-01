@@ -40,6 +40,7 @@ enum WritingPage {
             ("text", theme.textPrimary), ("text2", theme.textSecondary), ("text3", theme.textTertiary),
             ("accent", theme.accent), ("highlight", theme.highlight), ("highlight-strong", theme.highlightStrong),
             ("shadow-dark", theme.shadowDark), ("chip", theme.chip),
+            ("teal", theme.teal), ("gold", theme.gold), ("plum", theme.plum),
         ]
         return Dictionary(uniqueKeysWithValues: colours.map { ("--tl-\($0.0)", css($0.1)) })
     }
@@ -48,7 +49,7 @@ enum WritingPage {
     static func variables(theme: Theme = .current) -> String {
         let sizes: [(String, CGFloat)] = [
             ("s1", Space.s1), ("s2", Space.s2), ("s3", Space.s3), ("s4", Space.s4),
-            ("gutter", Space.s4), ("hairline", Space.hairline), ("radius-sm", Radius.sm),
+            ("gutter", Space.s4), ("hairline", Space.hairline), ("radius-sm", Radius.sm), ("radius-card", Radius.card),
             // The same reading width as the Reader's other pages.
             ("width", Space.s8 * 10), ("end-space", Space.s8 * 2),
         ]

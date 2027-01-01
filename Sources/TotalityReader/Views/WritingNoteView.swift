@@ -423,6 +423,14 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
             await page
             await model.prepareListening(to: item.id)
         }
+        .onChange(of: editor.phase) {
+            #if DEBUG
+            if editor.phase == .ready, model.sampleWriting, item.id == ReaderModel.writingSampleID {
+                let block = ReaderModel.sampleBlock
+                editor.useSyncedBlocks([block.room: block])
+            }
+            #endif
+        }
         // Listen reads what's saved, so anything just typed has to get there first.
         .onChange(of: readAlong) {
             Task {
@@ -450,7 +458,7 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
                 case "cite": showsCite = true
                 case "versions": showsVersions = true
                 case "export": showsExport = true
-                case "marks":
+                case "doc-marks":
                     // After its marks have been read, as when a person opens the sheet.
                     Task { try? await Task.sleep(for: .seconds(1)); showsMarks = true }
                 case "publish":
@@ -496,6 +504,27 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
             try? await Task.sleep(for: pause)
         }
         await save()
+    }
+
+    private var openingWords: DocWords {
+        var words = DocWords(text: editor.text, settings: settings.wrappedValue, photos: photos, docs: model.docTitles)
+        #if DEBUG
+        if model.sampleWriting, item.id == ReaderModel.writingSampleID {
+            let block = ReaderModel.sampleBlock
+            words.synced = { room in
+                guard room == block.room else { return AnyView(EmptyView()) }
+                return AnyView(VStack(alignment: .leading, spacing: Space.s3) {
+                    Label(block.name, systemImage: "arrow.triangle.2.circlepath")
+                        .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                    Text(block.text).font(Typeface.tileRow)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .itemCard()
+                .overlay(alignment: .leading) { Capsule().fill(Theme.current.plum.color).frame(width: Space.s1) })
+            }
+        }
+        #endif
+        return words
     }
 
     private var writing: some View {
@@ -596,7 +625,7 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
             }
             WritingSurface(
                 editor: editor,
-                words: saved == nil ? nil : DocWords(text: editor.text, settings: settings.wrappedValue, photos: photos, docs: model.docTitles),
+                words: saved == nil ? nil : openingWords,
                 scroll: openingScroll
             )
             if let linkedFrom, !focus {

@@ -1,5 +1,7 @@
 import Foundation
 import Testing
+import SwiftUI
+import TotalityUI
 import TotalityCore
 import WebKit
 #if os(iOS)
@@ -59,6 +61,17 @@ struct DocWordsTests {
         #expect(read("Ask @[Dana](totality:person/dana) now[^a] #winter") == "Ask @Dana now1 #winter")
         #expect(read("See [the map](https://example.com) `**kept**` {#sec:x}") == "See the map **kept**")
         #expect(read("[@smith2020] says") == "(smith2020) says")
+    }
+
+    @MainActor @Test("The preview keeps completed words legible and underlines the raised footnote number")
+    func taskAndFootnoteStyle() {
+        let done = DocWords.attributed("Spare stove", size: 18, face: .sans, secondary: true)
+        #expect(done.foregroundColor == Theme.current.textSecondary.color)
+        #expect(done.strikethroughStyle == nil)
+        let marker = DocWords.attributed(DocLine.inline("[^a]", notes: ["a": 1]), size: 18, face: .sans)
+        #expect(String(marker.characters) == "1")
+        #expect(marker.underlineStyle == .single)
+        #expect((marker.baselineOffset ?? 0) > 0)
     }
 
     @MainActor @Test("Only a web address can be followed in words someone else may have written")
@@ -226,6 +239,37 @@ struct WritingOpeningTests {
     }
 
     #if DEBUG
+    @Test("The opening preview and editor both show the parking block, one heading and a footnote")
+    func packingPreview() async throws {
+        let block = ReaderModel.sampleBlock
+        let text = ReaderModel.writingSampleText
+        let lines = DocLine.lines(text)
+        #expect(lines.filter { $0.kind == .synced(room: block.room) }.count == 1)
+        #expect(lines.filter { $0.kind == .heading(2) }.map(\.words) == ["Shared"])
+        #expect(lines.last?.words.contains("[1](tl-note:)") == true)
+        let editor = WritingEditorController(rules: rules())
+        let view = try await ready(editor, text)
+        _ = await editor.call("syncedInfo", [block.room: ["name": block.name, "text": block.text, "state": "ready"]])
+        #expect(try await value(view, "return document.querySelector('.cm-tl-synced-body').textContent") == block.text)
+        #expect(try await value(view, "return document.querySelector('.cm-tl-noteref').textContent") == "1")
+        let appearance = try await value(view, """
+            const style = selector => getComputedStyle(document.querySelector(selector));
+            const probe = document.createElement('span');
+            document.body.appendChild(probe);
+            const token = name => {
+                probe.style.color = 'var(--tl-' + name + ')';
+                return getComputedStyle(probe).color;
+            };
+            return [style('.cm-tl-synced').borderLeftColor === token('plum'),
+                    style('.cm-tl-task[aria-checked=true]').backgroundColor === token('gold'),
+                    style('.cm-tl-task[aria-checked=false]').borderLeftColor === token('teal'),
+                    style('.cm-tl-done').color === token('text2'),
+                    style('.cm-tl-noteref').textDecorationLine,
+                    style('.cm-tl-done').textDecorationLine].join();
+            """)
+        #expect(appearance == "true,true,true,true,underline,none")
+    }
+
     @Test("Packing notes show one tag, both links and Dana's name")
     func sampleWords() async throws {
         let view = try await ready(WritingEditorController(rules: rules()), ReaderModel.writingSampleText)

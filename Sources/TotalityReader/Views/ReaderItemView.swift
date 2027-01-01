@@ -779,8 +779,7 @@ private struct PDFReader: View {
         .sheet(isPresented: $showingMarks, onDismiss: {
             if let opened, opened.mark.kind == .comment { session?.draft = .reply(to: opened) }
         }) {
-            MarksSheet(marks: session?.marks ?? [], onOpen: { opened = $0 },
-                       copy: { await model.markedCopy(of: item) }, tooLarge: MarkedCopy.tooLarge(item) || model.oversizedCopies.contains(item.id))
+            pdfMarksSheet
         }
         .sheet(item: Binding(get: { session?.draft }, set: { session?.draft = $0 })) { draft in
             if let session {
@@ -816,6 +815,23 @@ private struct PDFReader: View {
                 HeaderButton("Mark up", systemImage: "pencil.tip") { session.isMarking = true }
             }
         })
+    }
+
+    private var pdfMarksSheet: MarksSheet {
+        var sheet = MarksSheet(
+            marks: session?.marks ?? [], onOpen: { opened = $0 },
+            copy: { await model.markedCopy(of: item) },
+            tooLarge: MarkedCopy.tooLarge(item) || model.oversizedCopies.contains(item.id))
+        #if DEBUG
+        if let sample = model.debugPDF, sample.item.id == item.id, !sample.sharedAuthors.isEmpty {
+            sheet.who = sample.byline
+            sheet.author = sample.author
+            sheet.filters = [.everyone, .mine, .person("Dana")]
+            sheet.mayRemove = { sample.author($0) == .mine }
+            sheet.onRemove = { version in Task { await session?.erase([version.revision]) } }
+        }
+        #endif
+        return sheet
     }
 
     private func marking() async -> MarkingSession {
