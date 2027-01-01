@@ -317,7 +317,6 @@ public struct HikingHomeView: View {
                     FailedRefreshCard(hasSaved: true) { Task { await model.pull() } }
                 }
                 hero
-                    .padding(.top, Space.s4)
                 FilterPills(Section.allCases, selection: Binding(get: { section }, set: { chosen in
                     if chosen == .saved { showsSaved = true; return }
                     if chosen == .hikes { showsHikes = true; return }
@@ -350,6 +349,8 @@ public struct HikingHomeView: View {
                 }
             }
             .padding(.horizontal, Space.s4)
+            // Above the offline or failed line, as on Weather, and above the hero without one.
+            .padding(.top, Space.s4)
             .padding(.bottom, Space.s5)
         }
     }

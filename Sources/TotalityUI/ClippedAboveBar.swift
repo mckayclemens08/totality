@@ -20,6 +20,8 @@ struct OpenBelow: Shape {
 extension EnvironmentValues {
     /// How much of the screen's foot the floating bar and the mini player cover over an open module.
     @Entry public var bottomBarInset: CGFloat = 0
+    /// What floats just above the bar, on every page that has one: the music player and the progress box.
+    @Entry public var aboveBar: AnyView?
 }
 
 extension View {

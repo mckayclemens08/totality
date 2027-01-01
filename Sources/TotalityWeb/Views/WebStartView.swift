@@ -52,16 +52,17 @@ struct WebStartView: View {
                             }
                         }
                     }
-                    HStack {
-                        SectionLabel("Bookmarks")
-                        Spacer(minLength: 0)
-                        Button("All", action: onAll)
-                            .font(Typeface.headline)
-                            .foregroundStyle(theme.textPrimary.color)
-                            .buttonStyle(TextPress())
-                            .accessibilityLabel("All bookmarks and history")
-                    }
+                    // Nothing to head before the first bookmark; history is still on the bar below.
                     if !model.bookmarks.isEmpty {
+                        HStack {
+                            SectionLabel("Bookmarks")
+                            Spacer(minLength: 0)
+                            Button("All", action: onAll)
+                                .font(Typeface.headline)
+                                .foregroundStyle(theme.textPrimary.color)
+                                .buttonStyle(TextPress())
+                                .accessibilityLabel("All bookmarks and history")
+                        }
                         WebRowCard(items: Array(model.bookmarks.prefix(Self.shown))) { bookmark in
                             WebLinkRow(
                                 systemImage: "globe", color: WebSiteArt.color(of: bookmark.url), title: bookmark.displayTitle,

@@ -114,3 +114,16 @@ import TotalityUI
         #expect(AskDayCard.weatherSign("41°, snow at 4 PM") == "snowflake")
     }
 }
+
+@MainActor @Suite(.serialized) struct AskSampleStateTests {
+    @Test("First time has nothing asked before; offline and couldn't load are a search that says so")
+    func states() {
+        defer { AIHomeView.useDebugSample(page: nil) }
+        AIHomeView.useDebugSample(page: "ask", state: "empty")
+        #expect(AIHomeView.sampleThreads?.isEmpty == true)
+        for (state, problem) in [("offline", AIWebSearchProblem.offline), ("failed", .down)] {
+            AIHomeView.useDebugSample(page: "ask", state: state)
+            #expect(AIHomeView.sampleThread?.last?.webSearch?.problem == problem)
+        }
+    }
+}

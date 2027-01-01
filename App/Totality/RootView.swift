@@ -239,7 +239,7 @@ struct RootView: View {
         let socialFixture = request.state != .normal && (request.module == .social || request.screen == "activity"
             || (request.screen == "notifications" && ["lock", "m-ntf2"].contains(request.scrollPosition ?? "")))
         let calendarFixture = request.module == .calendar && request.scrollPosition != nil && [.empty, .loading, .failed, .offline].contains(request.state)
-        let frontFixture = [ModuleID.weather, .hiking, .health, .news, .web].contains { $0 == request.module }
+        let frontFixture = [ModuleID.weather, .hiking, .health, .news, .web, .ai].contains { $0 == request.module }
             && [.empty, .loading, .failed, .offline].contains(request.state)
         let keptFixture = DebugSavedState(module: request.module?.rawValue ?? "", state: request.state.rawValue) != nil
         guard frontFixture || keptFixture || calendarFixture || (request.module == .tasks && request.state != .normal) || readerFixture || docsFixture || socialFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
@@ -1372,7 +1372,7 @@ struct RootView: View {
                                 .padding(.horizontal, Space.s4)
                                 .padding(.top, Space.s2)
                         }
-                        rootSheets(withModuleNavBar(withMiniPlayer(module(openModule), inside: openModule), module: openModule), presenter: openModule)
+                        rootSheets(withMiniPlayer(withModuleNavBar(module(openModule), module: openModule), inside: openModule), presenter: openModule)
                             .environment(\.homeLaunch, homeLaunch)
                     }
                     .background(Theme.current.bg.color.ignoresSafeArea())
@@ -1436,27 +1436,17 @@ struct RootView: View {
         )
     }
 
+    /// The music player and the progress box float above the bar, so a page without the bar has neither.
     private func withMiniPlayer(_ content: some View, inside module: ModuleID?) -> some View {
-        content.safeAreaInset(edge: .bottom, spacing: 0) {
-            let player = playerSummary(inside: module)
-            let jobs = showsProgressBox(inside: module)
-            if player != nil || jobs {
-                HStack(spacing: Space.s2) {
-                    if let player {
-                        ReaderMiniPlayer(transport: audioFocus, listen: reader?.listen) { summary in
-                            openPlayingItem(summary)
-                        }
-                    }
-                    if jobs {
-                        ProgressBox(jobs: ProgressJobs.shared, isCompact: player != nil || debugMusicBesideJobs) { openFinished($0) }
-                            .frame(maxWidth: player == nil ? .infinity : nil, alignment: .trailing)
-                    }
-                }
-                .padding(.horizontal, Space.s4)
-                .padding(.vertical, Space.s2)
-                .background(Backdrop())
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { miniPlayerHeight = $0 }
+        Group {
+            #if os(iOS)
+            content.environment(\.aboveBar, floating(inside: module))
+            #else
+            content.safeAreaInset(edge: .bottom, spacing: 0) {
+                floating(inside: module)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { miniPlayerHeight = $0 }
             }
+            #endif
         }
         .alert("This article is no longer available.", isPresented: Binding(
             get: { open == module && showsUnavailableArticle },
@@ -1466,8 +1456,27 @@ struct RootView: View {
         }
     }
 
+    private func floating(inside module: ModuleID?) -> AnyView? {
+        let player = playerSummary(inside: module)
+        let jobs = showsProgressBox(inside: module)
+        guard player != nil || jobs else { return nil }
+        return AnyView(HStack(spacing: Space.s2) {
+            if player != nil {
+                ReaderMiniPlayer(transport: audioFocus, listen: reader?.listen) { summary in
+                    openPlayingItem(summary)
+                }
+            }
+            if jobs {
+                ProgressBox(jobs: ProgressJobs.shared, isCompact: player != nil || debugMusicBesideJobs) { openFinished($0) }
+                    .frame(maxWidth: player == nil ? .infinity : nil, alignment: .trailing)
+            }
+        }
+        .padding(.horizontal, Space.s4))
+    }
+
     private func playerSummary(inside module: ModuleID?) -> NowPlayingSummary? {
-        guard showsMiniPlayer, let summary = audioFocus.summary, needsMiniPlayer(summary, inside: module) else { return nil }
+        guard showsMiniPlayer, let summary = audioFocus.summary, needsMiniPlayer(summary, inside: module),
+              module.map({ showsModuleBar($0) }) ?? true else { return nil }
         return summary
     }
 
@@ -2106,6 +2115,13 @@ struct RootView: View {
                                 debugDocumentSheet = DebugDocumentSheet(id: documentPage, model: debugDocument)
                             } else if target.module == .groups, debugLaunch.scrollPosition != nil {
                                 homeGroup = GroupsModel.debugTrailCrew
+                            } else if target.module == .ai, debugLaunch.scrollPosition == "ask-here" {
+                                // The half sheet over Home, as a menu's Ask opens it.
+                                _ = debugAskPage
+                                applyDebugState(DebugScreenLaunch(screen: "home", state: .sample, scrollPosition: nil,
+                                                                  facesPath: debugLaunch.facesPath))
+                                askTarget = AskTotalityTarget(context: AIAskContext(id: "sample-permit", module: .reader),
+                                                              summarizes: false)
                             } else if !routeDebugContentTarget(target) {
                                 open = target.module
                             }
@@ -2681,7 +2697,12 @@ struct RootView: View {
         if let ai {
             AIHomeView(
                 model: ai, about: target.context, autoSummarize: target.summarizes,
-                canUse: { askTarget?.id == target.id && open == presenter && contentRevision == revision && contentSession != nil },
+                canUse: {
+                    #if DEBUG
+                    if requestedDebugLaunch?.module == .ai, requestedDebugLaunch?.scrollPosition == "ask-here" { return true }
+                    #endif
+                    return askTarget?.id == target.id && open == presenter && contentRevision == revision && contentSession != nil
+                },
                 prompt: target.prompt,
                 onOpenActivitySource: { source in
                     guard askTarget?.id == target.id, contentRevision == revision else { return }
@@ -3935,7 +3956,8 @@ struct RootView: View {
     /// `-show ai -at ask-do` and `ask-all` draw made-up cards; nothing behind them runs.
     private var debugAskPage: Bool {
         #if DEBUG
-        AIHomeView.useDebugSample(page: requestedDebugLaunch?.module == .ai ? requestedDebugLaunch?.scrollPosition ?? "ask" : nil)
+        AIHomeView.useDebugSample(page: requestedDebugLaunch?.module == .ai ? requestedDebugLaunch?.scrollPosition ?? "ask" : nil,
+                                  state: requestedDebugLaunch?.state.rawValue ?? "sample")
         #endif
         return true
     }

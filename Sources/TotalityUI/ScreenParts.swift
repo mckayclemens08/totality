@@ -736,11 +736,17 @@ extension View {
 public struct SystemSettingsPill: View {
     @Environment(\.openURL) private var openURL
 
-    public init() {}
+    private let title: String
+    private let isProminent: Bool
+
+    public init(_ title: String = "Open Settings", isProminent: Bool = false) {
+        self.title = title
+        self.isProminent = isProminent
+    }
 
     public var body: some View {
         #if os(iOS)
-        HeaderPill("Open Settings", systemImage: "gearshape") {
+        HeaderPill(title, systemImage: isProminent ? nil : "gearshape", isProminent: isProminent) {
             if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
         }
         #endif

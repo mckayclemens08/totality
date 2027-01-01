@@ -193,7 +193,6 @@ struct ProgressList: View {
             .background(Backdrop())
             .sheetHeader("In progress", onClose: onClose)
         }
-        .presentationDetents([.medium, .large])
     }
 
     private func row(_ job: ProgressJob) -> some View {

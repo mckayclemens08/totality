@@ -10,7 +10,7 @@ extension AIHomeView {
     @MainActor static var sampleThreads: [AskThread]?
     @MainActor static var sampleSuggestions: [AskSuggestion]?
 
-    @MainActor public static func useDebugSample(page: String?, now: Date = Date()) {
+    @MainActor public static func useDebugSample(page: String?, state: String = "sample", now: Date = Date()) {
         samplePage = page
         AIAccessView.useSampleGrants(page == "askaccess")
         let entry = page == "ask" || page == "dictate" || page == "askaccess"
@@ -28,11 +28,20 @@ extension AIHomeView {
         sampleThread = switch page {
         case "ask-on": sampleOn()
         case "ask-day": sampleDay(now: now)
-        case "ask-here": sampleHere()
         case "m-grant": [AIMessage(role: .user, text: "When do we leave for the trailhead?")]
         case "ask-do": sampleDo(now: now)
         case "ask-all": sampleAll(now: now)
         default: nil
+        }
+        // First time is the page itself: nothing allowed, nothing asked before.
+        if state == "empty" {
+            sampleThreads = []
+            sampleSuggestions = []
+        }
+        // Ask answers on the phone, so what can be offline or fail to load is a web search.
+        if let problem: AIWebSearchProblem = state == "offline" ? .offline : state == "failed" ? .down : nil {
+            samplePage = "ask-on"
+            sampleThread = sampleSearch(problem)
         }
     }
 
@@ -61,9 +70,12 @@ extension AIHomeView {
         return [AIMessage(role: .user, text: "What’s my day?"), AIMessage(role: .assistant, text: "Your day:", brief: brief)]
     }
 
-    private static func sampleHere() -> [AIMessage] {
-        [AIMessage(role: .assistant, text: "That one needs the web.",
-                   webSearch: AIWebSearch(query: "uinta wilderness fire order", question: "Is there a fire order?"))]
+    private static func sampleSearch(_ problem: AIWebSearchProblem) -> [AIMessage] {
+        var search = AIWebSearch(query: "uinta wilderness fire order", question: "Is there a fire order?")
+        search.status = .failed
+        search.problem = problem
+        return [AIMessage(role: .user, text: "Is there a fire order?"),
+                AIMessage(role: .assistant, text: "That one needs the web.", webSearch: search)]
     }
 
     private static func card(_ proposal: AIProposedAction) -> AIMessage {

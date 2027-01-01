@@ -34,8 +34,8 @@ public struct AIHomeView: View {
     @State private var offeringAccess = false
     @State private var attached: [AskAttachment] = []
     @State private var attaching = false
-    /// The name of the thing the sheet was opened over, when Ask may already read it.
-    @State private var aboutTitle: String?
+    /// The thing the sheet was opened over, when Ask may already read it.
+    @State private var aboutThing: (title: String, isPDF: Bool)?
     /// Which conversation is open; the entry screen when none is.
     @State private var open: AskOpen = .entry
     /// Words typed into a search's field, by message.
@@ -458,21 +458,23 @@ public struct AIHomeView: View {
     }
 
     private var dictationProblemSheet: some View {
-        VStack(spacing: Metric.tileGap) {
-            ModuleHeader("Can’t hear you", backTitle: "Close") { dictation.clearProblem() }
-            EmptyCard(dictation.problem ?? "", systemImage: "mic") {
-                if dictation.needsSettings {
-                    SystemSettingsPill()
-                } else {
-                    HeaderPill("Try again", isProminent: true) {
-                        dictation.clearProblem()
-                        startDictation()
+        NavigationStack {
+            ScrollView {
+                EmptyCard(dictation.problem ?? "", systemImage: "mic") {
+                    if dictation.needsSettings {
+                        SystemSettingsPill("Turn it on", isProminent: true)
+                    } else {
+                        HeaderPill("Try again", isProminent: true) {
+                            dictation.clearProblem()
+                            startDictation()
+                        }
                     }
                 }
+                .padding(Space.s4)
             }
+            .background(Backdrop())
+            .sheetHeader("Can’t hear you") { dictation.clearProblem() }
         }
-        .padding(Space.s4)
-        .sheetFitsContent()
         .presentationBackground { Backdrop() }
     }
 
@@ -507,10 +509,14 @@ public struct AIHomeView: View {
 
     private func aboutChip(_ item: AIAskContext) -> some View {
         let theme = Theme.current
+        var shown = aboutThing
+        #if DEBUG
+        if Self.samplePage == "ask-here" { shown = ("Backcountry permit", true) }
+        #endif
         return AskRow(module: item.module,
-                      title: aboutTitle ?? model.grants[item.module]?.name ?? item.module.rawValue.capitalized,
-                      detail: "What you were on")
-            .task(id: model.grants[item.module]?.read == true) { aboutTitle = await model.title(of: item) }
+                      title: shown?.title ?? model.grants[item.module]?.name ?? item.module.rawValue.capitalized,
+                      detail: "What you were on", isPDF: shown?.isPDF == true)
+            .task(id: model.grants[item.module]?.read == true) { aboutThing = await model.thing(item) }
             .foregroundStyle(theme.textPrimary.color)
             .padding(Space.s4)
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
