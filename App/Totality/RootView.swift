@@ -239,8 +239,10 @@ struct RootView: View {
         let socialFixture = request.state != .normal && (request.module == .social || request.screen == "activity"
             || (request.screen == "notifications" && ["lock", "m-ntf2"].contains(request.scrollPosition ?? "")))
         let calendarFixture = request.module == .calendar && request.scrollPosition != nil && [.empty, .loading, .failed, .offline].contains(request.state)
+        let frontFixture = [ModuleID.weather, .hiking, .health, .news, .web].contains { $0 == request.module }
+            && [.empty, .loading, .failed, .offline].contains(request.state)
         let keptFixture = DebugSavedState(module: request.module?.rawValue ?? "", state: request.state.rawValue) != nil
-        guard keptFixture || calendarFixture || (request.module == .tasks && request.state != .normal) || readerFixture || docsFixture || socialFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
+        guard frontFixture || keptFixture || calendarFixture || (request.module == .tasks && request.state != .normal) || readerFixture || docsFixture || socialFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
         return DebugScreenLaunch(screen: request.screen, state: .sample,
                                  scrollPosition: request.scrollPosition, facesPath: request.facesPath)
     }
@@ -3999,6 +4001,16 @@ struct RootView: View {
             news?.applyDebugSample(at: launch.module == .news ? launch.scrollPosition : nil)
             clock?.applyDebugSample(at: launch.module == .clock ? launch.scrollPosition : nil)
             groups?.applyDebugSample()
+            // First time, loading, offline and couldn't load: each front page's own state, over the sample.
+            if let requested = requestedDebugLaunch?.state, [.empty, .loading, .failed, .offline].contains(requested) {
+                switch launch.module {
+                case .weather: weather?.applyDebugState(requested.rawValue)
+                case .hiking: hiking?.applyDebugState(requested.rawValue)
+                case .health: health?.applyDebugState(requested.rawValue)
+                case .news: news?.applyDebugState(requested.rawValue)
+                default: break
+                }
+            }
             // Light up the clay unread dot on the bell in sample mode (matches approved mockup).
             DebugSampleAssets.activityUnreadOverride = 2
         case .empty:
@@ -4009,8 +4021,6 @@ struct RootView: View {
             case .mail: mail.current.applyDebugMailboxState(.ready)
             case .messages: messages.skipsAutomaticLoad = true; messages.applyEmptyReadyState()
             case .clock: clock?.applyDebugState("empty")
-            case .weather: weather?.applyDebugState("empty")
-            case .news: news?.applyDebugState("empty")
             default: break
             }
         case .failed:
@@ -4042,8 +4052,6 @@ struct RootView: View {
             case .mail: mail.current.applyDebugMailboxState(.loading(nil))
             case .messages: messages.skipsAutomaticLoad = true
             case .clock: clock?.applyDebugState("loading")
-            case .weather: weather?.applyDebugState("loading")
-            case .news: news?.applyDebugState("loading")
             default: break
             }
         }
@@ -4054,7 +4062,8 @@ struct RootView: View {
             music?.applyDebugRoute(launch.scrollPosition, state: launch.state.rawValue)
         }
         if launch.module == .web {
-            web?.applyDebugState(launch.scrollPosition, state: launch.state.rawValue)
+            let asked = launch.state == .sample ? requestedDebugLaunch?.state ?? launch.state : launch.state
+            web?.applyDebugState(launch.scrollPosition, state: asked.rawValue)
         }
     }
     #endif

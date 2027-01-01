@@ -146,7 +146,8 @@ struct DebugScreenLaunch: Equatable, Sendable {
         } else {
             facesPath = nil
         }
-        var state = State(rawValue: rawState) ?? .normal
+        // The photographs' own words for first time, offline and couldn't load.
+        var state = State(rawValue: ["new": "empty", "off": "offline", "fail": "failed"][rawState] ?? rawState) ?? .normal
         if ["profile", "profile-me", "follows", "m-profile", "m-follow"].contains(normalized) {
             return DebugScreenLaunch(screen: "social", state: state, scrollPosition: normalized, facesPath: facesPath)
         }
