@@ -144,12 +144,12 @@ public struct RemoteDownsampledImage<Placeholder: View, Failure: View>: View {
     }
 
     public var body: some View {
-        Group {
-            if let image, loadedURL == url {
-                Image(decorative: image, scale: 1)
-                    .resizable()
-                    .scaledToFill()
-            } else if failed, loadedURL == url {
+        FadingPicture(loadedURL == url ? image : nil) { image in
+            Image(decorative: image, scale: 1)
+                .resizable()
+                .scaledToFill()
+        } placeholder: {
+            if failed, loadedURL == url {
                 failure
             } else {
                 placeholder

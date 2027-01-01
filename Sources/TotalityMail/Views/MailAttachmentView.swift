@@ -1,4 +1,5 @@
 import PDFKit
+import ImageIO
 import SwiftUI
 import TotalityCore
 import TotalityUI
@@ -143,10 +144,22 @@ private struct MailAttachmentPreview: View {
     let kind: MailAttachment.Preview?
     let data: Data
 
+    /// Width over height from the file's header alone, turned the way it will be drawn.
+    private static func shape(_ data: Data) -> CGFloat? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let facts = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = facts[kCGImagePropertyPixelWidth] as? Int, let height = facts[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0 else { return nil }
+        let turned = (facts[kCGImagePropertyOrientation] as? Int ?? 1) >= 5
+        return turned ? CGFloat(height) / CGFloat(width) : CGFloat(width) / CGFloat(height)
+    }
+
     var body: some View {
         switch kind {
         case .image:
             DownsampledImage(data: data) { unreadable }
+                // Its room is held before it's decoded, so nothing below moves when it lands.
+                .aspectRatio(Self.shape(data), contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
                 .accessibilityLabel("Attached image")
         case .pdf:

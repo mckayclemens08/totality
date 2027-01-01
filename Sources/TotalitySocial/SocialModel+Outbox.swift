@@ -72,6 +72,13 @@ extension SocialModel {
     // MARK: Showing
 
     /// Whether a post, or your like on it, hasn't gone yet.
+    /// A photo's blur code, worked out off the main thread from the bytes before they're sealed.
+    static func blur(_ attachment: Attachment) async -> Data? {
+        guard attachment.kind == .photo else { return nil }
+        let bytes = attachment.data
+        return await Task.detached(priority: .userInitiated) { BlurCode.make(data: bytes) }.value
+    }
+
     public func isWaiting(_ id: UUID) -> Bool {
         waiting.contains { ($0.kind == .post && $0.id == id) || ($0.kind == .like && $0.post == id) }
     }

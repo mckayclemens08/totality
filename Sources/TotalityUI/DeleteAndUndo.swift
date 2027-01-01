@@ -50,6 +50,8 @@ public struct UndoBar: View {
         // Frosted, so a row under it blurs instead of showing through its words.
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        // VoiceOver hears what was done as it happens, and that it can be taken back.
+        .task(id: text) { AccessibilityNotification.Announcement("\(text). Undo available.").post() }
     }
 }
 

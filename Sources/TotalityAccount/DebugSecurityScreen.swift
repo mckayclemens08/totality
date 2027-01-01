@@ -25,7 +25,7 @@ struct DebugSecurityScreen: View {
             } else if failed {
                 ProblemText("Couldn’t prepare the preview.")
             } else {
-                LoadingCard("Account", status: "Loading")
+                PageShape(.list)
             }
         }
         .task {

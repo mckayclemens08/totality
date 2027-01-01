@@ -9,6 +9,9 @@ public enum AIAccessMode: String, CaseIterable, Sendable {
     case off = "Off"
     case read = "Read"
     case act = "Act"
+
+    /// What the screens call it. The stored word stays as it was.
+    var title: String { self == .act ? "Read and suggest" : rawValue }
 }
 
 public enum AISensitiveSource: Codable, Hashable, Sendable {
@@ -549,6 +552,10 @@ public struct AIBrief: Codable, Sendable, Equatable {
         public let time: String
         public let text: String
         public let module: ModuleID
+        /// The event or task itself, to open it.
+        public var source: SearchHit?
+        /// "Leave by", when the travel time was already known.
+        public var detail: String?
     }
 
     public let date: Date
@@ -605,6 +612,8 @@ public struct AIMessage: Codable, Sendable, Equatable, Identifiable {
     public var plan: AIPlan?
     public var brief: AIBrief?
     public var webSearch: AIWebSearch?
+    /// The answer in parts, each with the thing it came from, or none.
+    public var claims: [AskClaim]?
 
     public init(
         id: UUID = UUID(),
@@ -763,10 +772,12 @@ extension AIMessage {
             plan.followUps = plan.followUps.map { $0.redactingSecrets() }
             copy.plan = plan
         }
+        copy.claims = claims?.map { AskClaim(text: AISecretRedactor.redact($0.text), source: $0.source) }
         if let brief {
             copy.brief = AIBrief(
                 date: brief.date,
-                rows: brief.rows.map { AIBrief.Row(time: $0.time, text: AISecretRedactor.redact($0.text), module: $0.module) },
+                rows: brief.rows.map { AIBrief.Row(time: $0.time, text: AISecretRedactor.redact($0.text), module: $0.module, source: $0.source,
+                                              detail: $0.detail) },
                 note: brief.note.map(AISecretRedactor.redact)
             )
         }

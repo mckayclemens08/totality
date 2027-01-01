@@ -57,7 +57,7 @@ extension SocialModel {
                 let path = try await server.uploadMedia(bytes, contentType: audience.isEncrypted ? "application/octet-stream" : item.contentType,
                                                         store: .stories)
                 uploaded.append(PostMedia(kind: item.kind, path: path, size: bytes.count, width: item.width, height: item.height,
-                                          duration: item.duration, key: key, store: .stories))
+                                          duration: item.duration, key: key, store: .stories, blur: await Self.blur(item)))
             }
             if let problem = StoryLimits.problem(kind: kind, text: clean, media: uploaded, encrypted: audience.isEncrypted) {
                 throw SocialError.refused(problem)

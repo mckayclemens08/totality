@@ -483,7 +483,7 @@ public struct MusicHomeView: View {
         case .front:
             sourceFilterChip
             if model.phase == .loading && model.catalog.tracks.isEmpty {
-                LoadingCard("Music", status: "Loading")
+                PageShape(.list)
             } else if isFirstRun {
                 EmptyCard("Add your music", systemImage: "music.note") {
                     HeaderPill("Add files or a service", isProminent: true) { model.showingConnections = true }
@@ -838,7 +838,7 @@ public struct MusicHomeView: View {
     private func spotifyPlaylistsContent() -> some View {
         SectionLabel("Spotify")
         if loadingSpotifyPlaylists && spotifyPlaylists.isEmpty {
-            LoadingCard("Spotify", status: "Loading")
+            PageShape(.list)
         } else if let spotifyPlaylistIssue {
             StateBanner("Couldn’t load playlists", systemImage: "exclamationmark.triangle", detail: spotifyPlaylistIssue) {
                 Task { await loadSpotifyPlaylists() }

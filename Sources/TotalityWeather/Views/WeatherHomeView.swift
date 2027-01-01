@@ -132,7 +132,7 @@ public struct WeatherHomeView: View {
         switch model.phase {
         case .loading:
             ScrollView {
-                LoadingCard("Weather", status: "Opening your saved places")
+                PageShape(.detail)
                     .padding(Space.s4)
             }
             .topScrollFade()
@@ -219,7 +219,7 @@ public struct WeatherHomeView: View {
                         .accessibilityAddTraits(.isHeader)
                 }
                 if problem == nil, !locationIsOff {
-                    LoadingCard("Weather", status: "Getting the forecast")
+                    PageShape(.detail)
                 }
             }
         }

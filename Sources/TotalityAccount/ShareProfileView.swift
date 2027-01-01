@@ -19,7 +19,7 @@ struct ShareProfileView: View {
                 if let profile = model.profile {
                     content(for: profile)
                 } else {
-                    LoadingCard("Share your profile", status: "Loading your profile")
+                    PageShape(.detail)
                 }
             }
             .padding(Space.s4)

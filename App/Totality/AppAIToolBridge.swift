@@ -541,6 +541,10 @@ final class AppAIToolBridge: AISourceBridge {
                 } else {
                     metadata["repeats"] = "1"
                 }
+                // Only a travel time the event's page already asked for. Nothing is asked from here.
+                if !entry.isAllDay, !entry.location.isEmpty, let travel = MapTravelTime.shared.known(to: entry.location) {
+                    metadata["travelSeconds"] = String(travel)
+                }
                 return AIContextItem(
                     id: entry.id,
                     module: .calendar,

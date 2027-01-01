@@ -190,46 +190,63 @@ public struct NewsHomeView: View {
             article.feedURL?.host?.lowercased() != "api.weather.gov" && article.url.host?.lowercased() != "api.weather.gov"
         }
         let remaining = articles.filter { $0.id != lead?.id }
-        return VStack(alignment: .leading, spacing: Space.s4) {
-            todayBanners(hasStories: !articles.isEmpty, isLoading: isLoading, failed: failed)
-            if let lead { topStory(lead) }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Space.s2) {
-                    FilterPill("For you", isSelected: true) {}
-                    FilterPill("Saved", isSelected: false) { show(.saved) }
-                    FilterPill("Local", isSelected: false) { show(.sources) }
-                }
-            }
-            .scrollClipDisabled()
-            if !remaining.isEmpty { list(remaining) }
-            if articles.isEmpty {
-                if isLoading || !model.hasAttemptedLoad && model.notice == nil {
-                    LoadingCard("News", status: "Getting headlines")
-                } else if !failed && model.notice == nil {
-                    EmptyCard("What do you read?", systemImage: "newspaper") {
-                        HeaderPill("Choose sources", isProminent: true) { show(.sources) }
+        let now = Banners(hasStories: !articles.isEmpty, offline: isOffline, isLoading: isLoading,
+                          failed: failed, nothingNew: model.nothingNew, notice: model.notice,
+                          operationNotice: model.operationNotice)
+        return SteadyTop(now, page: !articles.isEmpty) { banners in
+            VStack(alignment: .leading, spacing: Space.s4) {
+                todayBanners(banners)
+                if let lead { topStory(lead) }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Space.s2) {
+                        FilterPill("For you", isSelected: true) {}
+                        FilterPill("Saved", isSelected: false) { show(.saved) }
+                        FilterPill("Local", isSelected: false) { show(.sources) }
                     }
                 }
+                .scrollClipDisabled()
+                if !remaining.isEmpty { list(remaining) }
+                if articles.isEmpty {
+                    if isLoading || !model.hasAttemptedLoad && model.notice == nil {
+                        PageShape(.cards)
+                    } else if !failed && model.notice == nil {
+                        EmptyCard("What do you read?", systemImage: "newspaper") {
+                            HeaderPill("Choose sources", isProminent: true) { show(.sources) }
+                        }
+                    }
+                }
+                gdeltCredit(articles)
             }
-            gdeltCredit(articles)
         }
     }
 
+    /// What may appear above the stories. A change waits until the page is at its top.
+    private struct Banners: Equatable {
+        var hasStories: Bool
+        var offline: Bool
+        var isLoading: Bool
+        var failed: Bool
+        var nothingNew: Bool
+        var notice: String?
+        var operationNotice: String?
+    }
+
     @ViewBuilder
-    private func todayBanners(hasStories: Bool, isLoading: Bool, failed: Bool) -> some View {
-        if hasStories, isOffline {
+    private func todayBanners(_ now: Banners) -> some View {
+        let hasStories = now.hasStories, isLoading = now.isLoading, failed = now.failed
+        if hasStories, now.offline {
             OfflineLine()
-        } else if hasStories, !isLoading, model.nothingNew {
+        } else if hasStories, !isLoading, now.nothingNew {
             FailedRefreshCard(hasSaved: true) { retryHeadlines() }
         } else if hasStories {
-            if !isLoading, let notice = model.notice {
+            if !isLoading, let notice = now.notice {
                 Text(notice)
                     .font(Typeface.caption)
                     .foregroundStyle(Theme.current.textSecondary.color)
             }
         } else if failed {
             StateBanner("Headlines couldn't load.", systemImage: "exclamationmark.triangle", retry: { retryHeadlines() })
-        } else if let notice = model.operationNotice {
+        } else if let notice = now.operationNotice {
             let retry: (() -> Void)? = isLoading ? nil : { retryHeadlines() }
             StateBanner(notice, systemImage: "exclamationmark.triangle", retry: retry)
         }
@@ -277,13 +294,13 @@ public struct NewsHomeView: View {
                 .onChange(of: words) { _, _ in model.clearPublisherSearch() }
                 .task(id: words) { await suggest(words) }
             disclosure
-            if model.searchingPublishers { LoadingCard("News", status: "Searching publishers") }
+            if model.searchingPublishers { PageShape(.list) }
             if let notice = model.publisherNotice { StateBanner(notice, systemImage: "info.circle") }
             if !words.isEmpty && !followable.isEmpty {
                 SectionLabel("Publishers")
                 publisherCard(followable)
             }
-            if model.discovering { LoadingCard("News", status: "Searching GDELT") }
+            if model.discovering { PageShape(.list) }
             if let notice = model.discoveryNotice, searched == words { StateBanner(notice, systemImage: "info.circle") }
             if !stories.isEmpty {
                 SectionLabel("Stories")
@@ -327,7 +344,7 @@ public struct NewsHomeView: View {
                 .onChange(of: words) { _, _ in model.clearPublisherSearch() }
                 .task(id: words) { await suggest(words) }
             disclosure
-            if model.searchingPublishers { LoadingCard("News", status: "Searching publishers") }
+            if model.searchingPublishers { PageShape(.list) }
             if let notice = model.publisherNotice {
                 StateBanner(notice, systemImage: "info.circle")
             } else if matching.isEmpty && !model.searchingPublishers {

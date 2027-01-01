@@ -34,22 +34,6 @@ public struct AIModelView: View {
                     #if DEBUG
                     HeaderPill("Model scores", expands: true) { showingScores = true }
                     #endif
-
-                    optionCard(
-                        title: "On your Mac · later",
-                        subtitle: "Run a larger open model on your Mac over your own connection.",
-                        detail: "Your Mac sees your question and what the AI reads. Not active yet.",
-                        isSelected: false,
-                        theme: theme
-                    ) { EmptyView() }
-
-                    optionCard(
-                        title: "Hosted model, ask each time · later",
-                        subtitle: "Optional cloud model, used only after you approve each context item by title.",
-                        detail: "The provider sees only what you approve to send. Not active yet.",
-                        isSelected: false,
-                        theme: theme
-                    ) { EmptyView() }
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.bottom, Space.s4)

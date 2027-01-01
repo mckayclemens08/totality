@@ -19,7 +19,7 @@ public final class AIModel {
         didSet { if Self.reaches(oldValue, grants) { forgetReady() } }
     }
     private(set) var activityRevision = 0
-    public private(set) var messages: [AIMessage] = [] {
+    public internal(set) var messages: [AIMessage] = [] {
         didSet {
             // A check adds a card before it's saved and takes it back if saving fails, so it counts once, at its end.
             if !checkingSchedules, Self.pendingOccurrences(messages) != Self.pendingOccurrences(oldValue) { alertRevision += 1 }
@@ -48,6 +48,13 @@ public final class AIModel {
         return request.module
     }
     private var failedRead: PermissionRequest?
+    /// The thread last deleted, while it can still be put back.
+    var deletedThread: AskDeletedThread?
+    /// The conversation being answered, so deleting it stops the answer.
+    @ObservationIgnored var turnConversation: UUID?
+    @ObservationIgnored private var turnSources: [AIContextItem] = []
+    @ObservationIgnored private var searching: UUID?
+    @ObservationIgnored var suggestedReads: Set<ModuleID> = []
     private var checkingSchedules = false
     private var permissionRequest: PermissionRequest?
 
@@ -58,6 +65,8 @@ public final class AIModel {
         let about: AIAskContext?
         let summaryOnly: Bool
         let conversationID: UUID?
+        /// A second try is about the same things, never about more.
+        var attached: [AskAttachment] = []
     }
 
     @ObservationIgnored public var bridge: (any AISourceBridge)?
@@ -463,6 +472,13 @@ public final class AIModel {
         await ask(question, about: about, summaryOnly: false, conversationID: conversationID)
     }
 
+    /// A question about what the person attached. Nothing else is read for it, and nothing can be done from it.
+    func ask(_ question: String, attached: [AskAttachment], about: AIAskContext? = nil,
+             conversationID: UUID? = nil) async {
+        await ask(question, about: about, summaryOnly: false, conversationID: conversationID,
+                  attached: attached.filter { $0.problem == nil })
+    }
+
     public func summarize(_ about: AIAskContext?, conversationID: UUID? = nil) async {
         let question = about?.isItem == true ? "Summarize this." : "Summarize the information I can see."
         await ask(question, about: about, summaryOnly: true, conversationID: conversationID)
@@ -501,11 +517,12 @@ public final class AIModel {
     func retryRead(in conversation: UUID?) async {
         guard let request = failedRead, request.conversationID == conversation else { return }
         await ask(request.question, about: request.about, summaryOnly: request.summaryOnly,
-                  conversationID: conversation, retrying: true)
+                  conversationID: conversation, retrying: true, attached: request.attached)
     }
 
     private func ask(_ rawQuestion: String, about: AIAskContext?, summaryOnly: Bool,
-                     conversationID: UUID?, readOnce: Bool = false, retrying: Bool = false) async {
+                     conversationID: UUID?, readOnce: Bool = false, retrying: Bool = false,
+                     attached: [AskAttachment] = []) async {
         let question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !Task.isCancelled, !question.isEmpty,
               about?.isEphemeral != true || conversationID != nil else { return }
@@ -522,6 +539,8 @@ public final class AIModel {
         failedRead = nil
         let id = UUID()
         turnID = id
+        turnConversation = conversationID
+        turnSources = []
         let now = clock()
         let selected = about.flatMap { $0.isItem ? $0 : nil }
         var granted = grantedReadModules
@@ -530,7 +549,8 @@ public final class AIModel {
         // A one-time read never leads to an action. With an item selected, Ask can act on it.
         let proposeSet = summaryOnly || (readOnce && selected != nil) ? [] : grantedProposeModules
         phase = .thinking
-        turnEphemeral = about?.isEphemeral == true
+        let privateTurn = about?.isEphemeral == true || attached.contains(where: \.isEphemeral)
+        turnEphemeral = privateTurn
         let answerID = UUID()
         let listener: @Sendable (String) -> Void = { [weak self] text in
             Task { @MainActor in
@@ -539,8 +559,9 @@ public final class AIModel {
             }
         }
         if !retrying {
-            await appendMessage(AIMessage(role: .user, text: question, date: now, conversationID: conversationID),
-                                ephemeral: about?.isEphemeral == true)
+            let label = attached.isEmpty ? nil : attached.map(\.title).joined(separator: ", ")
+            await appendMessage(AIMessage(role: .user, text: question, date: now, aboutLabel: label,
+                                          conversationID: conversationID), ephemeral: privateTurn)
         }
         guard turnID == id else { return }
         guard !Task.isCancelled else { finishThinking(); return }
@@ -549,6 +570,11 @@ public final class AIModel {
             guard let self else { return }
             defer { if self.turnID == id { self.finishThinking() } }
             await AskStream.$listener.withValue(listener) {
+                guard attached.isEmpty else {
+                    await self.answerAttached(attached, question: question, about: about, id: id, now: now,
+                                              conversationID: conversationID)
+                    return
+                }
                 await self.runTurn(question: question, about: about, selected: selected, summaryOnly: summaryOnly,
                                    scope: scope, proposeSet: proposeSet, readOnce: readOnce, id: id,
                                    now: now, conversationID: conversationID)
@@ -573,6 +599,7 @@ public final class AIModel {
     private func keepPartial() {
         guard !closed, var message = partial else { return }
         partial = nil
+        message.claims = AskClaims.match(message.text, items: turnSources)
         message.text += "\n\n" + Self.stoppedNote
         if turnEphemeral { ephemeralMessageIDs.insert(message.id) }
         messages.append(message)
@@ -593,6 +620,17 @@ public final class AIModel {
     private func finishThinking() {
         partial = nil
         turnID = nil
+        // A search cut short is offered again.
+        if let searching {
+            self.searching = nil
+            if let index = messages.firstIndex(where: { $0.id == searching }) {
+                messages[index].webSearch?.status = .pending
+                Task { [weak self] in
+                    guard let self, !self.closed else { return }
+                    await self.persistMessages()
+                }
+            }
+        }
         currentTask?.cancel()
         currentTask = nil
         if phase == .thinking { phase = .ready }
@@ -675,6 +713,7 @@ public final class AIModel {
                             context[module] = items
                             ephemeral = ephemeral || items.contains { $0.isEphemeral == true }
                             turnEphemeral = ephemeral
+                            turnSources = sources
                             await recordRead(for: module, items: items, at: now)
                         }
                     }
@@ -699,6 +738,11 @@ public final class AIModel {
             }
             guard turnID == id, !Task.isCancelled else { return }
             turnEphemeral = ephemeral
+            if reply.answer == Self.tooSlow {
+                // Offers the same question again.
+                failedRead = PermissionRequest(module: about?.module ?? .tasks, question: question, about: about,
+                                               summaryOnly: summaryOnly, conversationID: conversationID)
+            }
             // Out of time with words already shown: they stay.
             if reply.answer == Self.tooSlow, partial != nil {
                 keepPartial()
@@ -755,6 +799,12 @@ public final class AIModel {
                 choicePrompt: allowedChoices.isEmpty ? nil : reply.choicePrompt,
                 plan: plan, brief: reply.brief
             )
+            let plain = allowedProposal == nil && plan == nil && allowedChoices.isEmpty && reply.brief == nil
+            // A claim names the thing it came from; with none, the words are Ask's own.
+            if plain, reply.answer != Self.tooSlow, !sources.isEmpty || (scope.modules.isEmpty && scope.denial == nil
+                && selected == nil && reply.missingPermission == nil) {
+                message.claims = AskClaims.match(AIAnswerCleaner.clean(reply.answer), items: sources)
+            }
             if !allowedChoices.isEmpty {
                 let safe = pending.map { $0.filter(allowed).map(reviewed) }
                 guard !safe.contains(where: \.isEmpty) else {
@@ -769,6 +819,59 @@ public final class AIModel {
                 await appendMessage(AIMessage(role: .assistant, text: "Also for your review:", date: now,
                                               conversationID: conversationID, proposal: proposal), ephemeral: ephemeral)
             }
+        } catch {
+            guard turnID == id, !Task.isCancelled else { return }
+            keepPartial()
+            notice = "Ask Totality couldn't finish answering on this iPhone. Nothing was sent or changed."
+        }
+    }
+
+    /// The attached words are material and no more: no module is read for them, no search is offered, and
+    /// whatever the model says back is only words, never a card that does something.
+    private func answerAttached(_ attached: [AskAttachment], question: String, about: AIAskContext?, id: UUID,
+                                now: Date, conversationID: UUID?) async {
+        var material = attached
+        // What the sheet was opened about, only if Ask may already read that part of the app.
+        if let about, about.isItem, let grant = grants[about.module], grant.read, let bridge {
+            let access = AIReadAccess(grant: grant, mailGrant: grants[.mail], question: question)
+            if let item = try? await bridge.fetchItem(about, access: access), item.id == about.id {
+                material.append(.make(module: about.module, title: item.title, text: item.body,
+                                      isEphemeral: item.isEphemeral == true || about.isEphemeral))
+            }
+        }
+        guard turnID == id, !Task.isCancelled else { return }
+        let (item, cut) = AskAttachment.material(material.filter { $0.problem == nil })
+        let ephemeral = about?.isEphemeral == true || item.isEphemeral == true
+        turnEphemeral = ephemeral
+        await appendActivity(AIActivityEntry(
+            date: now, moduleName: grants[item.module]?.name ?? item.module.rawValue.capitalized, module: item.module,
+            kind: .read, what: "Read what you attached", result: "This question only"
+        ))
+        guard turnID == id, !Task.isCancelled else { return }
+        do {
+            let engine = self.engine
+            let reply = try await Self.withinTimeLimit {
+                if let local = engine as? LocalOpenModelEngine {
+                    return try await local.answerInScope(question: question, about: item, grantedRead: [item.module],
+                                                         grantedPropose: [], context: [:], now: now)
+                }
+                return try await engine.answer(question: question, about: item, grantedRead: [item.module],
+                                               grantedPropose: [], context: [:], now: now)
+            }
+            guard turnID == id, !Task.isCancelled else { return }
+            var answer = reply?.answer ?? Self.tooSlow
+            if reply == nil {
+                failedRead = PermissionRequest(module: item.module, question: question, about: about,
+                                               summaryOnly: false, conversationID: conversationID, attached: attached)
+                if partial != nil {
+                    keepPartial()
+                    return
+                }
+            } else if cut, !answer.contains("only use part") {
+                answer += "\n\nI could only use part of the available material."
+            }
+            await appendMessage(AIMessage(id: partial?.id ?? UUID(), role: .assistant, text: answer, date: now,
+                                          conversationID: conversationID), ephemeral: ephemeral)
         } catch {
             guard turnID == id, !Task.isCancelled else { return }
             keepPartial()
@@ -1114,6 +1217,7 @@ public final class AIModel {
         search.status = .searched
         search.problem = nil
         messages[index].webSearch = search
+        searching = messageID
         let question = search.question
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1143,6 +1247,7 @@ public final class AIModel {
             ))
             guard active() else { return }
             guard !results.isEmpty else {
+                searching = nil
                 await appendMessage(AIMessage(role: .assistant, text: "The search found nothing for “\(query)”.", date: now,
                                               conversationID: conversation), ephemeral: false)
                 return
@@ -1151,12 +1256,18 @@ public final class AIModel {
             let reply = try await engine.answer(question: question, about: nil, grantedRead: [.web], grantedPropose: [],
                                                 context: [.web: results], now: now)
             guard active() else { return }
-            await appendMessage(AIMessage(role: .assistant, text: reply.answer, date: now, conversationID: conversation,
-                                          sourcesRead: reply.readSummary), ephemeral: false)
+            searching = nil
+            var answer = AIMessage(role: .assistant, text: reply.answer, date: now, conversationID: conversation,
+                                   sourcesRead: reply.readSummary)
+            answer.claims = AskClaims.match(AIAnswerCleaner.clean(reply.answer), items: results)
+            await appendMessage(answer, ephemeral: false)
         } catch is CancellationError {
+            // Never left as searched with nothing to show.
+            if turnID == id { finishThinking() }
             return
         } catch {
             guard active() else { return }
+            searching = nil
             if let current = messages.firstIndex(where: { $0.id == messageID }) {
                 messages[current].webSearch?.status = .failed
                 messages[current].webSearch?.problem = error as? AIWebSearchProblem
@@ -1165,6 +1276,14 @@ public final class AIModel {
             }
             notice = error.localizedDescription
         }
+    }
+
+    /// After No, the words can be looked at again. Nothing is sent until Search.
+    func offerWebSearch(messageID: UUID) async {
+        guard let index = messages.firstIndex(where: { $0.id == messageID }),
+              messages[index].webSearch?.status == .cancelled else { return }
+        messages[index].webSearch?.status = .pending
+        await persistMessages()
     }
 
     public func cancelWebSearch(messageID: UUID) async {
@@ -1539,7 +1658,7 @@ public final class AIModel {
         if !ephemeral { await persistMessages() }
     }
 
-    private func persistMessages() async {
+    func persistMessages() async {
         try? await vault.saveMessages(messages.filter { !ephemeralMessageIDs.contains($0.id) })
     }
 
@@ -1557,7 +1676,7 @@ public final class AIModel {
         return bridge?.canOpen(hit, access: AIReadAccess(grant: grant, mailGrant: grants[.mail])) == true
     }
 
-    private func recordRead(for module: ModuleID, items: [AIContextItem], at date: Date) async {
+    func recordRead(for module: ModuleID, items: [AIContextItem], at date: Date) async {
         grants[module]?.lastUsed = date
         let name = grants[module]?.name ?? module.rawValue.capitalized
         let auditableItems = items.filter { $0.isEphemeral != true }

@@ -70,7 +70,7 @@ public struct AccountView: View {
                     #endif
                 }
             } else if model.phase == .loading {
-                ScrollView { LoadingCard("Account", status: "Loading your account").padding(Space.s4) }
+                ScrollView { PageShape(.list).padding(Space.s4) }
                     .background(Backdrop())
                     .sheetHeader("Account", onClose: onClose)
             } else {

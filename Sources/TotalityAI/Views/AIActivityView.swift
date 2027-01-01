@@ -120,7 +120,7 @@ public struct AIActivityView: View {
                             }
                         }
                     } else {
-                        LoadingCard("Activity", status: "Loading entries")
+                        PageShape(.list)
                     }
 
                     if hasActivity {
@@ -149,7 +149,10 @@ public struct AIActivityView: View {
         }
         .savesFile(isPresented: $exporting, export.map { SavedFile(contentsOf: $0.url) }, named: "Ask Totality Activity",
                    type: .plainText, onDone: { export = nil })
-        .alert("Couldn’t export activity", isPresented: $exportFailed) {}
+        .alert("Couldn’t export activity", isPresented: $exportFailed) {
+            Button("Try again") { preparingExport = true }
+            Button("OK", role: .cancel) {}
+        }
     }
 
     private func loadPage(refresh: Bool = false) async {

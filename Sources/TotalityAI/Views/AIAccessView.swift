@@ -22,6 +22,37 @@ public struct AIAccessView: View {
         ("Weather & News", [(.weather, .read), (.news, .read)]),
     ]
 
+    #if DEBUG
+    /// Made-up grants for a picture. They're only drawn; nothing here reaches the real ones.
+    @MainActor static var sampleGrants: [ModuleID: AIAccessGrant]?
+
+    @MainActor static func useSampleGrants(_ on: Bool) {
+        guard on else { sampleGrants = nil; return }
+        let modes: [(ModuleID, String, AIAccessMode)] = [
+            (.calendar, "Calendar", .act), (.messages, "Messages", .read), (.mail, "Mail", .off),
+            (.tasks, "Tasks", .act), (.reader, "Reader", .read), (.photos, "Photos", .off),
+        ]
+        sampleGrants = Dictionary(uniqueKeysWithValues: modes.map { module, name, mode in
+            (module, AIAccessGrant(module: module, name: name, read: mode != .off, propose: mode == .act))
+        })
+    }
+    #endif
+
+    private var isSample: Bool {
+        #if DEBUG
+        Self.sampleGrants != nil
+        #else
+        false
+        #endif
+    }
+
+    private var grants: [ModuleID: AIAccessGrant] {
+        #if DEBUG
+        if let sample = Self.sampleGrants { return sample }
+        #endif
+        return model.grants
+    }
+
     public init(model: AIModel, onDone: @escaping () -> Void) {
         self.model = model
         self.onDone = onDone
@@ -157,7 +188,7 @@ public struct AIAccessView: View {
     /// Two or three modules under one switch. Opening it shows Off, Read and Act for each.
     @ViewBuilder private func groupRow(_ name: String, _ modules: [(ModuleID, AIAccessMode)]) -> some View {
         let theme = Theme.current
-        let grants = modules.compactMap { model.grants[$0.0] }
+        let grants = modules.compactMap { self.grants[$0.0] }
         let isOn = grants.contains(where: \.isAnyGranted)
         let isOpen = expanded.contains(name)
         VStack(alignment: .leading, spacing: Space.s3) {
@@ -184,6 +215,7 @@ public struct AIAccessView: View {
                 Toggle(isOn: Binding(
                     get: { isOn },
                     set: { on in
+                        guard !isSample else { return }
                         Task { for (module, mode) in modules { await model.setAccessMode(module, to: on ? mode : .off) } }
                     }
                 )) { EmptyView() }
@@ -208,10 +240,10 @@ public struct AIAccessView: View {
             return switch first.mode {
             case .off: "Off"
             case .read: "Read"
-            case .act: "Read & propose"
+            case .act: AIAccessMode.act.title
             }
         }
-        return grants.map { "\($0.name): \($0.mode.rawValue)" }.joined(separator: " · ")
+        return grants.map { "\($0.name): \($0.mode.title)" }.joined(separator: " · ")
     }
 
     @ViewBuilder private func grantRow<Extra: View>(_ grant: AIAccessGrant, isCard: Bool = true, @ViewBuilder extra: () -> Extra) -> some View {
@@ -228,11 +260,14 @@ public struct AIAccessView: View {
             FilterPills(
                 grant.supportsPropose ? AIAccessMode.allCases : [.off, .read],
                 selection: Binding(
-                    get: { model.grants[grant.module]?.mode ?? .off },
-                    set: { mode in Task { await model.setAccessMode(grant.module, to: mode) } }
+                    get: { grants[grant.module]?.mode ?? .off },
+                    set: { mode in
+                        guard !isSample else { return }
+                        Task { await model.setAccessMode(grant.module, to: mode) }
+                    }
                 ),
                 wraps: true
-            ) { $0.rawValue }
+            ) { $0.title }
             .accessibilityLabel("\(grant.name) access")
             .disabled(model.isSavingAccess || model.accessSaveFailed)
 

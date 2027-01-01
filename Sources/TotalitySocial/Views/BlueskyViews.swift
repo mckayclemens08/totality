@@ -40,7 +40,7 @@ struct BlueskyProfileView: View {
                         }
                     }
                 } else if loading {
-                    LoadingCard("Social", status: "Loading profile…")
+                    PageShape(.cards)
                 } else {
                     ProblemView(systemImage: "exclamationmark.triangle", title: "This profile didn't load",
                                 detail: problem ?? "Bluesky didn't answer. Try again in a moment.") {

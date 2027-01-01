@@ -6,12 +6,62 @@ import TotalityCore
 extension AIHomeView {
     @MainActor static var sampleThread: [AIMessage]?
 
+    @MainActor static var samplePage: String?
+    @MainActor static var sampleThreads: [AskThread]?
+    @MainActor static var sampleSuggestions: [AskSuggestion]?
+
     @MainActor public static func useDebugSample(page: String?, now: Date = Date()) {
+        samplePage = page
+        AIAccessView.useSampleGrants(page == "askaccess")
+        let entry = page == "ask" || page == "dictate" || page == "askaccess"
+        sampleThreads = entry ? [
+            AskThread(conversation: UUID(uuidString: "00000000-0000-0000-0000-000000000001"),
+                      title: "Which layers for 18 degrees?", date: now.addingTimeInterval(-86_400)),
+            AskThread(conversation: UUID(uuidString: "00000000-0000-0000-0000-000000000002"),
+                      title: "Dentist before noon", date: now.addingTimeInterval(-3 * 86_400)),
+        ] : nil
+        sampleSuggestions = entry ? [
+            AskSuggestion(title: "What’s my day?", question: "What’s my day?", module: .calendar),
+            AskSuggestion(title: "Reply to Dana", question: "Reply to Dana", module: .messages),
+            AskSuggestion(title: "Find the permit", question: "Find the permit", module: .reader),
+        ] : nil
         sampleThread = switch page {
+        case "ask-on": sampleOn()
+        case "ask-day": sampleDay(now: now)
+        case "ask-here": sampleHere()
+        case "m-grant": [AIMessage(role: .user, text: "When do we leave for the trailhead?")]
         case "ask-do": sampleDo(now: now)
         case "ask-all": sampleAll(now: now)
         default: nil
         }
+    }
+
+    private static func sampleOn() -> [AIMessage] {
+        var answer = AIMessage(role: .assistant, text: "At least 200 feet from lakes, streams and trails.")
+        answer.claims = [AskClaim(text: answer.text, source: .init(module: .reader, title: "Backcountry permit", hit: nil))]
+        let choices = ["Where", "Which tent"].map {
+            AIProposedAction(kind: .saveReaderNote, module: .reader, title: $0, body: $0)
+        }
+        return [AIMessage(role: .user, text: "How far from the lake do we have to camp?"), answer,
+                AIMessage(role: .user, text: "And if it’s windy?"),
+                AIMessage(role: .assistant, text: "Do you mean where to camp, or which tent?", choices: choices)]
+    }
+
+    private static func sampleDay(now: Date) -> [AIMessage] {
+        let brief = AIBrief(date: now, rows: [
+            .init(time: "10:00", text: "Dentist", module: .calendar),
+            .init(time: "7:00", text: "Dinner with Priya", module: .calendar),
+            .init(time: "Today", text: "Print permit", module: .tasks),
+            .init(time: "Today", text: "Fuel canister", module: .tasks),
+            .init(time: "Today", text: "Charge headlamp", module: .tasks),
+            .init(time: "Weather", text: "41°, snow at 4 PM", module: .weather),
+        ], note: nil)
+        return [AIMessage(role: .user, text: "What’s my day?"), AIMessage(role: .assistant, text: "Your day:", brief: brief)]
+    }
+
+    private static func sampleHere() -> [AIMessage] {
+        [AIMessage(role: .assistant, text: "That one needs the web.",
+                   webSearch: AIWebSearch(query: "uinta wilderness fire order", question: "Is there a fire order?"))]
     }
 
     private static func card(_ proposal: AIProposedAction) -> AIMessage {
