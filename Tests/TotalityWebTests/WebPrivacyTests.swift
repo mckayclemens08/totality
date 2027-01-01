@@ -236,4 +236,17 @@ struct WebPrivacyTests {
         #expect(try await vault.bookmarks().isEmpty)
         #expect(model.removing.isEmpty)
     }
+
+    @Test("A second deletion keeps the first one's Undo")
+    func removingTwice() async throws {
+        let (model, vault) = try await loaded()
+        await model.addBookmark(title: "Food", url: food)
+        await model.addBookmark(title: "Trams", url: trams)
+        await model.removeWithUndo([try #require(model.bookmark(for: food))])
+        await model.removeWithUndo([try #require(model.bookmark(for: trams))])
+        #expect(model.bookmarks.isEmpty)
+        #expect(try await vault.bookmarks().count == 2, "nothing is gone while the bar is up")
+        model.undoRemoval()
+        #expect(model.bookmarks.count == 2)
+    }
 }

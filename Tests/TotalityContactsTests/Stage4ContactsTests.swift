@@ -201,6 +201,18 @@ extension Stage4ContactsTests {
         for _ in 0..<100 where model.justDeleted != nil { try await Task.sleep(for: .milliseconds(100)) }
         #expect(model.justDeleted == nil && model.live.isEmpty && model.deleted.count == 1)
     }
+
+    @MainActor @Test func aSecondDeletionKeepsTheFirstOnesUndo() async throws {
+        let (model, _) = try makeModel()
+        await model.load()
+        let leo = try #require(await model.save(ContactCard(givenName: "Leo"), over: nil))
+        let mia = try #require(await model.save(ContactCard(givenName: "Mia"), over: nil))
+        await model.delete(leo)
+        await model.delete(mia)
+        #expect(model.live.isEmpty)
+        await model.undoDelete()
+        #expect(model.live.count == 2)
+    }
 }
 
 extension Stage4ContactsTests {

@@ -734,10 +734,12 @@ public final class WebModel {
 
     /// Hides them now and deletes them once Undo has had its five seconds.
     public func removeWithUndo(_ doomed: [WebBookmark]) async {
-        await commitRemoval()
-        removing = doomed
+        // A second deletion while the bar is up joins it, so one Undo puts all of them back.
+        removal?.cancel()
+        removing += doomed.filter { bookmark in !removing.contains { $0.id == bookmark.id } }
+        let seconds = NoticeDuration.undo
         removal = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(NoticeDuration.undo))
+            try? await Task.sleep(for: .seconds(seconds))
             if !Task.isCancelled { await self?.commitRemoval() }
         }
     }

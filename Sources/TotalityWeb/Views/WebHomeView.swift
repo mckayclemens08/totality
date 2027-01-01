@@ -15,7 +15,6 @@ public struct WebHomeView: View {
     @State private var editing = false
     @State private var showingTabs = false
     @State private var showingLibrary = false
-    @State private var bookmarkToRemove: WebBookmark?
     @State private var showingSettings = false
     @State private var showingDownloads = false
     @State private var finding = false
@@ -61,6 +60,14 @@ public struct WebHomeView: View {
         .background(Backdrop())
         .background(shortcuts)
         .overlay(alignment: .bottom) { noticeBar }
+        .overlay(alignment: .bottom) {
+            if !model.removing.isEmpty {
+                UndoBar(model.removing.count == 1 ? "Deleted “\(model.removing[0].displayTitle)”" : "Deleted \(model.removing.count) bookmarks") {
+                    model.undoRemoval()
+                }
+                .padding(Space.s4)
+            }
+        }
         .task(id: model.notice) {
             guard model.notice != nil else { return }
             try? await Task.sleep(for: .seconds(3))
@@ -83,18 +90,6 @@ public struct WebHomeView: View {
             showAddress()
         }
         .modifier(WebPageAlerts(page: page))
-        .confirmationDialog(
-            bookmarkToRemove.map { "Remove bookmark “\($0.displayTitle)”?" } ?? "",
-            isPresented: Binding(
-                get: { bookmarkToRemove != nil },
-                set: { if !$0 { bookmarkToRemove = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: bookmarkToRemove
-        ) { bookmark in
-            Button("Remove bookmark", role: .destructive) { Task { await model.remove(bookmark) } }
-            Button("Cancel", role: .cancel) {}
-        }
         .task(id: model.requestedPanel) {
             switch model.requestedPanel {
             case .tabs: showingTabs = true
@@ -583,7 +578,7 @@ public struct WebHomeView: View {
         }
         if let saved = model.bookmark(for: url) {
             Button("Remove bookmark", systemImage: "bookmark.slash", role: .destructive) {
-                bookmarkToRemove = saved
+                Task { await model.removeWithUndo([saved]) }
             }
         } else {
             Button("Add bookmark", systemImage: "bookmark") {

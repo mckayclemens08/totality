@@ -15,7 +15,6 @@ struct ContactCardView: View {
     @State private var addingTask = false
     @State private var merging = false
     @State private var linking = false
-    @State private var confirmDelete = false
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -41,16 +40,6 @@ struct ContactCardView: View {
                         }
                         .sheet(isPresented: $linking) {
                             LinkSheet(model: model, card: card) { linking = false }
-                        }
-                        .confirmationDialog("Delete \(card.shownName)?", isPresented: $confirmDelete, titleVisibility: .visible) {
-                            Button("Delete", role: .destructive) {
-                                Task {
-                                    await model.delete(card)
-                                    onClose()
-                                }
-                            }
-                        } message: {
-                            Text("It stays in Recently deleted for 30 days, on every device.")
                         }
                 } else {
                     ContactsMessage(systemImage: "person.crop.circle.badge.questionmark", title: "This card is gone", detail: "It may have been deleted on another device.")
@@ -92,7 +81,13 @@ struct ContactCardView: View {
                 Text(footer(card))
             }
             Button("Merge with…", systemImage: "arrow.triangle.merge") { merging = true }
-            Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }
+            // At once: the list offers Undo, and the card waits in Recently deleted.
+            Button("Delete", systemImage: "trash", role: .destructive) {
+                Task {
+                    await model.delete(card)
+                    onClose()
+                }
+            }
         }
     }
 

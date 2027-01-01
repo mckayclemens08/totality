@@ -38,7 +38,7 @@ public struct ContactsHomeView: View {
         .background(Backdrop())
         .overlay(alignment: .bottom) {
             if let gone = model.justDeleted {
-                UndoBar("Deleted \(gone.card.shownName)", until: gone.until) { Task { await model.undoDelete() } }
+                UndoBar(gone.earlier.isEmpty ? "Deleted \(gone.card.shownName)" : "Deleted \(gone.earlier.count + 1) contacts", until: gone.until) { Task { await model.undoDelete() } }
                     .padding(Space.s4)
                     .transition(.opacity)
             }
