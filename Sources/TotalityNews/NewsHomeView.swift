@@ -77,7 +77,7 @@ public struct NewsHomeView: View {
         .background(Backdrop().ignoresSafeArea())
         // While a story is read the app's bar makes way for Listen.
         .hidesModuleBar(model.reading != nil)
-        .edgeSwipeBack(model.reading == nil && model.page == .today ? onClose : nil)
+        .edgeSwipeBack(model.reading == nil && model.page == .today ? onClose : nil, closesModule: true)
         .onHomeShortcut(.savedNews) { show(.saved) }
         .onHomeShortcut(.searchNews) { show(.search) }
         .foregroundStyle(theme.textPrimary.color)

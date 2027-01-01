@@ -29,7 +29,7 @@ public struct HealthHomeView: View {
             content
         }
         .background(Backdrop())
-        .edgeSwipeBack(onClose)
+        .edgeSwipeBack(onClose, closesModule: true)
         .onHomeShortcut(.addFood, ready: model.phase == .ready) {
             model.tab = .food
             model.foodDate = Date()

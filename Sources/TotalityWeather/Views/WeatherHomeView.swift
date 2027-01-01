@@ -38,7 +38,7 @@ public struct WeatherHomeView: View {
             content
         }
         .background(Backdrop())
-        .edgeSwipeBack(onClose)
+        .edgeSwipeBack(onClose, closesModule: true)
         .onHomeShortcut(.addPlace, ready: model.phase == .ready) { showsPlaces = true }
         .task {
             if model.phase == .loading, model.debugState != "loading" { await model.load() }

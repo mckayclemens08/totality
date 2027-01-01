@@ -47,7 +47,7 @@ public struct WebHomeView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // A page has the browser's own swipe back through its history, so this is only for the rest.
-            .edgeSwipeBack(page == nil ? onClose : nil)
+            .edgeSwipeBack(page == nil ? onClose : nil, closesModule: true)
             if let page, let url = page.leaving { leavingCard(page, url) }
             if finding { findBar }
             if model.isFromLink, let onClose {

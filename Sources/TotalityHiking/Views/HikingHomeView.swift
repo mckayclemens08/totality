@@ -64,7 +64,7 @@ public struct HikingHomeView: View {
                     content
                 }
                 .background(Backdrop())
-                .edgeSwipeBack(onClose)
+                .edgeSwipeBack(onClose, closesModule: true)
             }
         }
         .onHomeShortcut(.findTrails, ready: model.phase == .ready) {

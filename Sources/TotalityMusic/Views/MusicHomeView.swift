@@ -202,7 +202,7 @@ public struct MusicHomeView: View {
                 Text(model.notice ?? "")
             }
         }
-        .edgeSwipeBack(backAction)
+        .edgeSwipeBack(backAction, closesModule: page == .front)
         #if DEBUG
         .onChange(of: model.debugRoute, initial: true) { _, route in openSample(route) }
         #endif

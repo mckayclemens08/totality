@@ -6,6 +6,9 @@ import TotalityUI
 struct PostDetailView: View {
     let model: SocialModel
     let id: UUID
+    /// Goes back one page. The system's own dismiss does nothing for a post that opened with Social, as a
+    /// tap on Home's tile does.
+    let onBack: () -> Void
     let open: (SocialHomeView.Route) -> Void
     var loadedOnly = false
     var shared: SharedContentLink.Shared? = nil
@@ -21,7 +24,8 @@ struct PostDetailView: View {
         let active: Bool
         let attempt: Int
     }
-    @Environment(\.dismiss) private var dismiss
+    /// Leaves once, however many things say the post is gone.
+    @State private var left = false
     @State private var comments: [SocialComment] = []
     @State private var commentsProblem: String?
     @State private var draft = ""
@@ -39,6 +43,12 @@ struct PostDetailView: View {
     @State private var screen = UUID()
     @AppStorage(LikeCountsPreference.key) private var hideEverywhere = false
 
+    private func leave() {
+        guard !left else { return }
+        left = true
+        onBack()
+    }
+
     var body: some View {
         let revision = shared == nil ? [] : sharedRevision()
         let load = SharedLoad(revision: revision ?? [], active: revision != nil && scenePhase == .active, attempt: sharedAttempt)
@@ -52,22 +62,22 @@ struct PostDetailView: View {
             } else {
                 page(post, sharedIsReady: sharedIsReady)
                     .pageHeader(onBack: nil) {
-                        PageBar(onBack: { dismiss() }) {
+                        PageBar(onBack: { leave() }) {
                             PageBarTitle(post?.isArticle == true ? "" : "Post")
                         } trailing: {
                             if let post {
                                 if let url = post.publicArticleURL {
                                     HeaderMenu("Share", systemImage: "square.and.arrow.up") { ShareMenuItems(link: url) }
                                 }
-                                PostMoreMenu(model: model, post: post, onGone: { dismiss() })
+                                PostMoreMenu(model: model, post: post, onGone: { leave() })
                             }
                         }
                     }
             }
         }
-        .onChange(of: model.deletedPostIDs.contains(id)) { _, gone in if gone { dismiss() } }
+        .onChange(of: model.deletedPostIDs.contains(id)) { _, gone in if gone { leave() } }
         .onChange(of: model.isWaitingPost(id)) { wasWaiting, waiting in
-            if wasWaiting && !waiting && model.post(id) == nil { dismiss() }
+            if wasWaiting && !waiting && model.post(id) == nil { leave() }
         }
         .task(id: load) {
             guard let shared else { return }
@@ -129,7 +139,7 @@ struct PostDetailView: View {
                             commentList(post)
                         } else {
                             openedCard(post)
-                                .modifier(PostHold(model: model, post: post, onGone: { dismiss() }))
+                                .modifier(PostHold(model: model, post: post, onGone: { leave() }))
                             if sending || !comments.isEmpty || !model.waitingComments(on: post.id).isEmpty || commentsProblem != nil {
                                 VStack(alignment: .leading, spacing: Space.s3) { commentList(post) }
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -203,7 +213,7 @@ struct PostDetailView: View {
             HStack(spacing: Space.s2) {
                 authorLink(post, forArticle: false)
                 Spacer(minLength: 0)
-                PostMoreMenu(model: model, post: post, bare: true, onGone: { dismiss() })
+                PostMoreMenu(model: model, post: post, bare: true, onGone: { leave() })
             }
             .padding(.leading, Space.s4)
             .padding(.trailing, Space.s2)
@@ -530,9 +540,9 @@ struct PostDetailView: View {
             .ignoresSafeArea()
             .overlay(alignment: .top) {
                 HStack(spacing: Space.s2) {
-                    OnPhotoButton(title: "Back", systemImage: "chevron.left") { dismiss() }
+                    OnPhotoButton(title: "Back", systemImage: "chevron.left") { leave() }
                     Spacer()
-                    PostMoreMenu(model: model, post: post, onPhoto: true, onGone: { dismiss() })
+                    PostMoreMenu(model: model, post: post, onPhoto: true, onGone: { leave() })
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)

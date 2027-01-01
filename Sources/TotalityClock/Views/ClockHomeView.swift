@@ -5,6 +5,7 @@ import TotalityUI
 /// The Clock: one page of alarms, timers, focus, cities, bedtime and the stopwatch, with its editors.
 public struct ClockHomeView: View {
     private let model: ClockModel
+    private let onClose: (() -> Void)?
     @State private var sheet: ClockSheet?
     @State private var row: ClockModel.RowRequest?
     @State private var section: ClockModel.Tab?
@@ -13,6 +14,7 @@ public struct ClockHomeView: View {
 
     public init(model: ClockModel, onClose: (() -> Void)? = nil) {
         self.model = model
+        self.onClose = onClose
     }
 
     public var body: some View {
@@ -25,6 +27,7 @@ public struct ClockHomeView: View {
             }
         }
         .background(Backdrop())
+        .edgeSwipeBack(showsStopwatch ? { showsStopwatch = false } : onClose, closesModule: !showsStopwatch)
         .task { if model.phase == .loading { await model.load() } }
         .task(id: model.focus.session.endsAt) {
             model.refreshFocus()

@@ -42,7 +42,7 @@ public struct CalendarHomeView: View {
         return NavigationStack(path: $path) {
             content
                 .background(Backdrop())
-                .edgeSwipeBack(onClose)
+                .edgeSwipeBack(onClose, closesModule: true)
                 .clearsBottomBar()
                 .navigationDestination(for: CalendarEntry.self) { entry in
                     EventDetailView(entry: entry, model: model, onOpen: onOpen) { path.removeAll() }

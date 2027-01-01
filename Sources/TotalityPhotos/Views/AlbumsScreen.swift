@@ -89,9 +89,10 @@ struct AlbumCard: View {
 struct ScopeScreen: View {
     let model: PhotosModel
     let scope: PhotosModel.Scope
+    /// The system's own dismiss does nothing for an album that opened with Photos, as one from Home's search does.
+    let onBack: () -> Void
     let onOpen: (PhotoItem) -> Void
     let onAlbumDeleted: () -> Void
-    @Environment(\.dismiss) private var dismiss
     @State private var renaming = false
     @State private var newName = ""
     @State private var confirmingDelete = false
@@ -118,8 +119,8 @@ struct ScopeScreen: View {
             }
         }
         .background(Backdrop())
-        .pageHeader(onBack: { dismiss() }) {
-            PageBar(onBack: { dismiss() }) {
+        .pageHeader(onBack: onBack) {
+            PageBar(onBack: onBack) {
                 PageBarTitle(model.title(of: scope), detail: countLine)
             } trailing: {
             if case .album(let id) = scope, let album = model.album(id) {

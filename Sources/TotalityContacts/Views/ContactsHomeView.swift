@@ -44,7 +44,7 @@ public struct ContactsHomeView: View {
             }
         }
         .motion(Motion.snappy, value: model.justDeleted)
-        .edgeSwipeBack(onClose)
+        .edgeSwipeBack(onClose, closesModule: true)
         .onHomeShortcut(.addPerson, ready: model.phase == .ready) { editing = ContactEditing(card: nil) }
         .task {
             #if DEBUG

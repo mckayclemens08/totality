@@ -1,5 +1,46 @@
 import SwiftUI
 
+/// The swipe that closes a module, which the module's front page makes and the module follows. Only the
+/// front page has it: laid over every page, it took a chat's Back swipe and the tap on its title.
+@MainActor @Observable
+final class ModuleDrag {
+    enum Kind { case none, edge, pullHeader }
+
+    private(set) var offset: CGSize = .zero
+    private(set) var kind: Kind = .none
+    @ObservationIgnored var close: () -> Void = {}
+
+    func moved(_ translation: CGSize, _ kind: Kind) {
+        if self.kind == .none {
+            let across = translation.width > abs(translation.height)
+            let down = translation.height > abs(translation.width)
+            guard kind == .edge ? across : down else { return }
+            self.kind = kind
+        }
+        guard self.kind == kind else { return }
+        offset = translation
+    }
+
+    func ended(_ translation: CGSize, predicted: CGSize, _ kind: Kind) {
+        guard self.kind == kind else { return }
+        let far = kind == .edge ? translation.width > 120 || predicted.width > 180
+            : translation.height > 110 || predicted.height > 240
+        if far { close() } else { settle() }
+    }
+
+    func settle() {
+        withMotion(Motion.snappy) {
+            offset = .zero
+            kind = .none
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// The open module this page is in, for its front page to close by a swipe.
+    @Entry var moduleDrag: ModuleDrag?
+}
+
 /// Tile-to-module opening and interactive dismiss transition drawn over a living Home
 /// (Rulings B1, B2, B3, B4, GAP-65). Never uses Apple's zoom transition and never takes snapshots.
 /// Supports:
@@ -15,12 +56,10 @@ public struct ModuleOpenContainer<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = false
     @State private var closing = false
-    @State private var dragOffset: CGSize = .zero
-    @State private var dragKind: DragKind = .none
+    @State private var drag = ModuleDrag()
 
-    private enum DragKind {
-        case none, edge, pullHeader
-    }
+    private var dragOffset: CGSize { drag.offset }
+    private var dragKind: ModuleDrag.Kind { drag.kind }
 
     public init(
         sourceRect: CGRect?,
@@ -86,6 +125,7 @@ public struct ModuleOpenContainer<Content: View>: View {
             }()
 
             content()
+                .environment(\.moduleDrag, drag)
                 .frame(width: full.width, height: full.height)
                 .mask(alignment: .topLeading) {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -98,28 +138,8 @@ public struct ModuleOpenContainer<Content: View>: View {
                     y: dragKind == .pullHeader ? max(0, dragOffset.height) * 0.8 : 0
                 )
                 .opacity(reduceMotion ? Double(openProgress) : (openProgress > 0 ? 1 : 0.35))
-                .overlay(alignment: .leading) {
-                    // Left-edge swipe-back gesture strip (Ruling B2).
-                    #if os(iOS)
-                    Color.clear
-                        .frame(width: Space.s5)
-                        .contentShape(Rectangle())
-                        .gesture(edgeDragGesture(width: full.width))
-                        .accessibilityHidden(true)
-                    #endif
-                }
-                .overlay(alignment: .top) {
-                    // Title bar pull-down strip for dismissing without blocking pull-to-refresh in the scroll body.
-                    #if os(iOS)
-                    Color.clear
-                        .frame(height: Metric.headerButton)
-                        .padding(.horizontal, Metric.headerButton + Space.s4)
-                        .contentShape(Rectangle())
-                        .gesture(headerPullGesture)
-                        .accessibilityHidden(true)
-                    #endif
-                }
                 .onAppear {
+                    drag.close = finishDismiss
                     withMotion(Motion.smooth) {
                         appeared = true
                     }
@@ -127,54 +147,9 @@ public struct ModuleOpenContainer<Content: View>: View {
         }
     }
 
-    private func edgeDragGesture(width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: Space.s2, coordinateSpace: .global)
-            .onChanged { value in
-                guard value.translation.width > abs(value.translation.height) || dragKind == .edge else { return }
-                dragKind = .edge
-                dragOffset = value.translation
-            }
-            .onEnded { value in
-                let dx = value.translation.width
-                let predicted = value.predictedEndTranslation.width
-                if dx > 120 || predicted > width * 0.45 {
-                    finishDismiss()
-                } else {
-                    withMotion(Motion.snappy) {
-                        dragOffset = .zero
-                        dragKind = .none
-                    }
-                }
-            }
-    }
-
-    private var headerPullGesture: some Gesture {
-        DragGesture(minimumDistance: Space.s3, coordinateSpace: .global)
-            .onChanged { value in
-                guard value.translation.height > abs(value.translation.width) || dragKind == .pullHeader else { return }
-                dragKind = .pullHeader
-                dragOffset = value.translation
-            }
-            .onEnded { value in
-                let dy = value.translation.height
-                let predicted = value.predictedEndTranslation.height
-                if dy > 110 || predicted > 240 {
-                    finishDismiss()
-                } else {
-                    withMotion(Motion.snappy) {
-                        dragOffset = .zero
-                        dragKind = .none
-                    }
-                }
-            }
-    }
-
     private func finishDismiss() {
         closing = true
-        withMotion(Motion.snappy) {
-            dragOffset = .zero
-            dragKind = .none
-        }
+        drag.settle()
         let delay = reduceMotion ? 0.18 : 0.28
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(delay))

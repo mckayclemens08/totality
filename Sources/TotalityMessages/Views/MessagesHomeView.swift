@@ -76,7 +76,7 @@ public struct MessagesHomeView: View {
                 content
             }
                 .background(Backdrop())
-                .edgeSwipeBack(onClose)
+                .edgeSwipeBack(onClose, closesModule: true)
                 .clearsBottomBar()
                 .navigationTitle("Messages")
                 #if os(iOS)

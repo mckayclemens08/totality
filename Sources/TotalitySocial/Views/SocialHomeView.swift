@@ -59,22 +59,22 @@ public struct SocialHomeView: View {
             .noticeBanner($model.notice)
             .modifier(SocialUndo(model: model))
             // Swiping in from the left edge goes back to the app's home, as in every other module.
-            .edgeSwipeBack(onClose)
+            .edgeSwipeBack(onClose, closesModule: true)
             .clearsBottomBar()
             .navigationDestination(for: Route.self) { route in
                 Group {
                     switch route {
-                    case .post(let id): PostDetailView(model: model, id: id, open: open)
+                    case .post(let id): PostDetailView(model: model, id: id, onBack: back, open: open)
                             .edgeSwipeBack(back)
-                    case .searchPost(let id): PostDetailView(model: model, id: id, open: open, loadedOnly: true)
+                    case .searchPost(let id): PostDetailView(model: model, id: id, onBack: back, open: open, loadedOnly: true)
                             .edgeSwipeBack(back)
                     case .publicPost(let id):
                         let ref = ContentRef(module: .social, kind: .post, id: id, keyRef: .plain, preview: .init(title: ""))
-                        PostDetailView(model: model, id: id, open: open, shared: .init(ref: ref, author: nil),
+                        PostDetailView(model: model, id: id, onBack: back, open: open, shared: .init(ref: ref, author: nil),
                                        sharedRevision: sharedRevision, publicLinkOnly: true)
                             .edgeSwipeBack(back)
                     case .sharedPost(let shared):
-                        PostDetailView(model: model, id: shared.ref.id, open: open, shared: shared, sharedRevision: sharedRevision)
+                        PostDetailView(model: model, id: shared.ref.id, onBack: back, open: open, shared: shared, sharedRevision: sharedRevision)
                             .edgeSwipeBack(back)
                     case .findPeople: PeopleSearchView(model: model, onBack: back, open: open)
                             .edgeSwipeBack(back)

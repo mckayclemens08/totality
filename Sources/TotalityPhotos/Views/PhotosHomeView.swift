@@ -82,7 +82,7 @@ public struct PhotosHomeView: View {
             }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(Backdrop())
-                .edgeSwipeBack(backAction)
+                .edgeSwipeBack(backAction, closesModule: !searching && tab != .albums)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if let selection {
                         SelectionBar(
@@ -118,7 +118,7 @@ public struct PhotosHomeView: View {
                 .toolbar(.hidden, for: .navigationBar)
                 #endif
                 .navigationDestination(for: PhotosModel.Scope.self) { scope in
-                    ScopeScreen(model: model, scope: scope) { open($0, in: scope) } onAlbumDeleted: { path.removeAll() }
+                    ScopeScreen(model: model, scope: scope, onBack: { if !path.isEmpty { path.removeLast() } }) { open($0, in: scope) } onAlbumDeleted: { path.removeAll() }
                         .clearsBottomBar()
                 }
                 #if os(iOS)

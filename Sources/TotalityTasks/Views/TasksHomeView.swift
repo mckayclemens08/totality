@@ -123,7 +123,7 @@ public struct TasksHomeView: View {
             front
         }
         .background(Backdrop())
-        .edgeSwipeBack(backAction)
+        .edgeSwipeBack(backAction, closesModule: !showsLists && bucket == .today)
         .onHomeShortcut(.upcoming, ready: model.phase == .ready) { bucket = .upcoming }
         .overlay {
             if let id = openList {

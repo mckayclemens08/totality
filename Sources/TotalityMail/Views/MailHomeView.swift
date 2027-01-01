@@ -61,7 +61,7 @@ public struct MailHomeView: View {
                     content(isWide: isWide)
                 }
                     .background(Backdrop())
-                    .edgeSwipeBack(model.showsInboxControls ? onClose : { model.closeListPage() })
+                    .edgeSwipeBack(model.showsInboxControls ? onClose : { model.closeListPage() }, closesModule: model.showsInboxControls)
                     .clearsBottomBar()
                     .toolbar { if isWide { toolbar(isWide: isWide) } }
                     .navigationTitle(model.placeName)
