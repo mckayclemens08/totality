@@ -612,20 +612,22 @@ private struct FirstUseTile: View {
     }
 
     private func firstUse(for id: ModuleID, theme: Theme) -> (icon: String, color: Color, label: String) {
-        switch id {
-        case .messages: ("bubble.left", theme.blue.color, "Message someone")
-        case .tasks: ("checklist", theme.teal.color, "Add a task")
-        case .mail: ("envelope", theme.blue.color, "Your address is ready")
-        case .social: ("person.2", theme.clay.color, "Find people")
-        case .photos: ("photo.on.rectangle", theme.gold.color, "Add photos")
-        case .contacts: ("person.crop.circle", theme.plum.color, "Add a person")
-        case .weather: ("cloud.sun", theme.blue.color, "Add a place")
-        case .hiking: ("figure.hiking", theme.pine.color, "Find trails")
-        case .health: ("heart", theme.clay.color, "Set a goal")
-        case .player: ("music.note", theme.plum.color, "Add music")
-        case .news: ("newspaper", theme.pine.color, "Choose sources")
-        default: (module.systemImage, theme.textSecondary.color, "Open \(module.name)")
+        let label: String? = switch id {
+        case .messages: "Message someone"
+        case .tasks: "Add a task"
+        case .mail: "Your address is ready"
+        case .social: "Find people"
+        case .photos: "Add photos"
+        case .contacts: "Add a person"
+        case .weather: "Add a place"
+        case .hiking: "Find trails"
+        case .health: "Set a goal"
+        case .player: "Add music"
+        case .news: "Choose sources"
+        default: nil
         }
+        guard let label else { return (module.systemImage, theme.textSecondary.color, "Open \(module.name)") }
+        return (ModuleMark.icon(id), ModuleMark.color(id, theme), label)
     }
 }
 

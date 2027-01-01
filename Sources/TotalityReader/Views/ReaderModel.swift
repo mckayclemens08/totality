@@ -119,6 +119,9 @@ public final class ReaderModel {
     public var taskDraft: TaskDraft?
     /// A big file being imported, and how far it's got, for the progress bar.
     public private(set) var importing: ImportProgress?
+    /// Where imports show once the folder they're going into is left.
+    @ObservationIgnored var jobs = ProgressJobs.shared
+    @ObservationIgnored var importingFiles = Set<URL>()
     /// The journal (issue 128): every day with writing, and the notes added under them.
     public internal(set) var journal = JournalListing.empty
     /// Nil until the journal has been read, and false when it couldn't be.
@@ -1044,22 +1047,34 @@ public final class ReaderModel {
     }
 
     public func importFiles(_ urls: [URL], into folder: UUID? = nil) async {
-        var failures: [String] = []
+        var failures: [String] = [], failed: [URL] = []
+        let urls = urls.filter { importingFiles.insert($0).inserted }
+        defer { importingFiles.subtract(urls) }
+        guard let first = urls.first else { return }
+        let box = ImportBox(jobs: jobs, names: first.lastPathComponent, count: urls.count)
         for url in urls {
+            await box.waitWhilePaused()
+            if box.isStopped { break }
             do {
-                try await importFile(url, folder: folder)
+                try await importFile(url, folder: folder) { box.share($0) }
+                box.went(true)
+                continue
             } catch let error as ReaderError {
                 failures.append("\(url.lastPathComponent): \(error.message)")
             } catch {
                 failures.append("\(url.lastPathComponent): it couldn't be read.")
             }
+            failed.append(url)
+            box.went(false)
         }
+        let again = failed
+        box.settle { [weak self] in Task { [weak self] in await self?.importFiles(again, into: folder) } }
         if !failures.isEmpty { notice = failures.joined(separator: "\n") }
         await load()
     }
 
     /// Read and sealed a piece at a time, so a file of any size up to 5 GB never sits in memory whole.
-    private func importFile(_ url: URL, folder: UUID?) async throws {
+    private func importFile(_ url: URL, folder: UUID?, share: @escaping @MainActor (Double) -> Void) async throws {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
@@ -1071,9 +1086,9 @@ public final class ReaderModel {
         if shows { importing = ImportProgress(name: name, fraction: 0) }
         defer { if shows { importing = nil } }
         _ = try await vault.importFile(at: url, filename: name, folder: folder) { fraction in
-            guard shows else { return }
             Task { @MainActor [weak self] in
-                guard let self, self.importing?.name == name else { return }
+                share(fraction)
+                guard shows, let self, self.importing?.name == name else { return }
                 // Small steps would redraw the bar for nothing.
                 if fraction - (self.importing?.fraction ?? 0) >= 0.01 || fraction >= 1 {
                     self.importing = ImportProgress(name: name, fraction: fraction)

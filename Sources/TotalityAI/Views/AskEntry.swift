@@ -119,13 +119,25 @@ struct AskRow: View {
     let module: ModuleID
     let title: String
     var detail: String?
+    /// The sign alone, small, with no square behind it.
+    var isPlain = false
+    var isPDF = false
+    var sign: String?
     var action: (() -> Void)?
 
     var body: some View {
         let theme = Theme.current
         let mark = AIHomeView.mark(module)
         let line = HStack(spacing: Space.s3) {
-            TileIconSquare(mark.icon, color: mark.color, size: Space.s7)
+            if isPlain {
+                Image(systemName: sign ?? mark.icon)
+                    .font(Typeface.body)
+                    .foregroundStyle(mark.color)
+                    .frame(width: Space.s5)
+                    .accessibilityHidden(true)
+            } else {
+                TileIconSquare(isPDF ? "doc.text" : mark.icon, color: isPDF ? theme.clay.color : mark.color, size: Space.s7)
+            }
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
                 if let detail { Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color) }
@@ -176,12 +188,22 @@ struct AskDayCard: View {
         return lines.enumerated().map { Line(id: $0.offset, module: $0.element.0, title: $0.element.1, source: $0.element.2, detail: $0.element.3) }
     }
 
+    /// The weather's own sign, from its words.
+    static func weatherSign(_ words: String) -> String {
+        let lower = words.lowercased()
+        let signs = [("thunder", "cloud.bolt.rain"), ("snow", "snowflake"), ("sleet", "cloud.sleet"), ("rain", "cloud.rain"),
+                     ("drizzle", "cloud.drizzle"), ("shower", "cloud.rain"), ("fog", "cloud.fog"), ("partly", "cloud.sun"),
+                     ("cloud", "cloud"), ("overcast", "cloud"), ("clear", "sun.max"), ("sunny", "sun.max")]
+        return signs.first { lower.contains($0.0) }?.1 ?? "cloud.sun"
+    }
+
     var body: some View {
         let lines = Self.lines(brief)
         VStack(alignment: .leading, spacing: Space.s3) {
             ForEach(lines) { line in
                 if line.id > 0 { Divider() }
-                AskRow(module: line.module, title: line.title, detail: line.detail) { onOpen(line.module, line.source) }
+                AskRow(module: line.module, title: line.title, detail: line.detail, isPlain: true,
+                       sign: line.module == .weather ? Self.weatherSign(line.title) : nil) { onOpen(line.module, line.source) }
             }
             if let note = brief.note ?? (lines.isEmpty ? "Nothing on today." : nil) {
                 Text(note)

@@ -398,6 +398,31 @@ struct AITests {
         #expect(!localModel.localModelStatus.isReady)
     }
 
+    @Test func theModelDownloadShowsInTheProgressBoxAndCarriesOnAfterAPause() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ai-model-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let weights = Data("GGUF model test".utf8)
+        let store = LocalOpenModelStore(directory: tempDir,
+                                        requirements: [.qwen1_5B: modelRequirement(weights)]) { _, destination, _ in
+            try await Task.sleep(for: .milliseconds(200))
+            try weights.write(to: destination)
+        }
+        let model = AIModel(vault: AIVault(store: AIMemoryStore(), rootKey: try ContentRootKey.generate()), modelStore: store)
+        let jobs = ProgressJobs(showsAfter: .zero, lingers: .seconds(60))
+        model.jobs = jobs
+        await model.load()
+        let download = Task { await model.downloadLocalModel() }
+        for _ in 0..<400 where jobs.jobs.first?.isDue != true { try await Task.sleep(for: .milliseconds(5)) }
+        let job = try #require(jobs.jobs.first).id
+        jobs.pause(job)
+        await download.value
+        #expect(jobs.job(job)?.state == .paused)
+        jobs.resume(job)
+        for _ in 0..<800 where jobs.job(job)?.state != .finished { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(jobs.job(job)?.state == .finished)
+        #expect(jobs.jobs.count == 1)
+    }
+
     @Test func summaryCanRetryTheSameItemAfterReadIsGranted() async throws {
         let bridge = FakeAIBridge()
         let selected = AIAskContext(id: "selected", module: .mail)

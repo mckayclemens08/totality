@@ -146,7 +146,9 @@ struct DriveAPI: Sendable {
     // MARK: Listing
 
     /// What's in a place. `foldersOnly` is for the chooser, which only links folders.
-    func list(_ place: DrivePlace, foldersOnly: Bool, accessToken: String) async throws -> [DriveEntry] {
+    /// `found` hears how many have come so far, after each page that has more after it.
+    func list(_ place: DrivePlace, foldersOnly: Bool, accessToken: String,
+              found progress: (@Sendable (Int) -> Void)? = nil) async throws -> [DriveEntry] {
         var query: String
         switch place {
         case .myDrive: query = "'root' in parents"
@@ -175,6 +177,7 @@ struct DriveAPI: Sendable {
             found += listing.files.compactMap(\.entry)
             page = listing.nextPageToken
             pages += 1
+            if page != nil { progress?(min(found.count, Self.mostEntries)) }
         } while page != nil && found.count < Self.mostEntries && pages < 20
         return Array(found.prefix(Self.mostEntries))
     }

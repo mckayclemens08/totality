@@ -13,6 +13,14 @@ public enum AIAccessMode: String, CaseIterable, Sendable {
 
     /// What the screens call it. The stored word stays as it was.
     var title: String { self == .act ? "Read and suggest" : rawValue }
+
+    var systemImage: String {
+        switch self {
+        case .off: "xmark"
+        case .read: "eye"
+        case .act: "checkmark"
+        }
+    }
 }
 
 public enum AISensitiveSource: Codable, Hashable, Sendable {

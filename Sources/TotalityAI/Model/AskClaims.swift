@@ -8,6 +8,8 @@ public struct AskClaim: Codable, Sendable, Equatable {
         public let title: String
         /// The item itself. Without one the row opens its part of the app.
         public let hit: SearchHit?
+        /// "Page 3", for words from a PDF.
+        var page: String? = nil
     }
 
     public let text: String
@@ -25,7 +27,8 @@ enum AskClaims {
                 text += " " + date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
             }
             return (Set(AICitations.terms(text)), AICitations.claims(text),
-                    AskClaim.Source(module: item.module, title: AISecretRedactor.redact(item.title), hit: item.reference))
+                    AskClaim.Source(module: item.module, title: AISecretRedactor.redact(item.title), hit: item.reference,
+                                    page: page(item)))
         }
         var result: [AskClaim] = []
         var leadIn = ""
@@ -57,6 +60,13 @@ enum AskClaims {
         }
         if !leadIn.isEmpty { add("", nil) }
         return result
+    }
+
+    /// The Reader starts a PDF's words with the page they're from.
+    static func page(_ item: AIContextItem) -> String? {
+        guard item.module == .reader, let line = item.body.split(separator: "\n").first,
+              line.wholeMatch(of: /Page [0-9]+/) != nil else { return nil }
+        return String(line)
     }
 
     static func sentences(_ text: String) -> [String] {

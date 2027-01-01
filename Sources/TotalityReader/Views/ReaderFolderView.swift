@@ -250,12 +250,14 @@ struct ReaderFolderView: View {
         let batch = UUID()
         importBatch = batch
         Task {
-            await model.importLibraryFiles([outcome.url], into: folder) { _ in } completed: { again in
-                if let index = importOutcomes.firstIndex(where: { $0.id == outcome.id }) {
-                    importOutcomes[index] = LibraryImportOutcome(id: outcome.id, url: again.url, name: again.name, failure: again.failure)
-                }
-            }
+            await model.importLibraryFiles([outcome.url], into: folder) { _ in } completed: { replaceOutcome(with: $0) }
             importBatch = nil
+        }
+    }
+
+    private func replaceOutcome(with again: LibraryImportOutcome) {
+        if let index = importOutcomes.firstIndex(where: { $0.url == again.url }) {
+            importOutcomes[index] = LibraryImportOutcome(id: importOutcomes[index].id, url: again.url, name: again.name, failure: again.failure)
         }
     }
 
@@ -273,6 +275,8 @@ struct ReaderFolderView: View {
                     return
                 }
                 importStep = step
+            } retried: { again in
+                replaceOutcome(with: again)
             } completed: { outcome in
                 importOutcomes.append(outcome)
             }

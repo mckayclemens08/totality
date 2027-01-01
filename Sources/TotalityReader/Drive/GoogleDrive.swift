@@ -227,7 +227,8 @@ public actor GoogleDrive {
     /// Reads a folder from Google and keeps it. Only a linked folder, or a folder found inside one, can
     /// be read here: the rest of the person's Drive is only ever listed on the chooser.
     @discardableResult
-    public func refresh(_ folderID: String, account: String) async throws -> DriveListing {
+    public func refresh(_ folderID: String, account: String,
+                        found: (@Sendable (Int) -> Void)? = nil) async throws -> DriveListing {
         guard try reachable(in: loadState()).contains(Self.key(account, folderID)) else { throw DriveProblem.notFound }
         let (api, token) = try await reader(account)
         let entries: [DriveEntry]
@@ -236,7 +237,7 @@ public actor GoogleDrive {
             guard entry.id == folderID, !entry.isFolder else { throw DriveProblem.notFound }
             entries = [entry]
         } else {
-            entries = try await api.list(.folder(id: folderID, name: ""), foldersOnly: false, accessToken: token)
+            entries = try await api.list(.folder(id: folderID, name: ""), foldersOnly: false, accessToken: token, found: found)
         }
         let listing = DriveListing(account: account.lowercased(), folderID: folderID, entries: entries, readAt: now())
         // Unlinked while Google was answering: nothing is kept.

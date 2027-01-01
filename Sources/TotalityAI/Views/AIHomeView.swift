@@ -34,8 +34,8 @@ public struct AIHomeView: View {
     @State private var offeringAccess = false
     @State private var attached: [AskAttachment] = []
     @State private var attaching = false
-    /// The name of the thing the sheet was opened over, when Ask may already read it.
-    @State private var aboutTitle: String?
+    /// The thing the sheet was opened over, when Ask may already read it.
+    @State private var aboutThing: (title: String, isPDF: Bool)?
     /// Which conversation is open; the entry screen when none is.
     @State private var open: AskOpen = .entry
     /// Words typed into a search's field, by message.
@@ -138,14 +138,16 @@ public struct AIHomeView: View {
                                         .id(AIScroll.bottom)
                                         .onAppear { atBottom = true }
                                         .onDisappear { atBottom = false }
-                                    if !model.localModelStatus.isReady {
-                                        modelNoticeCard
+                                    if !model.localModelStatus.isReady, Self.wasCutShort(visibleMessages.last) {
+                                        HeaderPill("Download the model for the whole answer", systemImage: "arrow.down.circle") {
+                                            Task { await model.downloadLocalModel() }
+                                        }
                                     }
                                 }
                                 conversationTools
                             }
                             .padding(Space.s4)
-                            .frame(minHeight: geo.size.height, alignment: .top)
+                            .frame(minHeight: geo.size.height, alignment: visibleMessages.isEmpty ? .top : .bottom)
                         }
                         // A chat starts at its newest message; with no messages yet the page starts at the top,
                         // so the status pill doesn't sit over the welcome card (sim walkthrough 2026-12-14).
@@ -327,15 +329,16 @@ public struct AIHomeView: View {
     private var header: some View {
         Group {
             if showsEntry {
-                ModuleHeader("Ask", backTitle: isSheet ? "Close" : "Home", onBack: onClose) {
-                    HStack(spacing: Space.s2) {
-                        HeaderButton("Activity log", systemImage: "clock") { showingActivity = true }
-                        HeaderButton("Access settings", systemImage: "gearshape") { showingAccess = true }
-                    }
+                HStack(spacing: Space.s2) {
+                    // Opened over another page it closes; in the bar it's a front page with no way back.
+                    if isSheet, let onClose { HeaderButton("Close", systemImage: "xmark", action: onClose) }
+                    ScreenTitle("Ask")
+                    HeaderButton("Activity log", systemImage: "clock") { showingActivity = true }
+                    HeaderButton("Access settings", systemImage: "gearshape") { showingAccess = true }
                 }
             } else {
                 ModuleHeader("Ask", backTitle: isScoped ? (isSheet ? "Close" : "Home") : "Back to Ask",
-                             onBack: isScoped ? onClose : { leaveThread() }) {
+                             isSmall: true, onBack: isScoped ? onClose : { leaveThread() }) {
                     HStack(spacing: Space.s2) {
                         HeaderMenu("More", systemImage: "ellipsis") {
                             Button("Activity log", systemImage: "clock") { showingActivity = true }
@@ -351,15 +354,6 @@ public struct AIHomeView: View {
         .padding(.horizontal, Space.s4)
         .headerTop()
         .padding(.bottom, Space.s2)
-    }
-
-    private var privacyBanner: some View {
-        let names = model.orderedGrants.filter(\.read).map(\.name)
-        let access = names.isEmpty ? "No read access" : names.count > 3 ? "Can read \(names.count) areas" : "Can read: \(names.joined(separator: ", "))"
-        return GlassChip("\(access) · runs on this device · history stays here", wraps: true)
-            .accessibilityLabel(names.isEmpty ? "No read access, runs on this device" : "Can read \(names.joined(separator: ", ")), runs on this device")
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, Space.s4)
     }
 
     private var entryThreads: [AskThread] {
@@ -386,7 +380,6 @@ public struct AIHomeView: View {
                     modelNoticeCard
                 }
                 conversationTools
-                privacyBanner
             }
             .padding(Space.s4)
         }
@@ -465,21 +458,23 @@ public struct AIHomeView: View {
     }
 
     private var dictationProblemSheet: some View {
-        VStack(spacing: Metric.tileGap) {
-            ModuleHeader("Can’t hear you", backTitle: "Close") { dictation.clearProblem() }
-            EmptyCard(dictation.problem ?? "", systemImage: "mic") {
-                if dictation.needsSettings {
-                    SystemSettingsPill()
-                } else {
-                    HeaderPill("Try again", isProminent: true) {
-                        dictation.clearProblem()
-                        startDictation()
+        NavigationStack {
+            ScrollView {
+                EmptyCard(dictation.problem ?? "", systemImage: "mic") {
+                    if dictation.needsSettings {
+                        SystemSettingsPill("Turn it on", isProminent: true)
+                    } else {
+                        HeaderPill("Try again", isProminent: true) {
+                            dictation.clearProblem()
+                            startDictation()
+                        }
                     }
                 }
+                .padding(Space.s4)
             }
+            .background(Backdrop())
+            .sheetHeader("Can’t hear you") { dictation.clearProblem() }
         }
-        .padding(Space.s4)
-        .sheetFitsContent()
         .presentationBackground { Backdrop() }
     }
 
@@ -506,7 +501,6 @@ public struct AIHomeView: View {
                 showUpcoming()
             }
         }
-        HeaderPill("Model and privacy", systemImage: "cpu", expands: expands) { showingModel = true }
     }
 
     private var loadingCard: some View {
@@ -515,10 +509,14 @@ public struct AIHomeView: View {
 
     private func aboutChip(_ item: AIAskContext) -> some View {
         let theme = Theme.current
+        var shown = aboutThing
+        #if DEBUG
+        if Self.samplePage == "ask-here" { shown = ("Backcountry permit", true) }
+        #endif
         return AskRow(module: item.module,
-                      title: aboutTitle ?? model.grants[item.module]?.name ?? item.module.rawValue.capitalized,
-                      detail: "What you were on")
-            .task(id: model.grants[item.module]?.read == true) { aboutTitle = await model.title(of: item) }
+                      title: shown?.title ?? model.grants[item.module]?.name ?? item.module.rawValue.capitalized,
+                      detail: "What you were on", isPDF: shown?.isPDF == true)
+            .task(id: model.grants[item.module]?.read == true) { aboutThing = await model.thing(item) }
             .foregroundStyle(theme.textPrimary.color)
             .padding(Space.s4)
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
@@ -611,7 +609,8 @@ public struct AIHomeView: View {
             .padding(.leading, dynamicTypeSize.isAccessibilitySize ? Space.s3 : Space.s8)
         } else {
             VStack(alignment: .leading, spacing: Metric.tileGap) {
-                replyCard(message)
+                // The day is its card alone, and a choice sits in the card that asks for it.
+                if message.brief == nil { replyCard(message) }
                 if let brief = message.brief {
                     AskDayCard(brief: brief) { module, hit in
                         guard canUse() else { return }
@@ -625,8 +624,6 @@ public struct AIHomeView: View {
                     planCard(messageID: message.id, plan: plan)
                 } else if let proposal = message.proposal {
                     proposalCard(messageID: message.id, proposal: proposal)
-                } else if let choices = message.choices, !choices.isEmpty {
-                    choiceCard(messageID: message.id, prompt: message.choicePrompt, choices: choices)
                 }
             }
             .padding(.trailing, dynamicTypeSize.isAccessibilitySize ? Space.s3 : Space.s6 + Space.s2)
@@ -642,7 +639,8 @@ public struct AIHomeView: View {
                     if let source = claim.source {
                         Divider()
                         AskRow(module: source.module, title: source.title,
-                               detail: model.grants[source.module]?.name ?? source.module.rawValue.capitalized) {
+                               detail: source.page ?? model.grants[source.module]?.name ?? source.module.rawValue.capitalized,
+                               isPDF: source.page != nil) {
                             guard canUse() else { return }
                             openSource(source.module, source.hit)
                         }
@@ -685,6 +683,9 @@ public struct AIHomeView: View {
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
                 .tint(theme.textSecondary.color)
+            }
+            if message.plan == nil, message.proposal == nil, let choices = message.choices, !choices.isEmpty {
+                choiceList(message, choices)
             }
         }
         .padding(Space.s4)
@@ -965,33 +966,9 @@ public struct AIHomeView: View {
         }
     }
 
-    /// Each part of the app's own picture and color, as on its tile.
+    /// Each part of the app's own picture and color, the ones Home uses.
     static func mark(_ module: ModuleID) -> (icon: String, color: Color) {
-        let theme = Theme.current
-        let color = switch module {
-        case .reader, .mail, .messages, .clock, .calendar: theme.blue.color
-        case .player, .social, .contacts: theme.plum.color
-        case .health: theme.clay.color
-        case .web, .hiking, .groups: theme.pine.color
-        default: theme.gold.color
-        }
-        let icon = switch module {
-        case .reader: "doc.text"
-        case .mail: "envelope"
-        case .messages: "bubble.left"
-        case .clock: "clock"
-        case .calendar: "calendar"
-        case .player: "music.note"
-        case .social: "person.2"
-        case .contacts: "person.crop.circle"
-        case .health: "chart.bar"
-        case .web: "globe"
-        case .hiking: "figure.hiking"
-        case .groups: "person.3"
-        case .photos: "photo.on.rectangle"
-        default: "checklist"
-        }
-        return (icon, color)
+        (ModuleMark.icon(module), ModuleMark.color(module))
     }
 
     private func tryAgain(_ messageID: UUID) -> some View {
@@ -1135,51 +1112,66 @@ public struct AIHomeView: View {
     }
 
     /// Ask found more than one item that fits. Picking one turns it into a normal proposal to approve.
-    private func choiceCard(messageID: UUID, prompt: String?, choices: [AIProposedAction]) -> some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            if let prompt {
-                Text(prompt)
-                    .font(Typeface.tileLabel)
-                    .tracking(Typeface.tileLabelTracking)
-                    .textCase(.uppercase)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-            ForEach(choices) { choice in
-                Button {
-                    Task { await model.choose(messageID: messageID, choiceID: choice.id) }
-                } label: {
-                    VStack(alignment: .leading, spacing: Space.s1) {
-                        // The posts tell the choices apart. The reply is the same for each.
-                        Text(choice.kind == .sendMessage ? (choice.recipientOrTarget ?? choice.body)
-                            : choice.kind == .replyPost ? (choice.metadata["quote"] ?? choice.body)
-                            : choice.kind == .callPerson ? (choice.recipientOrTarget ?? choice.body) : choice.body)
-                            .font(Typeface.body)
-                            .foregroundStyle(theme.textPrimary.color)
-                            .lineLimit(choice.kind == .replyPost ? 2 : nil)
-                        if choice.module == .mail, let recipient = choice.recipientOrTarget {
-                            Text([choice.metadata["mailbox"], recipient, choice.metadata["subject"]].compactMap { $0 }.joined(separator: " · "))
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
-                        }
-                        if let subtitle = choice.kind == .sendMessage ? choice.body
-                            : choice.kind == .callPerson ? [choice.body, choice.subtitle].compactMap({ $0 }).joined(separator: " · ") : choice.subtitle {
-                            Text(subtitle)
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
-                        }
-                    }
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, minHeight: Metric.headerButton, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(SoftPress())
-                .accessibilityHint("Drafts this for your approval")
-            }
+    /// Short answers are two buttons side by side; anything with more to tell apart is a list.
+    static func isShortChoice(_ choices: [AIProposedAction]) -> Bool {
+        choices.count == 2 && choices.allSatisfy {
+            ![.sendMessage, .replyPost, .callPerson].contains($0.kind) && $0.module != .mail
+                && $0.subtitle == nil && $0.body.count <= 24
         }
-        .padding(Space.s4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile))
+    }
+
+    @ViewBuilder private func choiceList(_ message: AIMessage, _ choices: [AIProposedAction]) -> some View {
+        let theme = Theme.current
+        if let prompt = message.choicePrompt, !message.text.hasPrefix(prompt) {
+            answerText(prompt)
+        }
+        if Self.isShortChoice(choices) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.s2) { choiceButtons(message.id, choices) }
+                VStack(spacing: Space.s2) { choiceButtons(message.id, choices) }
+            }
+        } else {
+                ForEach(choices) { choice in
+                    Button {
+                        Task { await model.choose(messageID: message.id, choiceID: choice.id) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            // The posts tell the choices apart. The reply is the same for each.
+                            Text(choice.kind == .sendMessage ? (choice.recipientOrTarget ?? choice.body)
+                                : choice.kind == .replyPost ? (choice.metadata["quote"] ?? choice.body)
+                                : choice.kind == .callPerson ? (choice.recipientOrTarget ?? choice.body) : choice.body)
+                                .font(Typeface.body)
+                                .foregroundStyle(theme.textPrimary.color)
+                                .lineLimit(choice.kind == .replyPost ? 2 : nil)
+                            if choice.module == .mail, let recipient = choice.recipientOrTarget {
+                                Text([choice.metadata["mailbox"], recipient, choice.metadata["subject"]].compactMap { $0 }.joined(separator: " · "))
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(theme.textSecondary.color)
+                            }
+                            if let subtitle = choice.kind == .sendMessage ? choice.body
+                                : choice.kind == .callPerson ? [choice.body, choice.subtitle].compactMap({ $0 }).joined(separator: " · ") : choice.subtitle {
+                                Text(subtitle)
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(theme.textSecondary.color)
+                            }
+                        }
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, minHeight: Metric.headerButton, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(SoftPress())
+                    .accessibilityHint("Drafts this for your approval")
+                }
+        }
+    }
+
+    private func choiceButtons(_ messageID: UUID, _ choices: [AIProposedAction]) -> some View {
+        ForEach(choices) { choice in
+            HeaderPill(choice.body, expands: true) {
+                Task { await model.choose(messageID: messageID, choiceID: choice.id) }
+            }
+            .accessibilityHint("Drafts this for your approval")
+        }
     }
 
     private func statusBadge(_ status: AIProposedAction.Status) -> String {
@@ -1214,10 +1206,10 @@ public struct AIHomeView: View {
     /// Off, Read, or Read and suggest, for the one part the question needs.
     private func accessMenu(for module: ModuleID, name: String) -> some View {
         let grant = model.grants[module]
-        let modes: [AIAccessMode] = grant?.supportsPropose == false ? [.off, .read] : AIAccessMode.allCases
+        let modes = grant.map(AIAccessView.choices) ?? [.off, .read]
         return PillMenu("\(name) access: \((grant?.mode ?? .off).title)") {
             ForEach(modes, id: \.self) { mode in
-                Button(mode.title) {
+                Button(mode.title, systemImage: mode.systemImage) {
                     #if DEBUG
                     if Self.samplePage == "m-grant" { return }
                     #endif
@@ -1225,6 +1217,9 @@ public struct AIHomeView: View {
                     if mode == .read { retry(for: module, once: false) }
                     else { Task { await model.setAccessMode(module, to: mode) } }
                 }
+            }
+            if model.canAllowOnce(for: module, in: conversationKey) {
+                Button("Just this once", systemImage: "clock") { retry(for: module, once: true) }
             }
         }
         .disabled(grantingRead || model.phase == .thinking)
@@ -1324,30 +1319,41 @@ public struct AIHomeView: View {
                     }
                 }
             default:
-                Text("Running in quick-summary mode")
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                Text("Download the on-device model for full conversational answers, offline.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Space.s2) {
-                        HeaderPill("Download model (\(model.preferredModel.sizeLabel))", isProminent: true) {
-                            Task { await model.downloadLocalModel() }
-                        }
-                        HeaderPill("Model details") { showingModel = true }
+                        quickSummaryWords.lineLimit(1)
+                        Spacer(minLength: 0)
+                        quickSummaryButtons
                     }
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        HeaderPill("Download model (\(model.preferredModel.sizeLabel))", isProminent: true, expands: true) {
-                            Task { await model.downloadLocalModel() }
-                        }
-                        HeaderPill("Model details", expands: true) { showingModel = true }
+                        quickSummaryWords
+                        quickSummaryButtons
                     }
                 }
             }
         }
         .itemCard()
+    }
+
+    private var quickSummaryWords: some View {
+        Text("Running in quick-summary mode")
+            .font(Typeface.caption)
+            .foregroundStyle(Theme.current.textSecondary.color)
+    }
+
+    private var quickSummaryButtons: some View {
+        HStack(spacing: Space.s2) {
+            HeaderPill("Download model (\(model.preferredModel.sizeLabel))", systemImage: "arrow.down.circle", iconOnly: true) {
+                Task { await model.downloadLocalModel() }
+            }
+            HeaderPill("Model details", systemImage: "info.circle", iconOnly: true) { showingModel = true }
+        }
+    }
+
+    /// A quick summary lists three things and says how many more there are.
+    static func wasCutShort(_ message: AIMessage?) -> Bool {
+        guard let message, message.role == .assistant else { return false }
+        return message.text.contains(/\n…and [0-9]+ more$/.anchorsMatchLineEndings())
     }
 
     private var composerBar: some View {

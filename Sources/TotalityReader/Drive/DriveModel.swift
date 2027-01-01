@@ -282,10 +282,22 @@ public final class DriveModel {
         await refresh(folderID, account: account)
     }
 
+    /// How many a folder being read for the first time has turned up, by `"account/folderID"`.
+    private(set) var foundSoFar: [String: Int] = [:]
+    /// Where a long copy into the library shows once its page is left.
+    @ObservationIgnored var jobs = ProgressJobs.shared
+
     public func refresh(_ folderID: String, account: String) async {
         let key = GoogleDrive.key(account, folderID)
         do {
-            listings[key] = try await drive.refresh(folderID, account: account)
+            defer { foundSoFar[key] = nil }
+            listings[key] = try await drive.refresh(folderID, account: account) { count in
+                Task { @MainActor [weak self] in
+                    // One that arrives after the listing has nothing left to say.
+                    guard let self, self.listings[key] == nil else { return }
+                    self.foundSoFar[key] = count
+                }
+            }
             folderProblems[key] = nil
         } catch is CancellationError {
         } catch {
@@ -464,6 +476,20 @@ public final class DriveModel {
     /// Makes a Totality copy, which uses Totality storage. A Google Doc, a Word file, or Markdown becomes
     /// a doc to write in. Anything else becomes a sealed file, like any import.
     public func importToReader(_ file: DriveOpenedFile, into folder: UUID? = nil) async throws -> ReaderItem {
+        // One step with nothing to count. It can't be stopped once it's sealing.
+        let job = jobs.start(ProgressJob(module: .reader, name: file.entry.name, icon: "doc", destination: "To your library",
+                                         step: "Adding"))
+        do {
+            let item = try await copy(file, into: folder)
+            jobs.finish(job)
+            return item
+        } catch {
+            jobs.end(job)
+            throw error
+        }
+    }
+
+    private func copy(_ file: DriveOpenedFile, into folder: UUID?) async throws -> ReaderItem {
         guard let vault else { throw ReaderError.notFound }
         let title = Self.title(of: file.entry.name)
         if let markdown = Self.markdown(of: file) {

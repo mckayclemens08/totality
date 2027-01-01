@@ -150,12 +150,15 @@ extension AIModel {
     }
 
     /// The name of what a sheet was opened over. Nothing is read for it without access that's already on.
-    func title(of about: AIAskContext) async -> String? {
+    func title(of about: AIAskContext) async -> String? { await thing(about)?.title }
+
+    /// The thing Ask was opened over, when it may already read it, and whether it's a PDF.
+    func thing(_ about: AIAskContext) async -> (title: String, isPDF: Bool)? {
         guard about.isItem, !about.isEphemeral, let bridge, let grant = grants[about.module], grant.read else { return nil }
         let access = AIReadAccess(grant: grant, mailGrant: grants[.mail])
         guard let item = try? await bridge.fetchItem(about, access: access), item.id == about.id,
               grants[about.module]?.read == true else { return nil }
-        return AISecretRedactor.redact(item.title)
+        return (AISecretRedactor.redact(item.title), AskClaims.page(item) != nil)
     }
 
     private func oneLook(_ module: ModuleID) -> AIAccessGrant? {

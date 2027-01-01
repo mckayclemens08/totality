@@ -138,6 +138,7 @@ extension GroupsModel: GroupEventSource {
 
     public func closeCalendar() async {
         guard !closed else { return }
+        endUploadReports()
         closed = true
         poolTopUpTask?.cancel()
         poolTopUpTask = nil

@@ -53,6 +53,8 @@ public struct HomeView: View {
     private let debugScroll: String?
     #endif
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// The bar's height with whatever floats above it, so the last row can be scrolled clear of both.
+    @State private var barHeight = MainNavBar.height
     /// The pill bar is frosted at the top of Home and while scrolling back up, and clear while scrolling down.
     @State private var pillFrosted = true
     @State private var lastScroll: CGFloat = 0
@@ -182,7 +184,7 @@ public struct HomeView: View {
                             }
                             // Keeps the last tile, or a group's last control, clear above the floating bar.
                             Color.clear
-                                .frame(height: HomePillBar.height + Space.s6)
+                                .frame(height: barHeight + Space.s6)
                                 .id(Self.bottomID)
                                 .accessibilityHidden(true)
                         }
@@ -231,7 +233,7 @@ public struct HomeView: View {
                         .ignoresSafeArea(edges: .bottom)
                     }
                     .overlay(alignment: .top) { if groupScreen != nil { topBar } }
-                    .modifier(GroupNavigation(active: groupScreen != nil))
+                    .modifier(GroupNavigation(active: groupScreen != nil, barHeight: barHeight))
                     .overlay(alignment: .bottom) {
                         MainNavBar(
                             current: groupScreen == nil ? .home : MainNavTab.lit(in: .groups),
@@ -247,6 +249,7 @@ public struct HomeView: View {
                             onAccount: onAccount,
                             isFrosted: pillFrosted
                         )
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
                         .padding(.bottom, Space.s2)
                         .transition(.opacity)
                     }
@@ -331,6 +334,7 @@ public struct HomeView: View {
 /// Keep the floating bar outside the stack so pushed group pages share it.
 private struct GroupNavigation: ViewModifier {
     let active: Bool
+    let barHeight: CGFloat
 
     func body(content: Content) -> some View {
         if active {
@@ -341,7 +345,7 @@ private struct GroupNavigation: ViewModifier {
                     .toolbar(.hidden, for: .navigationBar)
                     #endif
             }
-            .environment(\.bottomBarInset, MainNavBar.height + Space.s6)
+            .environment(\.bottomBarInset, barHeight + Space.s6)
         } else {
             content
         }
@@ -409,6 +413,7 @@ public struct MainNavBar: View {
     public let onAsk: (() -> Void)?
     public let onAccount: (() -> Void)?
     public var isFrosted = true
+    @Environment(\.aboveBar) private var aboveBar
 
     public init(
         current: MainNavTab? = .home,
@@ -436,6 +441,13 @@ public struct MainNavBar: View {
     }
 
     public var body: some View {
+        VStack(spacing: Space.s2) {
+            if let aboveBar { aboveBar }
+            pill
+        }
+    }
+
+    private var pill: some View {
         HStack(spacing: Space.s1) {
             item("Home", systemImage: "house.fill", isCurrent: current == .home, action: onHome)
             item("Search", systemImage: "magnifyingglass", isCurrent: current == .search, action: onSearch)

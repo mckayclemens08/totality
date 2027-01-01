@@ -12,17 +12,19 @@ public struct ModuleHeader<Trailing: View>: View {
     let onBack: (() -> Void)?
     let backTitle: String
     let isBackDisabled: Bool
+    let isSmall: Bool
     let trailing: Trailing
     @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(
-        _ title: String, subtitle: String? = nil, backTitle: String = "Home", isBackDisabled: Bool = false, onBack: (() -> Void)?,
-        @ViewBuilder trailing: () -> Trailing
+        _ title: String, subtitle: String? = nil, backTitle: String = "Home", isBackDisabled: Bool = false, isSmall: Bool = false,
+        onBack: (() -> Void)?, @ViewBuilder trailing: () -> Trailing
     ) {
         self.title = title
         self.subtitle = subtitle
         self.backTitle = backTitle
         self.isBackDisabled = isBackDisabled
+        self.isSmall = isSmall
         self.onBack = onBack
         self.trailing = trailing()
     }
@@ -70,7 +72,7 @@ public struct ModuleHeader<Trailing: View>: View {
     private var name: some View {
         VStack(spacing: 0) {
             Text(title)
-                .font(subtitle == nil ? Typeface.screenTitle : Typeface.headline)
+                .font(subtitle == nil && !isSmall ? Typeface.screenTitle : Typeface.headline)
                 .foregroundStyle(Theme.current.textPrimary.color)
                 .accessibilityAddTraits(.isHeader)
             if let subtitle {

@@ -302,6 +302,14 @@ public final class ProgressJobs {
         }
     }
 
+    /// Where Open goes, and whether Totality has to stay open, once either is known after the start.
+    public func update(_ id: UUID, item: String?, needsAppOpen: Bool = true) {
+        guard let index = jobs.firstIndex(where: { $0.id == id }),
+              jobs[index].item != item || jobs[index].needsAppOpen != needsAppOpen else { return }
+        jobs[index].item = item
+        jobs[index].needsAppOpen = needsAppOpen
+    }
+
     public func finish(_ id: UUID) { set(id, .finished) }
 
     public func pause(_ id: UUID) {

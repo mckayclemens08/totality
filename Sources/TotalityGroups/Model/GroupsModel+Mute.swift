@@ -21,6 +21,7 @@ extension GroupsModel {
     }
 
     public func signedOut(account: UUID) {
+        reportsStopped = true
         if inviteAccountID == account {
             inviteKeychain?.clearAll(account: account)
             activeInviteLinks = [:]

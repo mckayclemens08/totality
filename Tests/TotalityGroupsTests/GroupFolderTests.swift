@@ -98,6 +98,64 @@ struct GroupFolderTests {
         #expect(model.folderUploads[room]?.isRunning != true)
     }
 
+    @Test func theProgressBoxShowsThePagesNumbersAndNothingGoesTwice() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        let jobs = ProgressJobs(showsAfter: .zero, lingers: .seconds(60))
+        owner.jobs = jobs
+        let sent = Counter()
+        rooms.uploadBlobHandler = { _, _ in
+            let number = await sent.next()
+            guard number <= 2 else { throw SharedRoomError.unavailable("Offline") }
+            return "mxc://totality/\(number)"
+        }
+        owner.addFolder(try await GroupFolder.reading(trip, from: shelf()), to: try #require(owner.group(room)))
+        for _ in 0..<2_000 where jobs.jobs.first?.state != .waiting || owner.folderUploads[room]?.done != 2 { try await Task.sleep(for: .milliseconds(5)) }
+        let job = try #require(jobs.jobs.first)
+        #expect(job.state == .waiting)
+        #expect(job.name == "Uintas trip")
+        #expect(job.amount == .items(done: 2, total: 5))
+        #expect(jobs.jobs.count == 1)
+
+        let after = Counter()
+        rooms.uploadBlobHandler = { _, _ in "mxc://totality/later\(await after.next())" }
+        for _ in 0..<2_000 where owner.folderUploads[room] != nil { try await Task.sleep(for: .milliseconds(5)) }
+        // The two that were in aren't sent again.
+        #expect(await after.next() == 4)
+        #expect(jobs.job(job.id)?.state == .finished)
+        #expect(jobs.job(job.id)?.amount == .items(done: 5, total: 5))
+        #expect(try await rows(owner, room).count == 5)
+    }
+
+    @Test func theBoxPausesCarriesOnAndCancels() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        let jobs = ProgressJobs(showsAfter: .zero, lingers: .seconds(60))
+        owner.jobs = jobs
+        owner.addFolder(try await GroupFolder.reading(trip, from: shelf()), to: try #require(owner.group(room)))
+        let job = try #require(jobs.jobs.first).id
+        jobs.pause(job)
+        for _ in 0..<2_000 where owner.folderUploads[room]?.isRunning == true { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(jobs.job(job)?.state == .paused)
+        #expect(jobs.controls(of: job).resume != nil && jobs.controls(of: job).pause == nil)
+        for _ in 0..<200 where jobs.job(job)?.isDue != true { try await Task.sleep(for: .milliseconds(5)) }
+        jobs.cancel(job)
+        #expect(jobs.job(job)?.state == .cancelled("Nothing was added."))
+        #expect(owner.folderUploads[room] == nil)
+    }
+
+    @Test func signingOutLeavesNothingInTheBox() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        let jobs = ProgressJobs(showsAfter: .zero)
+        owner.jobs = jobs
+        owner.addFolder(try await GroupFolder.reading(trip, from: shelf()), to: try #require(owner.group(room)))
+        jobs.clear()
+        owner.signedOut(account: UUID())
+        for _ in 0..<2_000 where owner.folderUploads[room]?.isRunning == true { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(jobs.jobs.isEmpty)
+    }
+
     /// GRP-32: one file's contents are replaced where it stands, and the old one can be put back.
     @Test func replacingAFileKeepsItsPlaceAndTheOldOneCanComeBack() async throws {
         let rooms = FakeRooms(me: "mckay"), library = shelf()

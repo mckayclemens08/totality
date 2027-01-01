@@ -34,7 +34,12 @@ public final class AIModel {
     /// Tests replace how the phone is doing.
     @ObservationIgnored var phone: @MainActor () -> AskPhone = { AskPhone.current() }
     func now() -> Date { clock() }
-    public private(set) var localModelStatus: LocalModelStatus
+    public private(set) var localModelStatus: LocalModelStatus {
+        didSet { reportDownload() }
+    }
+    /// Where the model's download shows once Ask is left.
+    @ObservationIgnored var jobs = ProgressJobs.shared
+    @ObservationIgnored var downloadPercent: Int?
     public var notice: String?
     #if DEBUG
     public var debugOpenModel = false
@@ -454,6 +459,7 @@ public final class AIModel {
     public func removeLocalModel() async {
         stopThinking()
         cancelModelDownload()
+        endDownloadReport()
         if let localEngine = engine as? LocalOpenModelEngine {
             await localEngine.unload()
         }
