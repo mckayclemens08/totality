@@ -143,7 +143,7 @@ export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy po
 <p>You can save copies from inside the app: Reader documents, hikes, your food diary and workouts, a group, and Ask's activity log. There's no one button that saves everything yet.</p>
 
 <h2>Deleting your account, and contact</h2>
-<p>You can delete your account in the app, under Account. Groups you own need a new owner first. You then have 7 days to cancel. After that, your messages, files, mail, posts, and address are deleted from Totality's servers, and from the backups about a week later. Reports are kept until the moderator deletes them.</p>
+<p>You can delete your account in the app, under Account. Groups you own need a new owner first. You then have 7 days to cancel. After that, your files, mail, posts, profile, and address are deleted from Totality's servers, and from the backups about a week later. Messages you sent stay, still sealed, in the chats of the people you sent them to. Nobody else can take your username. Reports you made go with your account, and reports about you are kept until the moderator deletes them, but no longer point to you.</p>
 <p>Deleting, or turning a feature off, doesn't undo what was already sent. Other people keep their copies of messages and mail, and other companies keep what they were sent under their own rules. With any question about privacy, email mckay_clemens@usetotality.com, from Totality Mail or from anywhere else.</p>
 
 <h2>Messages</h2>
