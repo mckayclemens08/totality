@@ -191,7 +191,7 @@ struct PlaceCard: View {
             Spacer(minLength: Space.s2)
             if let forecast {
                 Text(units.temp(forecast.now.temperature))
-                    .font(Typeface.display)
+                    .font(Typeface.statNumber)
                     .monospacedDigit()
                     .fixedSize()
             }

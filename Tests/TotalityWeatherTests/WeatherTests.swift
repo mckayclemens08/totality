@@ -390,7 +390,8 @@ import TotalityCore
 
     #if DEBUG
     @Test func sampleUsesForecastTimeAndProductionFormatters() throws {
-        let weather = try model()
+        // The sample starts at the model's own hour: 9 AM in Salt Lake City here.
+        let weather = try model(now: Date(timeIntervalSince1970: 1_766_678_400))
         weather.applyDebugSample()
         let place = try #require(weather.current)
         let forecast = try #require(weather.forecast(for: place))

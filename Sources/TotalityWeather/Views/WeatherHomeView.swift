@@ -15,6 +15,7 @@ public struct WeatherHomeView: View {
     @State private var openMetric: MetricChoice?
     @State private var openDay: DayChoice?
     @State private var openAlert: WeatherAlert?
+    @Environment(\.isOffline) private var isOffline
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -184,8 +185,15 @@ public struct WeatherHomeView: View {
         let date = Date()
         let forecast = model.forecast(for: shown)
         let problem = shown.isHere || model.problemLine != WeatherModel.noLocationLine ? model.problemLine : nil
+        let offline = isOffline || problem?.hasPrefix("You're offline") == true
+        let couldNot = !offline && problem != nil && problem != WeatherModel.noLocationLine
         let locationIsOff = shown.isHere && model.locationAccess == .denied
         VStack(alignment: .leading, spacing: Space.s4) {
+            if forecast != nil, offline {
+                OfflineLine()
+            } else if forecast != nil, couldNot {
+                FailedRefreshCard(hasSaved: true) { Task { await model.pull() } }
+            }
             if let problem, forecast == nil {
                 let icon = problem.hasPrefix("You're offline") ? "wifi.slash" : "exclamationmark.arrow.triangle.2.circlepath"
                 StateBanner(problem, systemImage: icon)
@@ -195,7 +203,9 @@ public struct WeatherHomeView: View {
             }
             // The hero card names the place when a forecast is available.
             if let forecast {
-                forecastBody(forecast, shown: shown, problem: problem, date: date)
+                // The line or card above says what went wrong; the sky card says when a stale forecast is from.
+                forecastBody(forecast, shown: shown, status: problem == WeatherModel.noLocationLine ? problem
+                    : Self.oldLine(forecast, at: date) ?? (offline || couldNot ? Self.fromLine(forecast, at: date) : nil), date: date)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     if shown.isHere, shown.name != "Current location" {
@@ -216,12 +226,12 @@ public struct WeatherHomeView: View {
     }
 
     @ViewBuilder
-    private func forecastBody(_ forecast: Forecast, shown: WeatherModel.Shown, problem: String?, date: Date) -> some View {
+    private func forecastBody(_ forecast: Forecast, shown: WeatherModel.Shown, status: String?, date: Date) -> some View {
         let units = model.units
         let today = forecast.today(at: date)
         WeatherHero(
             forecast: forecast, place: shown.name, isHere: shown.isHere, units: units, now: date,
-            status: problem ?? Self.oldLine(forecast, at: date),
+            status: status,
             page: model.shown.firstIndex { $0.key == shown.key } ?? 0, pages: model.shown.count
         )
 
@@ -261,6 +271,10 @@ public struct WeatherHomeView: View {
     /// A forecast over an hour old says when it's from.
     static func oldLine(_ forecast: Forecast, at date: Date) -> String? {
         guard date.timeIntervalSince(forecast.fetchedAt) > 3600 else { return nil }
+        return fromLine(forecast, at: date)
+    }
+
+    static func fromLine(_ forecast: Forecast, at date: Date) -> String {
         let time = WeatherClock.time(forecast.fetchedAt, in: forecast.zone)
         let sameDay = forecast.calendar.isDate(forecast.fetchedAt, inSameDayAs: date)
         return "From \(sameDay ? time : "\(WeatherClock.day(forecast.fetchedAt, in: forecast.zone, today: date)) \(time)")"
@@ -333,7 +347,7 @@ public struct WeatherHomeView: View {
     private var emptyState: some View {
         let denied = model.locationAccess == .denied
         return EmptyCard(
-            "Add a place to see its weather", systemImage: "cloud.sun",
+            "Where are you?", systemImage: "cloud.sun",
             detail: denied
                 ? "Location is off for Totality. You can still add places by name."
                 : "Your location is asked for only while you use the app, rounded to about 1 km, and never saved."

@@ -7,8 +7,10 @@ extension WeatherModel {
     /// with snow coming, a clear night in London and rain in Seattle.
     public func applyDebugSample(at page: String? = nil) {
         debugPage = page
-        let morning = Date(timeIntervalSince1970: 1_766_678_400) // 9 AM in Salt Lake City
-        self.now = { morning }
+        // The model's own hour, so in the app the hours, the next two hours, the days and the warning are all
+        // still ahead.
+        let clock = self.now
+        let morning = Date(timeIntervalSince1970: (clock().timeIntervalSince1970 / 3600).rounded(.down) * 3600)
         let salt = Self.sample(
             at: morning, zone: "America/Denver", temps: [5.0, 5.8, 6.7, 6.2, 5.6, 4.4, 3.3, 1.5, 0.6, -0.4, -1.7],
             condition: { $0 >= 7 ? .snow : ($0 >= 4 ? .partlyCloudy : .clear) }, daylight: true, turns: true,
@@ -41,12 +43,13 @@ extension WeatherModel {
 
     /// The page with nothing saved, still arriving, unreadable or without a connection, for photographing.
     public func applyDebugState(_ state: String) {
+        if state == "offline" || state == "failed" { applyDebugSample() }
         debugState = state
         switch state {
-        case "empty": (places, forecasts, selected, phase) = ([], [:], nil, .ready)
-        case "failed": phase = .failed
+        case "empty":
+            (places, forecasts, selected, phase) = ([], [:], nil, .ready)
+            locationAccess = .notAsked
         case "loading": phase = .loading
-        case "offline": applyDebugSample()
         default: break
         }
     }

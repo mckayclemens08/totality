@@ -23,7 +23,8 @@ public struct NextHour: Equatable, Sendable {
 
         // Falling now: say when it stops, from the quarter hours if there are any.
         let upcomingMinutes = forecast.minutes.filter { $0.start.addingTimeInterval(15 * 60) > date }
-        let fallingNow = forecast.now.condition.isWet && (forecast.now.precipitation >= wetEnough || (upcomingMinutes.first?.precipitation ?? 0) >= wetEnough / 4)
+        let fresh = date.timeIntervalSince(forecast.fetchedAt) <= 3600
+        let fallingNow = fresh && forecast.now.condition.isWet && (forecast.now.precipitation >= wetEnough || (upcomingMinutes.first?.precipitation ?? 0) >= wetEnough / 4)
         if fallingNow {
             let kind = forecast.now.condition.isSnow ? "Snow" : "Rain"
             if let dry = upcomingMinutes.first(where: { $0.precipitation < wetEnough / 4 }) {
