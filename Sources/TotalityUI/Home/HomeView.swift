@@ -484,6 +484,7 @@ public struct MainNavBar: View {
         }
         .buttonStyle(SoftPress())
         .accessibilityLabel(title)
+        .accessibilityIdentifier(title == "Home" && isCurrent ? "mainBar.top" : "mainBar.\(title)")
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
 }

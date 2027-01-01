@@ -538,6 +538,7 @@ struct ReaderFolderView: View {
         NavigationLink(value: ReaderRoute.journal(nil)) {
             JournalRow(model: model)
         }
+        .accessibilityIdentifier("reader.journalRow")
         .contextMenu {
             JournalActions { action in
                 model.journalAction = action
@@ -715,6 +716,7 @@ struct ReaderFolderView: View {
                           location: showsLocation ? model.library.location(of: item) : nil, model: model,
                           countsMarks: true, isDrive: model.isSampleDrive(item.id))
             }
+            .accessibilityIdentifier(item.kind == .note && item.journal == nil ? "reader.document" : "reader.item")
             .swipeActions {
                 Button("Delete", systemImage: "trash", role: .destructive) { requestDelete(item) }
                 Button("Move", systemImage: "folder") { moving = item }

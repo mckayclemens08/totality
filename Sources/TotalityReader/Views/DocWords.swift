@@ -354,7 +354,9 @@ struct DocWordsPage<Footer: View>: View {
         GeometryReader { space in
             ScrollView {
                 VStack(spacing: 0) {
-                    words.onAppear { WritingTiming.mark("words") }
+                    words
+                        .accessibilityIdentifier("reader.words")
+                        .onAppear { WritingTiming.mark("words") }
                     footer()
                 }
                 .padding(.bottom, Space.s8 * 2)

@@ -428,6 +428,7 @@ struct FixedHomeGrid: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(entry.name)
+        .accessibilityIdentifier(customOpen == nil ? "homeTile.\(entry.name)" : "homeTile.resumeReader")
     }
 
     private func entry(for id: ModuleID) -> ModuleEntry {

@@ -337,7 +337,10 @@ public struct AIHomeView: View {
             if showsEntry {
                 HStack(spacing: Space.s2) {
                     // Opened over another page it closes; in the bar it's a front page with no way back.
-                    if isSheet, let onClose { HeaderButton("Close", systemImage: "xmark", action: onClose) }
+                    if isSheet, let onClose {
+                        HeaderButton("Close", systemImage: "xmark", action: onClose)
+                            .accessibilityIdentifier("ask.close")
+                    }
                     ScreenTitle("Ask")
                     HeaderButton("Activity log", systemImage: "clock") { showingActivity = true }
                     HeaderButton("Access settings", systemImage: "gearshape") { showingAccess = true }
@@ -566,23 +569,22 @@ public struct AIHomeView: View {
     }
 
     private var dictationProblemSheet: some View {
-        NavigationStack {
-            ScrollView {
-                EmptyCard(dictation.problem ?? "", systemImage: "mic") {
-                    if dictation.needsSettings {
-                        SystemSettingsPill("Turn it on", isProminent: true)
-                    } else {
-                        HeaderPill("Try again", isProminent: true) {
-                            dictation.clearProblem()
-                            startDictation()
-                        }
+        // Keep the measured scroll view at the sheet root. sheetHeader supplies the fitted detent.
+        ScrollView {
+            EmptyCard(dictation.problem ?? "", systemImage: "mic") {
+                if dictation.needsSettings {
+                    SystemSettingsPill("Turn it on", isProminent: true)
+                } else {
+                    HeaderPill("Try again", isProminent: true) {
+                        dictation.clearProblem()
+                        startDictation()
                     }
                 }
-                .padding(Space.s4)
             }
-            .background(Backdrop())
-            .sheetHeader("Can’t hear you") { dictation.clearProblem() }
+            .padding(Space.s4)
         }
+        .background(Backdrop())
+        .sheetHeader("Can’t hear you") { dictation.clearProblem() }
         .presentationBackground { Backdrop() }
     }
 

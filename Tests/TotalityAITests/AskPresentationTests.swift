@@ -5,6 +5,21 @@ import TotalityUI
 @testable import TotalityAI
 
 @MainActor @Suite struct AskPresentationTests {
+    @Test func dictationProblemUsesTheSharedFittedHeaderAtTheSheetRoot() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("Sources/TotalityAI/Views/AIHomeView.swift"), encoding: .utf8)
+        let start = try #require(source.range(of: "private var dictationProblemSheet: some View {"))
+        let body = source[start.upperBound...]
+        let end = try #require(body.range(of: "\n    }"))
+        let sheet = body[..<end.lowerBound]
+        #expect(sheet.contains("ScrollView {"))
+        #expect(sheet.contains(".sheetHeader(\"Can’t hear you\")"))
+        #expect(!sheet.contains("NavigationStack"))
+        #expect(!sheet.contains(".presentationDetents"))
+        #expect(!sheet.contains(".fullSheet"))
+    }
+
     @Test func promptGrowsToFitNarrowFields() throws {
         func height(_ width: CGFloat) throws -> Int {
             let renderer = ImageRenderer(content: AIHomeView.entryPlaceholder
