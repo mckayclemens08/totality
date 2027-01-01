@@ -165,8 +165,8 @@ extension GroupsModel {
         var events = history.events + posts
         var members = history.members
         if readOnly {
-            events[0] = .roles(["Dana": 100, "mckay": 0])
-            members = [SharedRoomMember(username: "Dana", role: .owner), SharedRoomMember(username: "mckay", level: 0)]
+            events[0] = .roles(["Dana": 75, "mckay": 0])
+            members = [SharedRoomMember(username: "Dana", level: 75), SharedRoomMember(username: "mckay", level: 0)]
         }
         history = SharedRoomHistory(events: events, members: members, isEncrypted: true)
         return history

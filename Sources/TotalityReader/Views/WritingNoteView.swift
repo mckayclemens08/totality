@@ -442,7 +442,9 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
                 case "cite": showsCite = true
                 case "versions": showsVersions = true
                 case "export": showsExport = true
-                case "marks": showsMarks = true
+                case "marks":
+                    // After its marks have been read, as when a person opens the sheet.
+                    Task { try? await Task.sleep(for: .seconds(1)); showsMarks = true }
                 case "publish":
                     var sample = ArticleDraft()
                     sample.tags = "winter uintas"

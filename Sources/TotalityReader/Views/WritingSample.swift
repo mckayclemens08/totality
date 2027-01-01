@@ -8,35 +8,31 @@ extension ReaderModel {
     #if DEBUG
     static let writingSampleText = """
         For the [[Uintas trip]], December 26 to 29.
-
         #winter
-
         ## Shared
-
         - [x] Spare stove
         - [ ] Two ropes
         - [ ] First aid kit
-
         ## Clothes
-
         Weather is on [[Dawn hike]]. Ask @[Dana](totality:person/dana) about the bear can.
-
         ## Food
-
         Gate code and parking: lot opens at 5.
         """
 
     func addWritingSample() {
-        guard !items.contains(where: { $0.id == Self.writingSampleID }) else { return }
         let now = Date()
-        let item = ReaderItem(id: Self.writingSampleID, kind: .note, title: "Packing notes", mime: MarkdownText.mime,
-                              byteCount: 1_000, createdAt: now, updatedAt: now, listenPosition: 0)
-        // The two docs it links to, so the links lead somewhere.
-        let linked = ["Uintas trip", "Dawn hike"].map { title in
-            ReaderItem(id: UUID(), kind: .note, title: title, mime: MarkdownText.mime, byteCount: 100,
-                       createdAt: now.addingTimeInterval(-86_400), updatedAt: now.addingTimeInterval(-86_400), listenPosition: 0)
+        func note(_ id: UUID, _ title: String, _ date: Date) -> ReaderItem {
+            ReaderItem(id: id, kind: .note, title: title, mime: MarkdownText.mime, byteCount: 1_000,
+                       createdAt: date, updatedAt: date, listenPosition: 0)
         }
-        library = ReaderLibrary(items: library.items + [item] + linked, folders: library.folders)
+        var added: [ReaderItem] = []
+        if !items.contains(where: { $0.id == Self.writingSampleID }) { added.append(note(Self.writingSampleID, "Packing notes", now)) }
+        // The two docs it links to, so the links lead somewhere.
+        for title in ["Uintas trip", "Dawn hike"] where !items.contains(where: { $0.kind == .note && $0.title == title }) {
+            added.append(note(UUID(), title, now.addingTimeInterval(-86_400)))
+        }
+        guard !added.isEmpty else { return }
+        library = ReaderLibrary(items: library.items + added, folders: library.folders)
     }
 
     /// Answers only while one of those screens was asked for.
