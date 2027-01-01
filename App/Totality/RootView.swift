@@ -3935,7 +3935,7 @@ struct RootView: View {
     /// `-show ai -at ask-do` and `ask-all` draw made-up cards; nothing behind them runs.
     private var debugAskPage: Bool {
         #if DEBUG
-        AIHomeView.useDebugSample(page: requestedDebugLaunch?.module == .ai ? requestedDebugLaunch?.scrollPosition : nil)
+        AIHomeView.useDebugSample(page: requestedDebugLaunch?.module == .ai ? requestedDebugLaunch?.scrollPosition ?? "ask" : nil)
         #endif
         return true
     }

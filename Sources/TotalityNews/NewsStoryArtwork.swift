@@ -87,14 +87,16 @@ struct NewsStoryArtwork: View {
         let thumbnail = homeScene != nil && !compact ? Metric.homeNewsThumb : Metric.newsThumb
         Color.clear
             .overlay {
-                if let image {
+                FadingPicture(image) { image in
                     Image(decorative: image, scale: 1)
                         .resizable()
                         .scaledToFill()
-                } else if let homeScene {
-                    SceneArt(homeScene)
-                } else {
-                    theme.surface.color
+                } placeholder: {
+                    if let homeScene {
+                        SceneArt(homeScene)
+                    } else {
+                        theme.surface.color
+                    }
                 }
             }
             .frame(width: fill == nil ? thumbnail.width : nil, height: fill ?? thumbnail.height)

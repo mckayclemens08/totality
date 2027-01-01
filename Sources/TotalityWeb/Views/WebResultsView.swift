@@ -32,7 +32,7 @@ struct WebResultsView: View {
         let search = tab.search
         switch search.phase {
         case .searching:
-            LoadingCard("Web", status: "Searching").padding(.horizontal, Space.s4)
+            PageShape(.list).padding(.horizontal, Space.s4)
         case .failed(let error):
             failure(error)
         case .done where search.results.isEmpty:

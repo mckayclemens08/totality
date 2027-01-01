@@ -1,12 +1,23 @@
 import Foundation
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// Single source of truth for notice display durations (Ruling C4, GAP-71).
 public enum NoticeDuration {
     /// Four seconds for plain informational notices.
     public static let plain: TimeInterval = 4
-    /// Five seconds for notices with an Undo button.
-    public static let undo: TimeInterval = 5
+    /// Five seconds for notices with an Undo button, and longer with VoiceOver on, which has to read its
+    /// way to the button.
+    public static var undo: TimeInterval {
+        #if os(iOS)
+        if Thread.isMainThread, MainActor.assumeIsolated({ UIAccessibility.isVoiceOverRunning }) { return spokenUndo }
+        #endif
+        return shortUndo
+    }
+    static let shortUndo: TimeInterval = 5
+    static let spokenUndo: TimeInterval = 15
 
     public static func seconds(hasUndo: Bool) -> TimeInterval {
         hasUndo ? undo : plain

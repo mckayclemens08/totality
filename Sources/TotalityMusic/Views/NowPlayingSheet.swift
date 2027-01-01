@@ -70,7 +70,7 @@ struct NowPlayingSheet: View {
                     timeline(theme)
                     transport(theme)
                 } else if model.phase == .loading {
-                    LoadingCard("Music", status: "Loading")
+                    PageShape(.detail)
                 } else {
                     EmptyCard("Nothing is playing", systemImage: "music.note")
                 }

@@ -35,7 +35,7 @@ public struct ProfileEditorSheet: View {
                             HeaderPill("Try again") { Task { await model.loadProfile() } }
                         }
                     } else {
-                        LoadingCard("Profile", status: "Loading your profile")
+                        PageShape(.detail)
                     }
                 }
                 .statePage()

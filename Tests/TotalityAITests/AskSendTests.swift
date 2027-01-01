@@ -157,7 +157,8 @@ struct AskSendTests {
         model.notice = nil
         await model.runWebSearch(messageID: id, query: "trail conditions")
         search = try #require(model.messages.first { $0.id == id }?.webSearch)
-        #expect(search.status == .searched && search.problem == nil && model.notice == nil)
+        // A search cut short is offered again, never left as done with nothing to show.
+        #expect(search.status == .pending && search.problem == nil && model.notice == nil)
         #expect(!AIWebSearchProblem.signedOut.canRetry && AIWebSearchProblem.limitReached.canRetry)
     }
 

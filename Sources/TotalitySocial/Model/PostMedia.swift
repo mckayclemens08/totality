@@ -34,9 +34,13 @@ public struct PostMedia: Codable, Hashable, Sendable {
     public var key: String?
     /// Nil for a file in Supabase Storage, where posts made before the move keep theirs.
     public var store: Store?
+    /// A photo's blurry stand-in (`BlurCode`). A public photo's goes up openly; a sealed one's stays inside
+    /// the encrypted event with its key.
+    public var blur: Data?
 
     public init(kind: Kind, path: String, size: Int, width: Int? = nil, height: Int? = nil, duration: Double? = nil, key: String? = nil,
-                store: Store? = .totality) {
+                store: Store? = .totality, blur: Data? = nil) {
+        self.blur = blur
         self.kind = kind
         self.store = store
         self.path = path
@@ -52,7 +56,7 @@ public struct PostMedia: Codable, Hashable, Sendable {
 
     var gridPhoto: Self {
         guard store == .bluesky, let url = blueskyThumbnailURL else { return self }
-        return Self(kind: kind, path: url.absoluteString, size: size, width: width, height: height, store: .bluesky)
+        return Self(kind: kind, path: url.absoluteString, size: size, width: width, height: height, store: .bluesky, blur: blur)
     }
 
     public var isSealed: Bool { key != nil }
@@ -60,9 +64,10 @@ public struct PostMedia: Codable, Hashable, Sendable {
     /// The author's account ID, the first part of the path.
     public var folder: String { String(path.prefix { $0 != "/" }) }
 
-    /// The same file as Totality's server is told about it: no key.
+    /// The same file as Totality's server is told about it: no key, and for a sealed file no blur code.
     public var forServer: PostMedia {
         var copy = self
+        if copy.key != nil { copy.blur = nil }
         copy.key = nil
         return copy
     }

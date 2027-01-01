@@ -44,7 +44,7 @@ struct AddFoodSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     FilterPills(Scope.allCases, selection: Binding(get: { scope }, set: { chosenScope = $0 })) { $0.name }
                     if searching {
-                        LoadingCard("Food", status: "Searching")
+                        PageShape(.list)
                     }
                     switch scope {
                     case .recent: recentList(recent)

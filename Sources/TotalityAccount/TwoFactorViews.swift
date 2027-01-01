@@ -135,7 +135,7 @@ struct TwoFactorScreen: View {
     @ViewBuilder private var status: some View {
         switch model.phase {
         case .loading:
-            LoadingCard("Two-factor", status: "Loading")
+            PageShape(.list)
         case .failed:
             StepCard("Couldn’t reach Totality", detail: "Two-factor is unchanged", systemImage: "exclamationmark.triangle", tint: Theme.current.danger.color) {
                 HeaderPill("Try again", isProminent: true, expands: true) { Task { await model.tryAgain() } }

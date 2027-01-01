@@ -468,10 +468,13 @@ public final class ContactsModel {
         changed.deletedAt = now
         changed.isFavourite = false
         guard await save(changed, over: card) != nil else { return }
-        let gone = JustDeleted(card: card, until: Date().addingTimeInterval(NoticeDuration.undo))
+        // A second deletion while the bar is up joins it, so one Undo puts all of them back.
+        let earlier = justDeleted.map { $0.earlier + [$0.card] } ?? []
+        let seconds = NoticeDuration.undo
+        let gone = JustDeleted(card: card, until: Date().addingTimeInterval(seconds), earlier: earlier)
         justDeleted = gone
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(NoticeDuration.undo))
+            try? await Task.sleep(for: .seconds(seconds))
             if self?.justDeleted == gone { self?.justDeleted = nil }
         }
     }
@@ -479,13 +482,14 @@ public final class ContactsModel {
     struct JustDeleted: Equatable {
         let card: ContactCard
         let until: Date
+        var earlier: [ContactCard] = []
     }
 
     /// Puts back what was just deleted, a favorite included.
     func undoDelete() async {
         guard let gone = justDeleted else { return }
         justDeleted = nil
-        await restore(gone.card)
+        for card in gone.earlier + [gone.card] { await restore(card) }
     }
 
     public func restore(_ card: ContactCard) async {
