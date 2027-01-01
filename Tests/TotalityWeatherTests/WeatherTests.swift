@@ -422,6 +422,14 @@ import TotalityCore
         #expect(model.glance?.lines == ["Provo · 41° Partly cloudy", "H 46°  L 28°", "Snow likely after 7 PM"])
     }
 
+    /// The page showed its loading shapes for ever: the first failure by itself was kept quiet.
+    @Test func aPhoneThatCannotFindItselfSaysSoTheFirstTime() async throws {
+        let model = try model(location: FakeLocation(access: .allowed))
+        await model.load()
+        await model.refresher.refresh(.automatic)
+        #expect(model.current?.isHere == true && model.problemLine == WeatherModel.noLocationLine)
+    }
+
     @Test func aPhoneThatCannotFindItselfSaysSo() async throws {
         let location = FakeLocation(access: .allowed)
         let model = try model(location: location)

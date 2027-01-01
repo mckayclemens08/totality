@@ -1385,6 +1385,7 @@ struct RootView: View {
             }
         }
         .onChange(of: open) { _, new in
+            if new != nil { keyReminderDue = true }
             coverIsUp = new != nil
             if new == nil {
                 if let next = audioModuleAfterDismiss {
@@ -1580,6 +1581,10 @@ struct RootView: View {
     }
     #endif
 
+    /// The reminder to copy the recovery key is ready a moment after Home is. It waits until Home has been
+    /// left once, so nothing moves under a finger about to tap.
+    @State private var keyReminderDue = false
+
     private var isBringingOver: Bool { account.map { AccountHomeNotices.isBringingOver($0) } ?? false }
 
     /// Strict single priority order so at most ONE notice occupies the Home slot (HOME-13).
@@ -1596,11 +1601,12 @@ struct RootView: View {
         let arriving: AlertRouter.Request? = nil
         #endif
         let hasThings = !(tasks?.tasks.isEmpty ?? true) || !(reader?.library.items.isEmpty ?? true) || !messages.chats.isEmpty
-        let telling = {
+        let telling: AccountModel? = {
             #if DEBUG
-            if debugLaunch?.state == .sample { return nil as AccountModel? }
+            if debugLaunch?.state == .sample { return nil }
             #endif
-            return isSignedIn ? account.flatMap { AccountHomeNotices.shows($0, hasSomethingToLose: hasThings) ? $0 : nil } : nil
+            guard isSignedIn, let account, keyReminderDue || isBringingOver else { return nil }
+            return AccountHomeNotices.shows(account, hasSomethingToLose: hasThings) ? account : nil
         }()
         let failed = !offline && homeRefreshFailed
         let removal = groups.flatMap { GroupRemovalNotice(model: $0) }

@@ -220,7 +220,9 @@ public final class WeatherModel {
     public var problemLine: String? {
         if debugState == "offline" { return Refresher.offlineLine }
         if debugState == "failed" { return "The forecast didn’t answer." }
-        guard let problem = refresher.problem else { return nil }
+        // With no forecast to show, the first failure is said straight away.
+        let empty = shown.contains { forecast(for: $0) == nil }
+        guard let problem = refresher.problem ?? (empty ? refresher.lastProblem : nil) else { return nil }
         if problem == Refresher.offlineLine {
             guard let updatedAt else { return "You're offline. Weather will show once you're back online." }
             return "You're offline. This forecast is from \(WeatherClock.time(updatedAt, in: .current))."

@@ -102,7 +102,7 @@ final class OpeningTimesTests: LivePhoneTestCase {
     @MainActor
     private func returnHome(_ app: XCUIApplication) throws {
         // A tile can open the very thing it shows, such as a post, which has no bar.
-        for _ in 0..<3 where !app.buttons["mainBar.Home"].exists {
+        for _ in 0..<4 where !app.buttons["mainBar.Home"].isHittable {
             try tap(app.buttons.matching(NSPredicate(format: "label == 'Back'")).firstMatch, in: app)
             _ = app.buttons["mainBar.Home"].waitForExistence(timeout: 3)
         }
