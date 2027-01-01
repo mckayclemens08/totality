@@ -22,6 +22,12 @@ export function setCitationText(render) {
 /// `refreshCitations` after changing them.
 let knownDocs = new Set();
 let followWiki = () => {};
+
+/// What tapping a tag in the words does. Main sets it.
+let followTag = () => {};
+export function setTagFollow(follow) {
+  followTag = follow;
+}
 export function setWikiDocs(docs, follow) {
   knownDocs = docs;
   if (follow) followWiki = follow;
@@ -49,10 +55,11 @@ class CheckboxWidget extends WidgetType {
     return other.checked === this.checked && other.pos === this.pos;
   }
   toDOM(view) {
-    const box = document.createElement("input");
-    box.type = "checkbox";
+    // Drawn by the stylesheet: the app's round box, with 44 points to tap.
+    const box = document.createElement("span");
     box.className = "cm-tl-task";
-    box.checked = this.checked;
+    box.setAttribute("role", "checkbox");
+    box.setAttribute("aria-checked", String(this.checked));
     box.setAttribute("aria-label", this.checked ? "Done" : "Not done");
     box.addEventListener("mousedown", (event) => event.preventDefault());
     box.addEventListener("click", (event) => {
@@ -65,6 +72,46 @@ class CheckboxWidget extends WidgetType {
   ignoreEvent() {
     return false;
   }
+}
+
+/// A tag written in the words, looking like a tag. Tapping it opens its list.
+class TagWidget extends WidgetType {
+  constructor(tag) {
+    super();
+    this.tag = tag;
+  }
+  eq(other) {
+    return other.tag === this.tag;
+  }
+  toDOM() {
+    const span = document.createElement("span");
+    span.className = "cm-tl-tag";
+    span.setAttribute("role", "button");
+    span.textContent = "#" + this.tag;
+    span.addEventListener("mousedown", (event) => event.preventDefault());
+    span.addEventListener("click", (event) => {
+      event.preventDefault();
+      followTag(this.tag);
+    });
+    return span;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+/// Where a `#` is part of something else, not a tag.
+const notTagged = new Set([
+  "InlineCode", "FencedCode", "CodeBlock", "FrontMatter", "Link", "Image", "URL", "Autolink", "WikiLink", "Attribute",
+  "Citation", "NarrativeCitation",
+]);
+const tagPattern = /(^|[\s(\[,;])#([A-Za-z_][A-Za-z0-9_\/-]{0,63})/g;
+
+function inside(state, pos) {
+  for (let node = syntaxTree(state).resolveInner(pos, 1); node; node = node.parent) {
+    if (notTagged.has(node.name)) return true;
+  }
+  return false;
 }
 
 class RuleWidget extends WidgetType {
@@ -179,7 +226,12 @@ function decorate(view, focused) {
           return;
         }
         if (marks[name]) {
-          if (node.to > node.from) found.push(marks[name].range(node.from, node.to));
+          const address = name === "Link" && node.node.getChild("URL");
+          // A person reads as their name, heavier, not as a link to another doc.
+          if (address && state.sliceDoc(address.from, address.to).startsWith("totality:person/")) {
+            const at = state.sliceDoc(node.from - 1, node.from) === "@" ? node.from - 1 : node.from;
+            found.push(mark("cm-tl-mention").range(at, node.to));
+          } else if (node.to > node.from) found.push(marks[name].range(node.from, node.to));
           if (name === "Link" && !isActive(node.from)) {
             // `[words](address)` reads as just the words.
             const text = state.sliceDoc(node.from, node.to);
@@ -236,6 +288,7 @@ function decorate(view, focused) {
           return;
         }
         if (name === "TaskMarker") {
+          lineClass(node.from, node.from, "cm-tl-taskline");
           if (isActive(node.from)) return;
           const checked = /x/i.test(state.sliceDoc(node.from, node.to));
           const lineStart = state.doc.lineAt(node.from).from;
@@ -325,6 +378,18 @@ function decorate(view, focused) {
         }
       },
     });
+    for (let pos = from; pos <= to; ) {
+      const each = state.doc.lineAt(pos);
+      for (const match of each.text.matchAll(tagPattern)) {
+        const start = each.from + match.index + match[1].length;
+        const end = start + match[2].length + 1;
+        if (inside(state, start)) continue;
+        found.push(isActive(start)
+          ? mark("cm-tl-tag").range(start, end)
+          : Decoration.replace({ widget: new TagWidget(match[2]) }).range(start, end));
+      }
+      pos = each.to + 1;
+    }
   }
   return Decoration.set(found, true);
 }

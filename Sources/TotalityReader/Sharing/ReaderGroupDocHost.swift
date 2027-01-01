@@ -577,6 +577,9 @@ private struct ReaderGroupDocView: View {
             key: room + (docState.docID?.uuidString ?? "") + "\(accessLevel)", arrived: marksShown.map(\.mark.id),
             load: {
                 let shelf = markShelf
+                #if DEBUG
+                if ["gmarks", "gread"].contains(DebugSampleAssets.page) { return shelf.versions(Self.sampleJustMine()) }
+                #endif
                 return shelf.versions(await shelf.privateMarks())
             },
             change: { change in
@@ -591,6 +594,18 @@ private struct ReaderGroupDocView: View {
             cannot: { errorMessage = "These words can’t be marked." },
             who: { shelf.who($0) }, mayRemove: { shelf.mayRemove($0) })
     }
+
+    #if DEBUG
+    /// A mark only its maker sees, beside the two the sample room holds.
+    private static func sampleJustMine() -> [ReaderMarks.Version] {
+        var marks = ReaderMarks(item: UUID())
+        let words = "No fires above 10,000 feet."
+        if let mark = ReaderMark.held(.highlight, over: (words as NSString).range(of: words), in: words) {
+            marks.add(mark, as: mark.id)
+        }
+        return marks.shown
+    }
+    #endif
 
     /// Whether its words can be changed here. A file has none.
     private var canEdit: Bool { fileID == nil && canChange }
@@ -937,6 +952,9 @@ private struct ReaderGroupDocView: View {
         }
         .modifier(WritingMarking(source: markSource, editor: editor, showsMarks: $showsMarks))
         .task {
+            #if DEBUG
+            if DebugSampleAssets.page == "gmarks" { showsMarks = true }
+            #endif
             await openEditorIfNeeded()
         }
         .onChange(of: editor.phase) {
@@ -989,7 +1007,7 @@ private struct ReaderGroupDocView: View {
     private func wordsAndPhotos(_ text: String) -> some View {
         ForEach(Array(PhotoReferences.pieces(of: text).enumerated()), id: \.offset) { _, piece in
             switch piece {
-            case .text(let words): SharedBlockText(text: words)
+            case .text(let words): DocWords.paragraph(words)
             case .photo(let id): DocPhotoView(isKnown: docState.photos[id] != nil) { try await photo(id) }
             }
         }
@@ -1012,7 +1030,32 @@ private struct ReaderGroupDocView: View {
         if !accessLost, !photos.isEmpty { editor.usePhotos(Array(photos.values)) }
     }
 
-    private var documentPreview: some View {
+    /// The saved copy someone is reading keeps its warning cards. Otherwise it's only standing in for the page,
+    /// so it lays the words out exactly as the page will.
+    @ViewBuilder private var documentPreview: some View {
+        if !editingBody, savedCopy || showsSampleCopy {
+            copyPreview
+        } else {
+            let words = DocWords(
+                text: pending?.text ?? DocBlocks.join(visibleProseBlocks.map(\.text)), photos: Array(photos.values),
+                synced: { source in
+                    AnyView(SyncedBlockCard(source: source, docRoom: room, canEditDoc: false, lookup: blocks) { _ in false })
+                }
+            )
+            DocWordsPage(words: words, onTap: beginEditing) {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    if case .failed(let message) = editor.phase {
+                        Text(message).font(Typeface.callout)
+                        Button("Try again") { Task { await editor.retry() } }
+                    }
+                    privateCopyCard
+                }
+                .padding(Space.s4)
+            }
+        }
+    }
+
+    private var copyPreview: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
                 if case .failed(let message) = editor.phase {
@@ -1029,7 +1072,7 @@ private struct ReaderGroupDocView: View {
                             } else if let warning = ReaderGroupDocHost.warningText(block.text) {
                                 HStack(spacing: Space.s3) {
                                     Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.current.gold.color)
-                                    SharedBlockText(text: warning)
+                                    DocWords.paragraph(warning)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(Space.s4)
@@ -1179,13 +1222,17 @@ private struct ReaderGroupDocView: View {
 
     private func openEditorIfNeeded() async {
         guard fileID == nil, !accessLost, !isVoided, docState.isComplete, baseProse == nil, file == nil else { return }
-        await editor.start()
+        // The words are on screen already; the page gets ready behind them.
+        async let page: Void = editor.start()
         guard !accessLost else { return }
         let prose = visibleProseBlocks
         if canEdit, let draft = await drafts?.docDrafts()[room], draft.docID == docState.docID {
             pending = draft
         }
-        guard baseProse == nil else { return }
+        guard baseProse == nil else {
+            await page
+            return
+        }
         let text = pending?.text ?? DocBlocks.join(prose.map(\.text))
         editor.onSynced = { source, index in Task { await openTapped(source, index: index) } }
         editor.onOpen = { openURL($0) }
@@ -1194,6 +1241,7 @@ private struct ReaderGroupDocView: View {
         theirChangesWait = pending != nil
         savedRevision = pending == nil ? editor.revision : -1
         if pending != nil { await saveBlocks() }
+        await page
     }
 
     /// Someone else changed the doc while it's open. With nothing unsaved here, the editor takes the new text;

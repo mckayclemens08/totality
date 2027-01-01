@@ -171,6 +171,7 @@ struct ChatView: View {
     @State private var openedAppointmentMessage = false
     @State private var appointmentLookup: AppointmentMessageLookup?
     @State private var appointmentAttempt = 0
+    @State private var searching = false
     @State private var showingPins = false
     @State private var reportingChat = false
     /// They were blocked with the report, so there's no chat to come back to.
@@ -1061,13 +1062,20 @@ struct ChatView: View {
             HeaderButton("Threads", systemImage: "bubble.left.and.bubble.right") {
                 threadSheet = ThreadDestination(root: nil)
             }
-            if model.threadRoot == nil && model.channelAccess == nil {
-                HeaderMenu("More", systemImage: "ellipsis") {
+            HeaderButton("Search this chat", systemImage: "magnifyingglass") { searching = true }
+            if !model.pins.isEmpty {
+                HeaderButton("Pins", systemImage: "pin") { showingPins = true }
+            }
+            HeaderMenu("More", systemImage: "ellipsis") {
+                if model.threadRoot == nil && model.channelAccess == nil {
                     Button("Open-once photo or video", systemImage: "timer") { showingOncePhotos = true }
                 }
+                if model.pins.isEmpty {
+                    Button("Pins", systemImage: "pin") { showingPins = true }
+                }
             }
-            if model.pins.isEmpty {
-                HeaderButton("Pins", systemImage: "pin") { showingPins = true }
+            .sheet(isPresented: $searching) {
+                MessageSearchView(model: messages, room: model.chatID) { _ in searching = false }
             }
         } else { chatMenu }
     }

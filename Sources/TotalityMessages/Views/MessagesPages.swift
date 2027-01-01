@@ -130,6 +130,8 @@ private struct RequestCard: View {
 /// Finds chats by name and messages by the words in them, on this iPhone.
 struct MessageSearchView: View {
     let model: MessagesModel
+    /// Set to look only through one chat's messages.
+    var room: String? = nil
     let onOpen: (String) -> Void
     @State private var query: String
     @State private var depth = 1
@@ -138,8 +140,9 @@ struct MessageSearchView: View {
     @FocusState private var typing: Bool
     @Environment(\.dismiss) private var dismiss
 
-    init(model: MessagesModel, query: String = "", onOpen: @escaping (String) -> Void) {
+    init(model: MessagesModel, query: String = "", room: String? = nil, onOpen: @escaping (String) -> Void) {
         self.model = model
+        self.room = room
         self.onOpen = onOpen
         _query = State(initialValue: query)
     }
@@ -151,7 +154,8 @@ struct MessageSearchView: View {
     }
 
     var body: some View {
-        let chats = asked.isEmpty ? [] : model.filtered(query)
+        let chats = asked.isEmpty || room != nil ? [] : model.filtered(query)
+        let found = room.map { only in words.results.filter { $0.roomID == only } } ?? words.results
         ScrollView {
             VStack(alignment: .leading, spacing: Metric.tileGap) {
                 SearchBox("Search", text: $query).focused($typing)
@@ -164,10 +168,10 @@ struct MessageSearchView: View {
                         }
                     }
                 }
-                if !words.results.isEmpty {
+                if !found.isEmpty {
                     SectionLabel("Messages", sentenceCase: true)
                     GlassGroup {
-                        ForEach(Array(words.results.enumerated()), id: \.element.id) { index, hit in
+                        ForEach(Array(found.enumerated()), id: \.element.id) { index, hit in
                             if index > 0 { RowLine() }
                             row(hit)
                         }

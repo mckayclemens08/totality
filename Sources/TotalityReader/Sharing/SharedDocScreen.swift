@@ -241,13 +241,7 @@ struct SharedDocScreen: View {
                     .onSubmit { Task { await shared.rename(room, to: title) } }
                 statusLine
                     .padding(.horizontal, Space.s4)
-                WritingEditorView(controller: editor, webView: editor.webView)
-                    .overlay {
-                        if base == nil || editor.phase == .starting {
-                            ProgressView()
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                    }
+                WritingSurface(editor: editor, words: waitingWords)
             }
             .safeAreaInset(edge: .bottom) {
                 WritingBar(controller: editor)
@@ -262,15 +256,15 @@ struct SharedDocScreen: View {
                     .padding(.top, Space.s4)
                 statusLine
                     .padding(.horizontal, Space.s4)
-                WritingEditorView(controller: editor, webView: editor.webView)
-                    .overlay {
-                        if base == nil || editor.phase == .starting {
-                            ProgressView()
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                    }
+                WritingSurface(editor: editor, words: waitingWords)
             }
         }
+    }
+
+    /// What's already here of the doc, shown while the page gets ready.
+    private var waitingWords: DocWords? {
+        guard let text = base == nil ? doc.flatMap({ $0.isComplete ? $0.text : nil }) : editor.text else { return nil }
+        return DocWords(text: text, photos: shared.openedPhotos(in: room), docs: model.docTitles)
     }
 
     private var statusLine: some View {
@@ -287,10 +281,10 @@ struct SharedDocScreen: View {
         postedTitle = doc.title
         editor.onOpen = { openURL($0) }
         editor.onRefresh = { await catchUp() }
-        await editor.start()
         editor.load(doc.text, docs: model.docTitles, photos: shared.openedPhotos(in: room), readOnly: !canEdit)
         base = doc.visibleBlocks
         savedRevision = editor.revision
+        await editor.start()
     }
 
     /// The page is going away. Words that couldn't be sent are kept, encrypted, as a doc in the Reader.

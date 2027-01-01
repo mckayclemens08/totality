@@ -69,7 +69,8 @@ struct WritingMarking: ViewModifier {
             .sheet(isPresented: $showsMarks, onDismiss: show) {
                 MarksSheet(
                     marks: session?.marks ?? [], text: editor.text, onOpen: { opened = $0 }, who: source.who,
-                    mayRemove: source.mayRemove, onRemove: { version in Task { await session?.erase([version.revision]) } })
+                    mayRemove: source.mayRemove, onRemove: { version in Task { await session?.erase([version.revision]) } },
+                    onUndo: { Task { await session?.undo() } })
             }
             .sheet(item: Binding(get: { session?.draft }, set: { session?.draft = $0 })) { draft in
                 if let session {
