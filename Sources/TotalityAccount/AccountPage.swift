@@ -497,38 +497,85 @@ private struct ConnectedAccountsScreen: View {
     }
 }
 
-/// Brief privacy summary reachable from Account; Stage 9 expands the full external-services disclosure.
+/// Account → Privacy: the main points of usetotality.com/privacy, written into the app so they read offline.
+/// `PrivacyTextTests` checks both texts against the outside addresses in the code.
 private struct AccountPrivacyPreviewScreen: View {
+    private struct Line: Identifiable {
+        let name: String
+        let detail: String
+        var id: String { name }
+    }
+
+    private static let others = [
+        Line(name: "Public posts and profile", detail: "Not sealed. People signed in to Totality can see your posts for Everyone, likes, comments, who you follow, name, photo and bio."),
+        Line(name: "Pages, forms and public groups", detail: "What you publish can be read by anyone with its link. Form answers aren’t sealed until your iPhone adds them. A public group’s listing isn’t sealed."),
+        Line(name: "Outside email", detail: "It is readable briefly in memory when it arrives or leaves, then sealed on arrival. A calendar invitation to someone outside Totality is an ordinary email."),
+        Line(name: "What our servers know", detail: "Who messages or calls whom, who is in a group’s rooms, when, and how big things are. Not the words."),
+        Line(name: "Your recovery key", detail: "Made on your iPhone and kept in its Keychain, and in iCloud Keychain if that’s on. It opens a sealed copy of your keys. Without it and your devices, nobody can get your things back."),
+    ]
+
+    private static let companies = [
+        Line(name: "Apple", detail: "Alerts. Weather and Music. Maps: places you look up, and your location and an event’s place for “Leave by”."),
+        Line(name: "Open-Meteo", detail: "Your area or a city you type, for the forecast."),
+        Line(name: "National Weather Service", detail: "Your rough location in the US, for weather warnings."),
+        Line(name: "OpenStreetMap", detail: "The area you look for trails in."),
+        Line(name: "Wikidata and GDELT", detail: "Words you search news for: Wikidata for publishers, GDELT for topics."),
+        Line(name: "News publishers", detail: "That your iPhone asked for their stories and pictures."),
+        Line(name: "Google", detail: "What you do with Gmail, Calendar, Photos and Drive once you connect them."),
+        Line(name: "iCloud Mail", detail: "Your iPhone reaches your mailbox directly when connected."),
+        Line(name: "Spotify, YouTube", detail: "What you search and play there. A music server of your own gets its sign-in and what you play."),
+        Line(name: "Bluesky", detail: "Your iPhone asks for its posts unless you turn them off in Social. If you connect an account, also what you like, repost, follow or reply to."),
+        Line(name: "Open Food Facts and USDA", detail: "Foods and barcodes you look up, through our server, without your name."),
+        Line(name: "Web search", detail: "Your words go through our server to services such as Bing, Brave and Wikipedia, without your name. DuckDuckGo gets them only if you tap to search there."),
+        Line(name: "Hugging Face", detail: "Sends the Ask model when you tap Download. What you ask stays on your iPhone."),
+        Line(name: "Websites and senders", detail: "A site you open sees your internet address, like any browser. So do senders of mail pictures you load."),
+    ]
+
+    private static let servers = [
+        Line(name: "Supabase", detail: "Your account, profile photo, public posts and sealed copies of your things."),
+        Line(name: "Oracle", detail: "Our server there keeps messages, mail and files, sealed, and public post photos and videos, which aren’t."),
+        Line(name: "Cloudflare", detail: "Carries traffic to our server and outside email, so it can see what isn’t sealed as it passes. In some calls, both phones’ addresses, never the sound."),
+    ]
+
+    private static let yours = [
+        Line(name: "Save copies", detail: "From inside Reader, Hiking, Health, Groups and Ask. There’s no one button for everything yet."),
+        Line(name: "Delete your account", detail: "In Account. You have 7 days to cancel, then it’s removed from our servers. Backups let go about a week later."),
+        Line(name: "What stays", detail: "Turning something off doesn’t undo what was already sent. Copies other people or companies have stay with them."),
+    ]
+
     var body: some View {
         DetailScreen(title: "Privacy") {
-            AccountDetail(text: "What we can’t read: messages, files, photos, notes, journal, tasks, calendar, health, contacts, hikes, and personal music files.")
-            AccountDetail(text: "Outside email is readable briefly in memory when it arrives or leaves, then sealed on arrival. Public profile details, articles, and published docs are unencrypted by choice.")
+            AccountDetail(text: "What we can’t read: messages, private files, photos, notes, journal, tasks, calendar, health, contacts, hikes, and personal music files.")
+            AccountDetail(text: "They’re sealed on your iPhone before upload. People you share them with can read them.")
+            section("What others can see", Self.others)
+            section("Who else this iPhone talks to", Self.companies)
+            section("Where Totality runs", Self.servers)
+            section("Take it with you or delete it", Self.yours)
             GlassGroup {
-                SectionLabel("Who else this iPhone talks to", sentenceCase: true)
-                    .padding(.top, Space.s2)
-                ForEach([
-                    ("Apple", "Weather, Music, alerts"),
-                    ("Open-Meteo", "Your area, for the forecast"),
-                    ("National Weather Service", "Approximate US coordinates for weather alerts"),
-                    ("OpenStreetMap", "Your area, for trails"),
-                    ("Wikidata and GDELT", "Words you search news for"),
-                    ("Google", "What you connect"),
-                    ("iCloud Mail", "Your mailbox directly when connected"),
-                    ("Spotify, YouTube", "What you play there"),
-                    ("Bluesky", "Posts you see and like"),
-                    ("Open Food Facts", "Foods you look up, through our server"),
-                    ("Cloudflare", "Both phones’ addresses in some calls, never the sound"),
-                ], id: \.0) { name, detail in
-                    VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                        Text(name)
-                            .font(Typeface.callout)
-                            .foregroundStyle(Theme.current.textPrimary.color)
-                        Text(detail)
-                            .font(Typeface.caption)
-                            .foregroundStyle(Theme.current.textSecondary.color)
-                    }
-                    .padding(.vertical, Space.s2)
+                Link(destination: URL(string: "https://usetotality.com/privacy")!) {
+                    SettingsRow("Full privacy policy", value: nil, systemImage: "doc.text", iconColor: Theme.current.textSecondary.color)
                 }
+                .buttonStyle(TextPress())
+            }
+        }
+    }
+
+    @ViewBuilder private func section(_ title: String, _ lines: [Line]) -> some View {
+        SectionLabel(title, sentenceCase: true)
+        GlassGroup {
+            ForEach(lines) { line in
+                VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                    Text(line.name)
+                        .font(Typeface.callout)
+                        .foregroundStyle(Theme.current.textPrimary.color)
+                    Text(line.detail)
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, Space.s2)
+                .accessibilityElement(children: .combine)
             }
         }
     }

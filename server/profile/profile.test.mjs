@@ -181,6 +181,12 @@ test('the homepage and privacy policy are fixed pages anyone can read', async ()
   // and it has to say which posts are public and which are end-to-end encrypted.
   assert.doesNotMatch(policy, /<li>Your content is encrypted/)
   assert.match(policy, /Everyone posts are public/)
+  assert.match(policy, /You then have 7 days to cancel/)
+  assert.match(policy, /about a week later/)
+  assert.match(policy, /doesn't undo what was already sent/)
+  assert.match(policy, /it can see what isn't sealed as it passes/)
+  assert.match(policy, /iCloud Keychain/)
+  assert.doesNotMatch(policy, /can't delete a whole account/)
   assert.match(policy, /Friends and Close-friends posts, and the likes and comments on them, go through Totality's Matrix server in end-to-end encrypted rooms/)
   assert.match(policy, /Reports are stored readable on the server/)
   // Pushes, published pages and public forms are live, and the policy has to say what each one shares.
