@@ -177,6 +177,22 @@ public struct AIReadAccess: Sendable {
     }
 }
 
+/// Why the web didn't answer, in the words Web itself uses.
+public enum AIWebSearchProblem: String, Error, LocalizedError, Codable, Sendable, Equatable {
+    case down, offline, signedOut, limitReached
+
+    public var errorDescription: String? {
+        switch self {
+        case .down: "Search is down"
+        case .offline: "You’re offline. Check your connection and try again."
+        case .signedOut: "Sign in to search. Search runs on your server, so it needs your Totality sign-in."
+        case .limitReached: "That’s a lot of searches. Try again in a little while."
+        }
+    }
+
+    public var canRetry: Bool { self == .down || self == .offline || self == .limitReached }
+}
+
 public enum AISourceBridgeError: Error, LocalizedError, Equatable {
     case unavailable(String)
     case failed(String)

@@ -178,9 +178,19 @@ public final class AIModel {
         }
         let savedMessages = await vault.messages()
         guard !closed, phase == .loading else { return }
+        var unanswered: [UUID] = []
         messages = (savedMessages ?? []).map { saved in
             var message = saved
             message = message.redactingSecrets()
+            // The app closed before the answer came: it may have gone, so it is never offered again.
+            if let proposal = message.proposal, proposal.isSending, let check = proposal.kind.checkAfterSending {
+                message.proposal?.metadata["sending"] = nil
+                message.proposal?.metadata["result"] = AskSendReport.maybeSent
+                message.proposal?.metadata["note"] = check.words
+                message.proposal?.metadata["opens"] = check.module.rawValue
+                message.proposal?.status = .approved
+                unanswered.append(proposal.id)
+            }
             if let proposal = message.proposal, !proposal.isValid(body: proposal.body) { message.proposal = nil }
             message.choices = message.choices?.filter { $0.status == .pending && $0.isValid(body: $0.body) }
             if message.choices?.isEmpty == true { message.choices = nil }
@@ -194,6 +204,7 @@ public final class AIModel {
         }
         // History saved before secrets were hidden is rewritten without them.
         if messages != (savedMessages ?? []) { await persistMessages() }
+        for id in unanswered { await updateActivity(id: id, result: AskSendReport.maybeSent, outcome: .info) }
         schedules = await vault.schedules() ?? AISchedules()
         localModelStatus = modelStore.status()
         phase = .ready
@@ -362,7 +373,7 @@ public final class AIModel {
         var ended: [UUID] = []
         var next = messages
         for index in next.indices {
-            if let proposal = next[index].proposal, proposal.status == .pending {
+            if let proposal = next[index].proposal, proposal.status == .pending, !proposal.isSending {
                 next[index].proposal?.status = .declined
                 ended.append(proposal.id)
             }
@@ -829,8 +840,22 @@ public final class AIModel {
         proposal.metadata["failed"] = nil
         approving.insert(proposal.id)
         defer { approving.remove(proposal.id) }
+        // Saved before it starts, so that closing the app part way never offers to send it again.
+        if proposal.kind.checkAfterSending != nil {
+            proposal.metadata["sending"] = "1"
+            messages[index].proposal = proposal
+            do { try await vault.saveMessages(messages.filter { !ephemeralMessageIDs.contains($0.id) }) }
+            catch {
+                proposal.metadata["sending"] = nil
+                proposal.metadata["failed"] = "Couldn’t save, so nothing was sent."
+                notice = proposal.metadata["failed"]
+                if let current = messages.firstIndex(where: { $0.id == messageID }) { messages[current].proposal = proposal }
+                return
+            }
+        }
         do {
             let execution = try await perform(proposal, editedBody: body, bridge: bridge)
+            proposal.metadata["sending"] = nil
             if proposal.kind.isReversible {
                 let applied = AIPlan.Applied(stepID: proposal.id, result: execution.result, undo: execution.undo)
                 var plan = AIPlan(steps: [proposal], followUps: [])
@@ -850,6 +875,7 @@ public final class AIModel {
             await updateActivity(id: proposal.id, result: [resultText, execution.note].compactMap { $0 }.joined(separator: ". "), outcome: .ok)
         } catch {
             notice = error.localizedDescription
+            proposal.metadata["sending"] = nil
             proposal.metadata["failed"] = error.localizedDescription
             if let currentIndex = messages.firstIndex(where: { $0.id == messageID }), messages[currentIndex].proposal != nil {
                 messages[currentIndex].proposal = proposal
@@ -945,7 +971,7 @@ public final class AIModel {
     }
 
     var needsReview: [AIMessage] {
-        messages.filter { $0.proposal?.status == .pending && $0.proposal?.metadata["occurrence"] != nil }
+        messages.filter { $0.proposal?.status == .pending && $0.proposal?.isSending == false && $0.proposal?.metadata["occurrence"] != nil }
     }
 
     public var requestedFollowUp: UUID? {
@@ -1069,7 +1095,8 @@ public final class AIModel {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !query.isEmpty, query.count <= 300,
               let index = messages.firstIndex(where: { $0.id == messageID }),
-              var search = messages[index].webSearch, search.status == .pending else { return }
+              var search = messages[index].webSearch,
+              search.status == .pending || (search.status == .failed && search.problem?.canRetry == true) else { return }
         guard grants[.web]?.read == true, let bridge else {
             notice = "Allow Ask Totality to use Web before searching."
             return
@@ -1085,6 +1112,7 @@ public final class AIModel {
         phase = .thinking
         search.query = query
         search.status = .searched
+        search.problem = nil
         messages[index].webSearch = search
         let question = search.question
         let task = Task { @MainActor [weak self] in
@@ -1125,10 +1153,13 @@ public final class AIModel {
             guard active() else { return }
             await appendMessage(AIMessage(role: .assistant, text: reply.answer, date: now, conversationID: conversation,
                                           sourcesRead: reply.readSummary), ephemeral: false)
+        } catch is CancellationError {
+            return
         } catch {
             guard active() else { return }
             if let current = messages.firstIndex(where: { $0.id == messageID }) {
                 messages[current].webSearch?.status = .failed
+                messages[current].webSearch?.problem = error as? AIWebSearchProblem
                 await persistMessages()
                 guard active() else { return }
             }
@@ -1422,7 +1453,7 @@ public final class AIModel {
     public func decline(messageID: UUID) async {
         guard let index = messages.firstIndex(where: { $0.id == messageID }),
               var proposal = messages[index].proposal,
-              proposal.status == .pending, !approving.contains(proposal.id) else { return }
+              proposal.status == .pending, !proposal.isSending, !approving.contains(proposal.id) else { return }
         proposal.status = .declined
         messages[index].proposal = proposal
         await persistMessages()
@@ -1510,6 +1541,15 @@ public final class AIModel {
 
     private func persistMessages() async {
         try? await vault.saveMessages(messages.filter { !ephemeralMessageIDs.contains($0.id) })
+    }
+
+    /// Whether a source under an answer can still be opened. When it can't, says why and opens nothing.
+    func mayOpenSource(_ hit: SearchHit) -> Bool {
+        if canOpen(hit) { return true }
+        notice = grantedReadModules.contains(hit.module)
+            ? "That isn’t there anymore."
+            : "Ask can’t read that anymore, so it wasn’t opened."
+        return false
     }
 
     func canOpen(_ hit: SearchHit) -> Bool {

@@ -11,11 +11,18 @@ struct AskSendTests {
         kind: .sendMessage, module: .messages, title: "Send this message?", recipientOrTarget: "Jules",
         body: "Leaving at 7", metadata: ["chat": "!jules"])
 
-    private func asked() async throws -> (AIModel, FakeAIBridge, UUID) {
+    private func opened(store: AIMemoryStore, key: ContentRootKey, bridge: FakeAIBridge = FakeAIBridge(),
+                       engine: RecordingAIEngine? = nil) -> AIModel {
+        AIModel(vault: AIVault(store: store, rootKey: key),
+                engine: engine ?? RecordingAIEngine(reply: AIEngineReply(answer: "Draft", proposal: Self.send)),
+                modelStore: LocalOpenModelStore(directory: nil), bridge: bridge)
+    }
+
+    private func asked(store: AIMemoryStore = AIMemoryStore(),
+                       key: ContentRootKey? = nil) async throws -> (AIModel, FakeAIBridge, UUID) {
         let bridge = FakeAIBridge()
         let engine = RecordingAIEngine(reply: AIEngineReply(answer: "Draft", proposal: Self.send))
-        let model = AIModel(vault: AIVault(store: AIMemoryStore(), rootKey: try ContentRootKey.generate()), engine: engine,
-                            modelStore: LocalOpenModelStore(directory: nil), bridge: bridge)
+        let model = opened(store: store, key: try key ?? ContentRootKey.generate(), bridge: bridge, engine: engine)
         await model.load()
         await model.setAccessMode(.messages, to: .act)
         await model.ask("Tell Jules I’m leaving at 7")
@@ -89,6 +96,98 @@ struct AskSendTests {
         // Its own files, listed for key rotation on this device, and Ask's vault. Nothing that uploads.
         #expect(uses.first == "SealedArea(store: stores.ai, purposes: AIVault.sealedPurposes),")
         #expect(uses.count == 3 && uses.allSatisfy { !$0.contains("Sync") })
+    }
+
+    // Ruling 34: what leaves the phone is saved as "Sending" before it starts.
+
+    @Test func nothingIsSentWhenTheCardCannotBeSaved() async throws {
+        let store = AIMemoryStore()
+        let (model, bridge, id) = try await asked(store: store)
+        store.failWrites(endingIn: [AIVault.memorySuffix])
+        await model.approve(messageID: id)
+        let card = try #require(model.messages.last?.proposal)
+        #expect(bridge.executedActions.isEmpty)
+        #expect(card.status == .pending && !card.isSending && card.failure == "Couldn’t save, so nothing was sent.")
+    }
+
+    @Test func aSendTheAppClosedOnBeforeTheAnswerIsNeverOfferedAgain() async throws {
+        let store = AIMemoryStore()
+        let key = try ContentRootKey.generate()
+        let (model, bridge, id) = try await asked(store: store, key: key)
+        var reopened: AIModel?
+        // What the next start finds while the sender has not answered yet.
+        bridge.duringPerform = {
+            let next = self.opened(store: store, key: key, bridge: bridge)
+            await next.load()
+            reopened = next
+        }
+        await model.approve(messageID: id)
+        let next = try #require(reopened)
+        let card = try #require(next.messages.last?.proposal)
+        #expect(card.status == .approved && card.outcome == "May have sent")
+        #expect(card.note == "Check Messages" && card.opens == .messages && !card.isSending)
+        await next.approve(messageID: id)
+        #expect(bridge.executedActions.count == 1)
+    }
+
+    @Test func aSendThatWasAnsweredStaysSentAfterTheAppOpensAgain() async throws {
+        let store = AIMemoryStore()
+        let key = try ContentRootKey.generate()
+        let (model, bridge, id) = try await asked(store: store, key: key)
+        bridge.sendReport = { AIExecution(result: AskSendReport.sent) }
+        await model.approve(messageID: id)
+        let next = self.opened(store: store, key: key)
+        await next.load()
+        let card = try #require(next.messages.last?.proposal)
+        #expect(card.status == .approved && card.outcome == "Sent" && card.note == nil)
+    }
+
+    // Ruling 36: a search that didn't run says why.
+
+    @Test func aFailedSearchSaysWhyAndCanBeTriedAgain() async throws {
+        let (model, bridge, _) = try await asked()
+        await model.setAccessMode(.web, to: .read)
+        await model.ask("Search the web for trail conditions")
+        let id = try #require(model.messages.last { $0.webSearch != nil }?.id)
+        bridge.searchError = AIWebSearchProblem.down
+        await model.runWebSearch(messageID: id, query: "trail conditions")
+        var search = try #require(model.messages.first { $0.id == id }?.webSearch)
+        #expect(search.status == .failed && search.problem == .down && model.notice == "Search is down")
+        bridge.searchError = CancellationError()
+        model.notice = nil
+        await model.runWebSearch(messageID: id, query: "trail conditions")
+        search = try #require(model.messages.first { $0.id == id }?.webSearch)
+        #expect(search.status == .searched && search.problem == nil && model.notice == nil)
+        #expect(!AIWebSearchProblem.signedOut.canRetry && AIWebSearchProblem.limitReached.canRetry)
+    }
+
+    @Test func aSourceWhoseAccessWasTakenBackOpensNothingAndSaysSo() async throws {
+        let (model, _, _) = try await asked()
+        let hit = SearchHit(module: .tasks, itemID: UUID().uuidString, title: "Pack the stove")
+        #expect(!model.mayOpenSource(hit))
+        #expect(model.notice == "Ask can’t read that anymore, so it wasn’t opened.")
+    }
+
+    // Ruling 16: Ask's history and activity stay on this iPhone.
+
+    @Test func noAIRecordEntersSync() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        var uses: [String] = []
+        for folder in ["App", "Sources"] {
+            let files = try #require(FileManager.default.enumerator(at: root.appendingPathComponent(folder),
+                                                                    includingPropertiesForKeys: nil))
+            for case let file as URL in files where file.pathExtension == "swift" && !file.path.contains("/TotalityAI/") {
+                for line in try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
+                where line.contains("stores.ai") || line.contains("aiVault") || line.contains("AIVault.") {
+                    uses.append(line.trimmingCharacters(in: .whitespaces))
+                }
+            }
+        }
+        #expect(!uses.isEmpty)
+        // The only places it may go: re-sealing when the key changes, and Ask's own model.
+        let allowed = ["SealedArea(", "let aiVault = AIVault(", "AIModel(vault: aiVault", "ai: stores.ai", "AIVault(store:"]
+        #expect(uses.filter { line in !allowed.contains { line.contains($0) } } == [])
     }
 }
 

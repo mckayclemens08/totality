@@ -43,6 +43,8 @@ final class FakeAIBridge: AISourceBridge {
     var executionError: AISourceBridgeError?
     /// Stands in for how a send came out.
     var sendReport: (@MainActor () throws -> AIExecution)?
+    var duringPerform: (@MainActor () async -> Void)?
+    var searchError: (any Error)?
     private(set) var executedActions: [(AIProposedAction, String?)] = []
 
     func fetchItems(for module: ModuleID, limit: Int, access: AIReadAccess) async throws -> [AIContextItem] {
@@ -78,6 +80,7 @@ final class FakeAIBridge: AISourceBridge {
             throw AISourceBridgeError.failed("That event changed.")
         }
         let result = try await execute(action, editedBody: editedBody)
+        await duringPerform?()
         if let sendReport { return try sendReport() }
         return AIExecution(result: result, undo: action.kind.isReversible ? ["id": action.id.uuidString] : nil)
     }
@@ -101,6 +104,7 @@ final class FakeAIBridge: AISourceBridge {
     var searchResults: [AIContextItem] = []
 
     func webSearch(_ query: String) async throws -> [AIContextItem] {
+        if let searchError { throw searchError }
         searchedQueries.append(query)
         await beforeSearch?()
         return searchResults

@@ -923,8 +923,18 @@ final class AppAIToolBridge: AISourceBridge {
                 AIContextItem(id: result.url.absoluteString, module: .web, title: result.title, detail: result.site,
                               body: result.snippet, metadata: ["url": result.url.absoluteString])
             }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as WebSearchError {
+            let problem: AIWebSearchProblem = switch error {
+            case .offline: .offline
+            case .signedOut: .signedOut
+            case .limitReached: .limitReached
+            case .unavailable: .down
+            }
+            throw problem
         } catch {
-            throw AISourceBridgeError.failed("Web search isn't available right now. Nothing else was sent.")
+            throw AIWebSearchProblem.down
         }
     }
 

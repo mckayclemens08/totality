@@ -30,6 +30,8 @@ public struct AIHomeView: View {
     @State private var editingProposalID: UUID?
     @State private var editedBody = ""
     @State private var dictation = AIDictation()
+    /// Stays on after the first part is allowed, so the others are still one tap each.
+    @State private var offeringAccess = false
     @State private var reviewingSearch: UUID?
     @State private var searchQuery = ""
     @State private var atBottom = true
@@ -95,7 +97,7 @@ public struct AIHomeView: View {
                                             quickPromptsRow(for: about)
                                         }
                                     } else if visibleMessages.isEmpty {
-                                        if model.hasAnyGrant {
+                                        if model.hasAnyGrant, !offeringAccess {
                                             readyEmptyState
                                         } else {
                                             emptyGrantState
@@ -377,12 +379,36 @@ public struct AIHomeView: View {
 
     private var emptyGrantState: some View {
         EmptyCard(
-            "Ask Totality can’t see anything yet", systemImage: "sparkles",
+            model.hasAnyGrant ? "What Ask can read" : "Ask Totality can’t see anything yet", systemImage: "sparkles",
             detail: "Choose which modules it may read, and which ones it may suggest changes in. It always asks you before sending, posting or deleting anything."
         ) {
-            HeaderPill("Choose what it can use", systemImage: "slider.horizontal.3", isProminent: true) {
-                showingAccess = true
+            VStack(spacing: Space.s2) {
+                ForEach(model.orderedGrants, id: \.module) { grant in
+                    accessRow(grant)
+                }
+                HeaderPill("Choose what it can use", systemImage: "slider.horizontal.3", isProminent: true) {
+                    showingAccess = true
+                }
             }
+        }
+        .onAppear { offeringAccess = true }
+    }
+
+    private func accessRow(_ grant: AIAccessGrant) -> some View {
+        let theme = Theme.current
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2)) : AnyLayout(HStackLayout(spacing: Space.s3))
+        return layout {
+            TileIconSquare(Self.mark(grant.module).icon, color: Self.mark(grant.module).color, size: Space.s7)
+            Text(grant.name)
+                .font(Typeface.headline)
+                .foregroundStyle(theme.textPrimary.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HeaderPill(grant.read ? "Can read" : "Let it read", isProminent: !grant.read) {
+                Task { await model.setAccessMode(grant.module, to: grant.read ? .off : .read) }
+            }
+            .accessibilityLabel(grant.read ? "Ask can read \(grant.name). Turn off" : "Let Ask read \(grant.name)")
         }
     }
 
@@ -452,6 +478,21 @@ public struct AIHomeView: View {
                     ForEach(message.sourcesRead) { usage in
                         Text(usage.label)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        ForEach(usage.items ?? [], id: \.self) { hit in
+                            Button {
+                                guard canUse(), model.mayOpenSource(hit) else { return }
+                                onOpenActivitySource?(hit)
+                            } label: {
+                                Text(hit.title)
+                                    .font(Typeface.callout)
+                                    .foregroundStyle(theme.textPrimary.color)
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, minHeight: Space.s7, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(SoftPress())
+                            .accessibilityHint("Opens it")
+                        }
                     }
                 } label: {
                     GlassChip(label, wraps: true)
@@ -479,10 +520,10 @@ public struct AIHomeView: View {
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.isHeader)
         return VStack(alignment: .leading, spacing: Space.s2) {
-            if proposal.status == .pending {
+            if proposal.status == .pending, !proposal.isSending {
                 label
             } else {
-                let badge = proposal.outcome ?? statusBadge(proposal.status)
+                let badge = proposal.isSending ? "Sending" : proposal.outcome ?? statusBadge(proposal.status)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Space.s2) {
                         label.fixedSize(horizontal: true, vertical: false)
@@ -574,7 +615,7 @@ public struct AIHomeView: View {
                     onOpenModule(module)
                 }
             }
-            if proposal.status == .pending {
+            if proposal.status == .pending, !proposal.isSending {
                 let actions = dynamicTypeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(spacing: Space.s2))
                     : AnyLayout(HStackLayout(spacing: Space.s2))
@@ -695,10 +736,7 @@ public struct AIHomeView: View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2)) : AnyLayout(HStackLayout(spacing: Space.s3))
         return layout {
-            Image(systemName: "checkmark")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.success.color)
-                .accessibilityHidden(true)
+            TileIconSquare(Self.mark(step.module).icon, color: Self.mark(step.module).color, size: Space.s7)
             if let note, let onOpenActivitySource {
                 Button {
                     guard canUse(), model.canOpen(note) else { return }
@@ -713,7 +751,42 @@ public struct AIHomeView: View {
                 HeaderPill("Undo") { Task { await model.undoStep(messageID: messageID, stepID: step.id) } }
                     .accessibilityLabel("Undo, \(words.title)")
             }
+            if !done {
+                Image(systemName: "checkmark")
+                    .font(Typeface.headline)
+                    .foregroundStyle(theme.success.color)
+                    .accessibilityLabel("Done")
+            }
         }
+    }
+
+    /// Each part of the app's own picture and color, as on its tile.
+    static func mark(_ module: ModuleID) -> (icon: String, color: Color) {
+        let theme = Theme.current
+        let color = switch module {
+        case .reader, .mail, .messages, .clock, .calendar: theme.blue.color
+        case .player, .social, .contacts: theme.plum.color
+        case .health: theme.clay.color
+        case .web, .hiking, .groups: theme.pine.color
+        default: theme.gold.color
+        }
+        let icon = switch module {
+        case .reader: "doc.text"
+        case .mail: "envelope"
+        case .messages: "bubble.left"
+        case .clock: "clock"
+        case .calendar: "calendar"
+        case .player: "music.note"
+        case .social: "person.2"
+        case .contacts: "person.crop.circle"
+        case .health: "chart.bar"
+        case .web: "globe"
+        case .hiking: "figure.hiking"
+        case .groups: "person.3"
+        case .photos: "photo.on.rectangle"
+        default: "checklist"
+        }
+        return (icon, color)
     }
 
     private func tryAgain(_ messageID: UUID) -> some View {
@@ -820,8 +893,16 @@ public struct AIHomeView: View {
                 .font(Typeface.body)
                 .foregroundStyle(theme.textPrimary.color)
                 .fixedSize(horizontal: false, vertical: true)
-            if search.status == .pending {
-                HeaderPill("Review web search", systemImage: "magnifyingglass", isProminent: true, expands: true) {
+            if search.status == .failed, let problem = search.problem {
+                Label(problem.localizedDescription, systemImage: "exclamationmark.triangle")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            // Trying again shows the words again first.
+            if search.status == .pending || search.problem?.canRetry == true && search.status == .failed {
+                HeaderPill(search.status == .failed ? "Try again" : "Review web search", systemImage: "magnifyingglass",
+                           isProminent: true, expands: true) {
                     searchQuery = search.query
                     reviewingSearch = messageID
                 }

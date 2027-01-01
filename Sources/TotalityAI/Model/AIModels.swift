@@ -165,8 +165,11 @@ public struct AIToolUsage: Codable, Sendable, Equatable, Identifiable {
     public let module: ModuleID
     public let count: Int
     public let label: String
+    /// What was read, so each can be opened from under the answer.
+    public var items: [SearchHit]?
 
-    public init(id: UUID = UUID(), module: ModuleID, count: Int, label: String) {
+    public init(id: UUID = UUID(), module: ModuleID, count: Int, label: String, items: [SearchHit]? = nil) {
+        self.items = items
         self.id = id
         self.module = module
         self.count = count
@@ -233,6 +236,18 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
     public static let creating: Set<AIProposedActionKind> = [.createTask, .createCalendarEvent, .saveReaderNote, .saveBookmark]
     static let creationModules: Set<ModuleID> = Set(creating.map(\.module))
 
+    /// Where to look if the app closed while one of these was on its way. Nil for what stays on this
+    /// iPhone, or only opens a screen where the person finishes it.
+    var checkAfterSending: (words: String, module: ModuleID)? {
+        switch self {
+        case .replyEmail, .newEmail: ("Check Mail", .mail)
+        case .sendMessage: ("Check Messages", .messages)
+        case .sendPhotos: ("Check Photos", .photos)
+        case .shareDoc: ("Check Reader", .reader)
+        default: nil
+        }
+    }
+
     /// Inward changes the person can take back for five seconds after approving.
     public var isReversible: Bool { !isOutward && module != .groups }
 
@@ -297,6 +312,9 @@ public struct AIProposedAction: Codable, Sendable, Equatable, Identifiable {
     public var body: String
     public var metadata: [String: String]
     public var status: Status
+
+    /// Approved and on its way. Nothing on the card can be pressed.
+    public var isSending: Bool { status == .pending && metadata["sending"] != nil }
 
     public var recipientEmail: String {
         (metadata["to"] ?? recipientOrTarget ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -545,6 +563,8 @@ public struct AIWebSearch: Codable, Sendable, Equatable {
     public var status: Status
     /// The question it answers, kept so the results can be summarized for it.
     public var question: String
+    /// Why a search that failed didn't run, and whether asking again could help.
+    public var problem: AIWebSearchProblem?
 
     public init(query: String, question: String) {
         self.query = query
