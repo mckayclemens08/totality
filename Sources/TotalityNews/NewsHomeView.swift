@@ -7,6 +7,8 @@ public struct NewsHomeView: View {
     private let onClose: () -> Void
     private let onOpen: (ContentRef) -> Void
     private let listenBar: (@MainActor () -> AnyView?)?
+    @Environment(\.isOffline) private var isOffline
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var query = ""
     @State private var searched = ""
     @State private var publisherQuery = ""
@@ -191,11 +193,14 @@ public struct NewsHomeView: View {
         return VStack(alignment: .leading, spacing: Space.s4) {
             todayBanners(hasStories: !articles.isEmpty, isLoading: isLoading, failed: failed)
             if let lead { topStory(lead) }
-            HStack(spacing: Space.s2) {
-                FilterPill("For you", isSelected: true) {}
-                FilterPill("Saved", isSelected: false) { show(.saved) }
-                FilterPill("Local", isSelected: false) { show(.sources) }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Space.s2) {
+                    FilterPill("For you", isSelected: true) {}
+                    FilterPill("Saved", isSelected: false) { show(.saved) }
+                    FilterPill("Local", isSelected: false) { show(.sources) }
+                }
             }
+            .scrollClipDisabled()
             if !remaining.isEmpty { list(remaining) }
             if articles.isEmpty {
                 if isLoading || !model.hasAttemptedLoad && model.notice == nil {
@@ -212,7 +217,11 @@ public struct NewsHomeView: View {
 
     @ViewBuilder
     private func todayBanners(hasStories: Bool, isLoading: Bool, failed: Bool) -> some View {
-        if hasStories {
+        if hasStories, isOffline {
+            OfflineLine()
+        } else if hasStories, !isLoading, model.nothingNew {
+            FailedRefreshCard(hasSaved: true) { retryHeadlines() }
+        } else if hasStories {
             if !isLoading, let notice = model.notice {
                 Text(notice)
                     .font(Typeface.caption)
@@ -394,9 +403,15 @@ public struct NewsHomeView: View {
 
     private func list(_ articles: [NewsArticle]) -> some View {
         card(articles) { article in
-            HStack(spacing: Space.s2) {
+            // At the largest sizes: picture above, words below, bookmark under, so nothing squeezes the story.
+            let large = typeSize.isAccessibilitySize
+            let outer = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2))
+                : AnyLayout(HStackLayout(spacing: Space.s2))
+            let inner = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s3))
+                : AnyLayout(HStackLayout(spacing: Space.s3))
+            outer {
                 Button { model.read(article) } label: {
-                    HStack(spacing: Space.s3) {
+                    inner {
                         NewsStoryArtwork(article: article, featured: false, homeScene: NewsHomeTile.newsScene(for: article), compact: true)
                         VStack(alignment: .leading, spacing: Space.s1) {
                             warning(article)
@@ -429,7 +444,42 @@ public struct NewsHomeView: View {
         }
     }
 
+    @ViewBuilder
     private func topStory(_ article: NewsArticle) -> some View {
+        if typeSize.isAccessibilitySize {
+            largeTopStory(article)
+        } else {
+            pictureTopStory(article)
+        }
+    }
+
+    /// The top story at the largest sizes: its words below the picture, never over it.
+    private func largeTopStory(_ article: NewsArticle) -> some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            Button { model.read(article) } label: {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    NewsStoryArtwork(article: article, featured: true, homeScene: NewsHomeTile.newsScene(for: article),
+                                     fill: Space.s8 * 3)
+                    Text("Top story").font(Typeface.caption.weight(.semibold))
+                    Text(article.title).font(Typeface.title)
+                    Text(byline(article)).font(Typeface.caption)
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(SoftPress())
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            saveButton(article)
+        }
+        .itemCard()
+        .contextMenu { storyActions(article) }
+        .modifier(NewsPlace(url: article.url, model: model))
+    }
+
+    private func pictureTopStory(_ article: NewsArticle) -> some View {
         Button { model.read(article) } label: {
             NewsStoryArtwork(article: article, featured: true, homeScene: NewsHomeTile.newsScene(for: article),
                              fill: Space.s8 * 3 + Space.s7)
