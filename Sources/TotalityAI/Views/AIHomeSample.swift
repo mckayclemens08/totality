@@ -38,7 +38,7 @@ extension AIHomeView {
 
     private static func sampleOn() -> [AIMessage] {
         var answer = AIMessage(role: .assistant, text: "At least 200 feet from lakes, streams and trails.")
-        answer.claims = [AskClaim(text: answer.text, source: .init(module: .reader, title: "Backcountry permit", hit: nil))]
+        answer.claims = [AskClaim(text: answer.text, source: .init(module: .reader, title: "Backcountry permit", hit: nil, page: "Page 1"))]
         let choices = ["Where", "Which tent"].map {
             AIProposedAction(kind: .saveReaderNote, module: .reader, title: $0, body: $0)
         }
@@ -48,8 +48,10 @@ extension AIHomeView {
     }
 
     private static func sampleDay(now: Date) -> [AIMessage] {
+        var dentist = AIBrief.Row(time: "10:00", text: "Dentist", module: .calendar)
+        dentist.detail = "Leave by 9:35"
         let brief = AIBrief(date: now, rows: [
-            .init(time: "10:00", text: "Dentist", module: .calendar),
+            dentist,
             .init(time: "7:00", text: "Dinner with Priya", module: .calendar),
             .init(time: "Today", text: "Print permit", module: .tasks),
             .init(time: "Today", text: "Fuel canister", module: .tasks),
