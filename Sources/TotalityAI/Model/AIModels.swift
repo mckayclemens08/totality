@@ -1,3 +1,4 @@
+import TotalityUI
 import Foundation
 import TotalityCore
 
@@ -538,7 +539,7 @@ public struct AIPlan: Codable, Sendable, Equatable {
     }
 
     /// Seconds Undo stays available after approval.
-    public static let undoWindow: TimeInterval = 5
+    public static var undoWindow: TimeInterval { NoticeDuration.undo }
 
     public var isValid: Bool {
         !steps.isEmpty && steps.allSatisfy { $0.kind.isReversible && $0.isValid(body: $0.body) }

@@ -803,7 +803,7 @@ public final class SocialModel {
     /// A post taken away as not interesting, held for a few seconds so it can be put back.
     private(set) var setAside: (post: SocialPost, index: Int?, token: UUID)?
     private var setAsideTimer: Task<Void, Never>?
-    nonisolated static let undoSeconds: Double = 5
+    nonisolated static var undoSeconds: Double { NoticeDuration.undo }
 
     public func notInterested(_ post: SocialPost) async {
         guard post.audience == .everyone, post.bluesky == nil, !lookingOnly(post.id) else { return }
