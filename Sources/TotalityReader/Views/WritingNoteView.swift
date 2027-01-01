@@ -5,6 +5,14 @@ import TotalityUI
 import UIKit
 #endif
 
+enum WritingTags {
+    static func underTitle(_ article: ArticleDraft?, text: String) -> [String] {
+        guard let tags = article?.normalizedTags, !tags.isEmpty else { return [] }
+        let inline = Set(WikiLinks.tags(in: text).map(WikiLinks.tagKey))
+        return tags.filter { !inline.contains(WikiLinks.tagKey($0)) }
+    }
+}
+
 /// A doc open for writing: its title, the writing page, and the format bar. Opens and saves through the
 /// same path the Reader always has, and converts an older doc to Markdown the first time it opens.
 struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
@@ -397,7 +405,7 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
             editor.onPlace = { cursor, scroll in
                 model.remember(.doc(scroll: scroll, cursor: cursor), for: item.id)
             }
-            WritingTiming.tap()
+            WritingTiming.entered(item.id)
             editor.onTag = { tag in
                 startTag = WikiLinks.tagKey(tag)
                 showsTags = true
@@ -511,16 +519,15 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
                         .padding(.horizontal, Space.s4)
                 }
             }
-            // Tags written in the words are tags there. With the Markdown showing they aren't, so they're listed.
-            if saved != nil, !focus, sourceMode {
-                let tags = WikiLinks.tags(in: editor.text)
+            // An article can have tags of its own in addition to those in the writing.
+            if saved != nil, !focus {
+                let tags = WritingTags.underTitle(articleDraft, text: editor.text)
                 if !tags.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: Space.s2) {
                             ForEach(tags, id: \.self) { tag in
                                 Button {
-                                    startTag = WikiLinks.tagKey(tag)
-                                    showsTags = true
+                                    openArticle()
                                 } label: {
                                     Text("#" + tag.drop { $0 == "#" })
                                         .font(Typeface.caption.weight(.medium))
@@ -629,11 +636,12 @@ struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
                         .padding(.trailing, Space.s4)
                         .padding(.bottom, Space.s2)
                     }
-                } else if saved != nil, editor.phase == .ready {
+                } else if saved != nil {
                     WritingBarRow(controller: editor, place: .note, note: WritingNoteExtras(
                         cite: { showsCite = true }, crossRef: { showsCrossRef = true }, docLink: { showsDocLink = true },
                         sourceMode: settings.sourceMode
                     )) { executeCommand($0, fromSlash: false) }
+                    .disabled(editor.phase != .ready)
                     .padding(.bottom, Space.s2)
                 }
             }

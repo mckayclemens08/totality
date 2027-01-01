@@ -736,9 +736,10 @@ window.totality = Object.freeze({
     lastMention = "";
     photoRange = null;
     setNotePhotos(options && options.photos);
+    // CodeMirror can reuse the first widgets, including their original click handler.
+    setWikiDocs(docSet(options && options.docs), followWiki);
     create(typeof text === "string" ? text : "", options || {});
     tools.settings(options && options.settings);
-    useDocs(options && options.docs);
     useLibrary(options && options.library);
     sendFormat();
     sendCounts();

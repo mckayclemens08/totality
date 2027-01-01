@@ -32,7 +32,7 @@ body {
 .cm-editor.cm-focused {
   outline: none;
 }
-.cm-scroller {
+#editor .cm-scroller {
   font-family: inherit;
   line-height: var(--tl-line);
   overflow: visible;
@@ -50,6 +50,10 @@ body {
 }
 #editor .cm-placeholder {
   color: var(--tl-text3);
+}
+#editor .cm-content[aria-readonly="true"] {
+  -webkit-user-select: text;
+  user-select: text;
 }
 .cm-cursor {
   border-left-color: var(--tl-accent);
@@ -72,10 +76,11 @@ body {
 .cm-tl-h3 { font-size: calc(var(--tl-h3) * 1em); padding-top: var(--tl-h3-space) !important; }
 .cm-tl-h4 { font-size: calc(var(--tl-h4) * 1em); }
 /* The two large headings are Geist Serif, which has one weight. */
-html:not(.tl-serif):not(.tl-source) .cm-tl-h1,
-html:not(.tl-serif):not(.tl-source) .cm-tl-h2 { font-family: TLGeistSerif, ui-serif, serif; font-weight: 400; }
-html:not(.tl-serif):not(.tl-source) .cm-tl-h1 span,
-html:not(.tl-serif):not(.tl-source) .cm-tl-h2 span { font-weight: inherit; }
+html:not(.tl-source) .cm-tl-h1,
+html:not(.tl-source) .cm-tl-h2 { font-family: TLGeistSerif, ui-serif, serif; font-weight: 400; }
+html:not(.tl-source) .cm-tl-h3 { font-family: TLGeist, -apple-system, system-ui, sans-serif; }
+html:not(.tl-source) .cm-tl-h1 span,
+html:not(.tl-source) .cm-tl-h2 span { font-weight: inherit; }
 .cm-tl-h5 { font-size: calc(var(--tl-h5) * 1em); color: var(--tl-text2); }
 .cm-tl-h6 { font-size: calc(var(--tl-h6) * 1em); color: var(--tl-text2); }
 
@@ -149,7 +154,11 @@ html:not(.tl-serif):not(.tl-source) .cm-tl-h2 span { font-weight: inherit; }
 .cm-tl-task::before {
   content: "";
   position: absolute;
-  inset: min(-2px, calc((1.3em - 44px) / 2));
+  top: 50%;
+  left: 50%;
+  width: max(44px, 1.3em);
+  height: max(44px, 1.3em);
+  transform: translate(-50%, -50%);
 }
 .cm-tl-task[aria-checked="true"] { background: var(--tl-accent); }
 .cm-tl-task[aria-checked="true"]::after {

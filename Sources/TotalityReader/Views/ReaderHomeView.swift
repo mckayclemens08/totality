@@ -193,7 +193,11 @@ public struct ReaderHomeView: View {
             // Loading the voice takes seconds, so it starts when the Reader opens, not when Listen is pressed.
             ListenPreferences.applySavedSpeed(to: model.listen)
             // One writing page is kept ready, so a doc can be typed in sooner.
-            Task { await WritingPagePool.shared.warm() }
+            // A moment later, so a doc being opened at once isn't made to share the work.
+            Task {
+                try? await Task.sleep(for: .seconds(1.5))
+                await WritingPagePool.shared.warm()
+            }
             model.listen.warmUp()
             await model.load()
         }

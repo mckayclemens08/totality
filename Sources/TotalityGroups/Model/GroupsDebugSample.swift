@@ -145,7 +145,11 @@ extension GroupsModel {
 
 #if DEBUG
 extension GroupsModel {
-    /// The route notes with made-up highlights and a note from two people, in the shape a mark is posted in.
+    static func sampleDocLevel(_ history: SharedRoomHistory) -> Int {
+        history.members.first { $0.username.lowercased() == "mckay" }?.level ?? 0
+    }
+
+    /// Route notes with two authors. A later role change keeps both earlier marks.
     static func markedNotes(readOnly: Bool = false) -> SharedRoomHistory {
         var history = trailNotes(empty: false)
         let marks: [(String, String, String, String?)] = [
@@ -165,7 +169,7 @@ extension GroupsModel {
         var events = history.events + posts
         var members = history.members
         if readOnly {
-            events[0] = .roles(["Dana": 75, "mckay": 0])
+            events.append(.roles(["Dana": 75, "mckay": 0]))
             members = [SharedRoomMember(username: "Dana", level: 75), SharedRoomMember(username: "mckay", level: 0)]
         }
         history = SharedRoomHistory(events: events, members: members, isEncrypted: true)

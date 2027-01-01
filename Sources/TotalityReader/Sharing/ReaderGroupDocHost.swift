@@ -25,7 +25,6 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
         await articles?()?.newNote(title: title + " — Your own copy", body: text) != nil
     }
 
-    #if DEBUG
     @MainActor public func hasMarks(on doc: UUID) async -> Bool {
         guard let model = articles?() else { return false }
         return await !model.movingMarks(of: doc).isEmpty
@@ -45,6 +44,7 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
         return (made.docID, made.payloads + (try marks.map { try RoomMarkPost.adding($0, to: made.docID) }))
     }
 
+    #if DEBUG
     static func sampleCaret(room: String, state: String?, block: SharedBlock) -> Bool {
         room == "!sample-doc-notes:totality.app" && state == "sample"
             && block.order == 2 && block.text.hasPrefix("Dana is typing here")
@@ -508,6 +508,9 @@ private struct ReaderGroupDocView: View {
     /// The room's marks, and what was marked or removed here that the room hasn't shown back yet.
     @State private var roomMarks: [RoomMark]
     @State private var sentMarks: [RoomMark] = []
+    #if DEBUG
+    @State private var samplePrivate = Self.sampleJustMine()
+    #endif
     @State private var unmarked: Set<UUID> = []
     @Environment(\.openURL) private var openURL
 
@@ -561,10 +564,19 @@ private struct ReaderGroupDocView: View {
             docID: id ?? UUID(), room: marksShown, own: username, level: accessLevel,
             post: canComment ? postComment : nil,
             privateMarks: { () async -> [ReaderMarks.Version] in
+                #if DEBUG
+                if ["gmarks", "gread"].contains(DebugSampleAssets.page) { return samplePrivate.shown }
+                #endif
                 guard let id, let model else { return [] }
                 return await model.marks(of: id)
             },
             changePrivate: { (change: @escaping MarkingSession.Change) async -> [ReaderMarks.Version]? in
+                #if DEBUG
+                if ["gmarks", "gread"].contains(DebugSampleAssets.page) {
+                    change(&samplePrivate)
+                    return samplePrivate.shown
+                }
+                #endif
                 guard let id, let model else { return nil }
                 return await model.changeMarks(of: id, change)
             },
@@ -577,9 +589,6 @@ private struct ReaderGroupDocView: View {
             key: room + (docState.docID?.uuidString ?? "") + "\(accessLevel)", arrived: marksShown.map(\.mark.id),
             load: {
                 let shelf = markShelf
-                #if DEBUG
-                if ["gmarks", "gread"].contains(DebugSampleAssets.page) { return shelf.versions(Self.sampleJustMine()) }
-                #endif
                 return shelf.versions(await shelf.privateMarks())
             },
             change: { change in
@@ -592,18 +601,18 @@ private struct ReaderGroupDocView: View {
                 return result
             },
             cannot: { errorMessage = "These words can’t be marked." },
-            who: { shelf.who($0) }, mayRemove: { shelf.mayRemove($0) })
+            who: { shelf.who($0) }, author: { shelf.author($0) }, mayRemove: { shelf.mayRemove($0) })
     }
 
     #if DEBUG
     /// A mark only its maker sees, beside the two the sample room holds.
-    private static func sampleJustMine() -> [ReaderMarks.Version] {
+    private static func sampleJustMine() -> ReaderMarks {
         var marks = ReaderMarks(item: UUID())
         let words = "No fires above 10,000 feet."
         if let mark = ReaderMark.held(.highlight, over: (words as NSString).range(of: words), in: words) {
             marks.add(mark, as: mark.id)
         }
-        return marks.shown
+        return marks
     }
     #endif
 
@@ -952,6 +961,7 @@ private struct ReaderGroupDocView: View {
         }
         .modifier(WritingMarking(source: markSource, editor: editor, showsMarks: $showsMarks))
         .task {
+            WritingTiming.tap()
             #if DEBUG
             if DebugSampleAssets.page == "gmarks" { showsMarks = true }
             #endif
@@ -1033,26 +1043,34 @@ private struct ReaderGroupDocView: View {
     /// The saved copy someone is reading keeps its warning cards. Otherwise it's only standing in for the page,
     /// so it lays the words out exactly as the page will.
     @ViewBuilder private var documentPreview: some View {
-        if !editingBody, savedCopy || showsSampleCopy {
+        if !editingBody && (savedCopy || showsSampleCopy) {
             copyPreview
         } else {
-            let words = DocWords(
-                text: pending?.text ?? DocBlocks.join(visibleProseBlocks.map(\.text)), photos: Array(photos.values),
-                synced: { source in
-                    AnyView(SyncedBlockCard(source: source, docRoom: room, canEditDoc: false, lookup: blocks) { _ in false })
-                }
-            )
-            DocWordsPage(words: words, onTap: beginEditing) {
-                VStack(alignment: .leading, spacing: Space.s3) {
-                    if case .failed(let message) = editor.phase {
-                        Text(message).font(Typeface.callout)
-                        Button("Try again") { Task { await editor.retry() } }
-                    }
-                    privateCopyCard
-                }
-                .padding(Space.s4)
-            }
+            openingPreview
         }
+    }
+
+    private var openingPreview: some View {
+        let text = pending?.text ?? DocBlocks.join(visibleProseBlocks.map(\.text))
+        let words = DocWords(text: text, photos: Array(photos.values), synced: previewSyncedBlock)
+        let edit: (() -> Void)? = canEdit ? { beginEditing() } : nil
+        return DocWordsPage(words: words, onTap: edit, footer: { previewFooter })
+    }
+
+    private func previewSyncedBlock(_ source: String) -> AnyView {
+        let card = SyncedBlockCard(source: source, docRoom: room, canEditDoc: false, lookup: blocks) { _ in false }
+        return AnyView(card)
+    }
+
+    private var previewFooter: some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            if case .failed(let message) = editor.phase {
+                Text(message).font(Typeface.callout)
+                Button("Try again") { Task { await editor.retry() } }
+            }
+            privateCopyCard
+        }
+        .padding(Space.s4)
     }
 
     private var copyPreview: some View {
@@ -1139,7 +1157,7 @@ private struct ReaderGroupDocView: View {
 
     private var showsSampleCopy: Bool {
         #if DEBUG
-        return sampleState == "sample"
+        return sampleState == "sample" && !["gmarks", "gread"].contains(DebugSampleAssets.page)
         #else
         return false
         #endif

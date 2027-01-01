@@ -1,11 +1,38 @@
 import Foundation
 import Testing
+import CoreGraphics
 @testable import TotalityMessages
 
 @MainActor
 struct ComposerTests {
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     private let content = Data("Uncoated paper, second proof".utf8)
+
+    @Test func channelPinsMoveOutOfMoreOnlyWhenThereIsAPin() {
+        #expect(ChannelPinLocation(count: 0) == .menu)
+        #expect(ChannelPinLocation(count: 1) == .header)
+    }
+
+    @Test func fileCardCountsThePagesOfThisPDFOnly() throws {
+        let id = UUID().uuidString
+        let data = NSMutableData()
+        let consumer = try #require(CGDataConsumer(data: data))
+        var bounds = CGRect(x: 0, y: 0, width: 120, height: 120)
+        let context = try #require(CGContext(consumer: consumer, mediaBox: &bounds, nil))
+        for _ in 0..<4 {
+            context.beginPDFPage(nil)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        FilePages.note(data as Data, id: id)
+        #expect(FilePages.detail(name: "Permit.pdf", id: id) == "PDF, 4 pages")
+        #expect(FilePages.detail(name: "Permit.pdf", id: UUID().uuidString) == "PDF")
+        #if DEBUG
+        let permit = try #require(MessagesModel.sampleChannelMessages().first { $0.attachmentName == "Backcountry permit.pdf" })
+        #expect(permit.body == "Backcountry permit")
+        #expect(FilePages.detail(name: permit.attachmentName ?? "", id: permit.id) == "PDF, 4 pages")
+        #endif
+    }
 
     private func storedChannel() -> FakeChannel {
         let channel = FakeChannel()

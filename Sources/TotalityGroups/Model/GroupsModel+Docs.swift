@@ -118,11 +118,38 @@ extension GroupsModel {
         let history = try await rooms.historyForAccessCheck(of: doc.room)
         let state = GroupDocRoomState.reading(room: doc.room, history: history, in: group, doc: doc)
         guard !state.isVoided, !state.hasUncoveredGap, state.isComplete else { return false }
-        let payloads = try host.snapshotPayloads(room: doc.room, replay: state.replay)
+        let own = await resolvedOwnUsername()?.lowercased()
+        let ownerCopy = docKind == .reader && own != nil && own == group.owner?.lowercased()
+        let payloads = try Self.docCopy(host, room: doc.room, replay: state.replay, ownerCopy: ownerCopy)
         for payload in payloads {
             try await rooms.post(payload, msgtype: SharedRoomMarker.groupDoc.messageType, to: doc.room)
         }
         return !payloads.isEmpty
+    }
+
+    /// Only the owner can vouch for another person's name. Send marks before the
+    /// last snapshot part, so a failed post leaves the copy request outstanding.
+    static func docCopy(_ host: any GroupDocHosting, room: String, replay: GroupDocReplay, ownerCopy: Bool) throws -> [String] {
+        guard ownerCopy else { return try host.snapshotPayloads(room: room, replay: replay) }
+        let posts = try host.handoverPayloads(room: room, replay: replay)
+        guard let last = posts.lastIndex(where: { !GroupDocMarkKind.isMark($0) }) else { return [] }
+        return Array(posts[..<last]) + Array(posts.dropFirst(last + 1)) + [posts[last]]
+    }
+
+    /// An admin can answer while the owner is away. The owner's next visit
+    /// supplies the missing attribution once, even if the request was cleared.
+    static func needsOwnerMarks(_ history: SharedRoomHistory, owner: String) -> Bool {
+        struct Kind: Decodable { let kind: String }
+        var adminCopy = false
+        for case .post(_, let sender, _, let body) in history.events.reversed() {
+            if adminCopy {
+                if GroupDocMarkKind.isMark(body) { return true }
+            } else if (try? JSONDecoder().decode(Kind.self, from: Data(body.utf8)))?.kind == "snapshot" {
+                if sender.lowercased() == owner.lowercased() { return false }
+                adminCopy = true
+            }
+        }
+        return false
     }
 
     /// Who asked for a copy of the doc since the last one was sent.
@@ -162,8 +189,10 @@ extension GroupsModel {
             // A later gap may be asked about again.
             askedForDocCopy.remove(doc.room)
             // One that stopped partway is sent whole again: the first part alone reads as answered.
+            let missingMarks = doc.docKind == .reader && own == group.owner?.lowercased()
+                && Self.needsOwnerMarks(state.sanitizedHistory, owner: own)
             guard level >= GroupRole.manageLevel,
-                  !waiting.subtracting([own]).isEmpty || unfinishedDocCopies.contains(doc.room) else { return state }
+                  missingMarks || !waiting.subtracting([own]).isEmpty || unfinishedDocCopies.contains(doc.room) else { return state }
             unfinishedDocCopies.insert(doc.room)
             if (try? await postDocSnapshotIfPossible(doc, in: group)) == true { unfinishedDocCopies.remove(doc.room) }
         } else {

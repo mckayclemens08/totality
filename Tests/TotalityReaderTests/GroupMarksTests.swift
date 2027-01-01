@@ -92,11 +92,41 @@ struct GroupMarksTests {
         #expect(other.posts.count == 1 && other.own.shown.isEmpty)
     }
 
+    @Test("Undo cancels removal before a room post, even for another person's mark")
+    func undoRemoval() async throws {
+        let box = Box()
+        let original = RoomMark(mark: try mark("rope"), author: "dana")
+        var admin = shelf(box, room: [original], level: 75)
+        let version = try #require(admin.versions([]).first)
+        var removal = PendingMarkRemoval()
+        removal.hide(version)
+        #expect(removal.visible([version]).isEmpty)
+        removal.undo()
+        #expect(removal.visible([version]) == [version])
+        #expect(removal.take() == nil && box.posts.isEmpty)
+        removal.hide(version)
+        let pending = removal.take()
+        let removed = try #require(pending)
+        _ = await admin.apply { _ = $0.replace(removed.revision, erased: true) }
+        #expect(removal.take() == nil && box.posts.count == 1)
+        #expect(RoomMarkPost.decode(box.posts.first ?? "")?.id == original.mark.id)
+    }
+
+    @Test("A reader stays private even when a posting callback is present")
+    func readerWithCallback() async throws {
+        let box = Box(), rope = try mark("rope")
+        var reader = shelf(box, level: 0)
+        _ = await reader.apply { $0.add(rope) }
+        #expect(box.posts.isEmpty && box.own.shown.first?.mark.id == rope.id)
+    }
+
     @Test("Someone else's mark offers no removal below the level that deletes")
     func mayRemove() async throws {
         let theirs = RoomMark(mark: try mark("rope"), author: "dana")
         let low = shelf(Box(), room: [theirs], level: 50), high = shelf(Box(), room: [theirs], level: 75)
         let version = try #require(low.versions([]).first)
+        #expect(MarkAuthor.choices([low.author(version), low.author(version)]).map(\.title) == ["Everyone", "Mine", "dana"])
+        #expect(shelf(Box(), level: 0).author(version) == .mine)
         #expect(!low.mayRemove(version) && high.mayRemove(version))
         var trying = low
         let id = version.revision

@@ -2,10 +2,21 @@ import Foundation
 import Testing
 import TotalityCore
 import WebKit
+#if os(iOS)
+import UIKit
+#endif
 @testable import TotalityReader
 
 @Suite("The words that stand in for the writing page")
 struct DocWordsTests {
+    @Test("The title lists only extra article tags, once, regardless of case")
+    func extraTags() {
+        var article = ArticleDraft()
+        article.tags = "#Winter, UINTAS uintas gear"
+        #expect(WritingTags.underTitle(article, text: "Pack #winter and `#gear`") == ["uintas", "gear"])
+        #expect(WritingTags.underTitle(nil, text: "#winter") == [])
+    }
+
     @Test("One line of the doc is one line here, each what the page makes of it")
     func lines() {
         let text = """
@@ -30,6 +41,13 @@ struct DocWordsTests {
             .numbered("2."), .quote, .rule, .code, .code, .code,
         ])
         #expect(lines[11].words == "# not a heading")
+    }
+
+    @MainActor @Test("Source mode keeps blank lines and formatting while the page starts")
+    func rawLines() {
+        let lines = DocWords.sourceLines("## Gear\r\n\r\n- [ ] Rope\n")
+        #expect(lines.map(\.words) == ["## Gear", "", "- [ ] Rope", ""])
+        #expect(lines.allSatisfy { $0.kind == .code })
     }
 
     @MainActor @Test("The words read as they do on the page, without the marks that only format")
@@ -81,10 +99,13 @@ struct WritingOpeningTests {
     func fonts() async throws {
         #expect(WritingPage.fonts.count == 5)
         #expect(WritingPage.policy(script: "x").contains("font-src 'none'"))
-        let view = try await ready(WritingEditorController(rules: rules()), "# One\n\nTwo")
+        let view = try await ready(WritingEditorController(rules: rules()), "# One\n\nTwo\n\n## Second\n\n### Third")
         #expect(try await value(view, "return [...document.fonts].filter((f) => f.status === 'loaded').length") == "5")
         #expect(try await value(view, "return getComputedStyle(document.querySelector('.cm-tl-h1')).fontFamily").contains("TLGeistSerif"))
         #expect(try await value(view, "return getComputedStyle(document.querySelector('.cm-editor')).fontFamily").hasPrefix("TLGeist,"))
+        #expect(try await value(view, "return getComputedStyle(document.querySelector('.cm-content')).fontFamily").hasPrefix("TLGeist,"))
+        #expect(try await value(view, "return getComputedStyle(document.querySelector('.cm-tl-h2')).fontFamily").contains("TLGeistSerif"))
+        #expect(try await value(view, "return getComputedStyle(document.querySelector('.cm-tl-h3')).fontFamily").hasPrefix("TLGeist,"))
     }
 
     @Test("A tag in the words is a tag there, and tapping it says which")
@@ -125,10 +146,94 @@ struct WritingOpeningTests {
         #expect(!pool.hasSpare && pool.take() == nil)
     }
 
+    @Test("Pressure drops the spare and finishing another page does not recreate it")
+    func memoryPressure() async throws {
+        let pool = WritingPagePool.shared
+        pool.empty()
+        await pool.warm()
+        #expect(pool.hasSpare)
+        #if os(iOS)
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        #else
+        pool.empty()
+        #endif
+        await pool.refill()
+        #expect(!pool.hasSpare)
+    }
+
     @Test("Someone who may only read can't type, and a link still opens")
     func readOnly() async throws {
         let view = try await ready(WritingEditorController(rules: rules()), "Read [[Dawn hike]]", readOnly: true)
         #expect(try await value(view, "return document.querySelector('.cm-content').getAttribute('contenteditable')") == "false")
         #expect(try await value(view, "return document.querySelector('.cm-tl-wiki').getAttribute('role')") == "link")
     }
+
+    @Test("A read-only selection crosses the bridge and a tap follows the link without editing")
+    func selectedPassage() async throws {
+        let editor = WritingEditorController(rules: rules())
+        var followed = ""
+        editor.onWikiLink = { title, _ in followed = title }
+        let text = "Take the rope.\n\nSee [[Dawn hike]]\n\n- [ ] Stove"
+        let view = try await ready(editor, text, readOnly: true)
+        _ = try await value(view, """
+            const node = document.querySelector('.cm-line').firstChild;
+            window.getSelection().setBaseAndExtent(node, 9, node, 13);
+            """)
+        let selection = await editor.selection()
+        let picked = try #require(selection)
+        #expect(picked.text == "rope")
+        let held = try #require(ReaderMark.held(.highlight, over: NSRange(location: picked.from, length: picked.to - picked.from), in: editor.text))
+        #expect(held.anchor?.quote == "rope")
+        _ = try await value(view, """
+            document.querySelector('.cm-tl-wiki').click();
+            document.querySelector('.cm-tl-task').click();
+            """)
+        try await waitUntil { !followed.isEmpty }
+        #expect(followed == "Dawn hike")
+        #expect(await editor.currentMarkdown() == text)
+    }
+
+    @Test("A plain tap on a read-only web link reaches the app's URL handler")
+    func readOnlyURL() async throws {
+        let editor = WritingEditorController(rules: rules())
+        var opened: URL?
+        editor.onOpen = { opened = $0 }
+        let view = try await ready(editor, "See [the map](https://example.com/map)", readOnly: true)
+        _ = try await value(view, """
+            const link = [...document.querySelectorAll('.cm-tl-link')].find(x => x.textContent.includes('map'));
+            const rect = link.getBoundingClientRect();
+            link.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: rect.left + rect.width / 2,
+                clientY: rect.top + rect.height / 2 }));
+            """)
+        try await waitUntil { opened != nil }
+        #expect(opened?.absoluteString == "https://example.com/map")
+    }
+
+    @Test("A round checkbox has a 44 point target and toggles the saved marker")
+    func checkTask() async throws {
+        let editor = WritingEditorController(rules: rules())
+        let view = try await ready(editor, "Gear\n\n- [ ] Stove")
+        let shape = try await value(view, """
+            const box = document.querySelector('.cm-tl-task');
+            const style = getComputedStyle(box);
+            const hit = getComputedStyle(box, '::before');
+            return [style.borderRadius, parseFloat(hit.width) >= 44, parseFloat(hit.height) >= 44,
+                    box.getAttribute('aria-checked')].join();
+            """)
+        #expect(shape == "50%,true,true,false")
+        _ = try await value(view, "document.querySelector('.cm-tl-task').click()")
+        #expect(await editor.currentMarkdown() == "Gear\n\n- [x] Stove")
+    }
+
+    #if DEBUG
+    @Test("Packing notes show one tag, both links and Dana's name")
+    func sampleWords() async throws {
+        let view = try await ready(WritingEditorController(rules: rules()), ReaderModel.writingSampleText)
+        #expect(try await value(view, "return document.querySelectorAll('.cm-tl-tag').length") == "1")
+        #expect(try await value(view, "return [...document.querySelectorAll('.cm-tl-wiki')].filter(x => getComputedStyle(x).textDecorationLine.includes('underline')).length") == "2")
+        let words = try await value(view, "return document.querySelector('.cm-content').innerText")
+        #expect(words.contains("@Dana") && !words.contains("?Dana") && !words.contains("Dana ()"))
+    }
+    #endif
+
 }

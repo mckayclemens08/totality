@@ -70,6 +70,7 @@ public final class ReaderModel {
     var debugPDF: DebugPDF?
     var debugPDFRoute: String?
     var sampleWriting = false
+    private var sampleWritingMarks: ReaderMarks?
     #endif
     #endif
     /// Goes back to where an item was opened from, such as a chat, once the item closes.
@@ -172,8 +173,15 @@ public final class ReaderModel {
     func marks(of item: UUID) async -> [ReaderMarks.Version] {
         #if DEBUG
         // Only for `-show reader -at marks`: the mockup's doc has none.
-        if sampleWriting, item == Self.writingSampleID, ProcessInfo.processInfo.arguments.contains("marks") {
-            return Self.writingSampleMarks()
+        if sampleWriting, item == Self.writingSampleID {
+            if sampleWritingMarks == nil {
+                var marks = ReaderMarks(item: item)
+                if ProcessInfo.processInfo.arguments.contains("marks") {
+                    for version in Self.writingSampleMarks() { marks.add(version.mark, as: version.revision) }
+                }
+                sampleWritingMarks = marks
+            }
+            return sampleWritingMarks?.shown ?? []
         }
         if let sample = debugPDF, sample.item.id == item { return sample.marks.shown }
         #endif
@@ -229,6 +237,13 @@ public final class ReaderModel {
     /// Returns the marks to show, or says it couldn't and leaves what's kept as it was.
     func changeMarks(of item: UUID, _ change: @Sendable (inout ReaderMarks) -> Void) async -> [ReaderMarks.Version]? {
         #if DEBUG
+        if sampleWriting, item == Self.writingSampleID {
+            _ = await marks(of: item)
+            guard var marks = sampleWritingMarks else { return nil }
+            change(&marks)
+            sampleWritingMarks = marks
+            return marks.shown
+        }
         if var sample = debugPDF, sample.item.id == item {
             change(&sample.marks)
             debugPDF = sample

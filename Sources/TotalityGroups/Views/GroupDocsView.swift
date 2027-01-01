@@ -112,7 +112,7 @@ struct GroupDocsView: View {
            let notes = group.docs.first(where: { $0.room == "!sample-doc-notes:totality.app" }) {
             // The Home presenter already owns this sheet. Keep edits in the same
             // state as a document opened by tapping its row.
-            openedSheet(openedDoc ?? OpenedGroupDoc(doc: notes, replay: .replay(history, owner: "mckay"), accessLevel: 100))
+            openedSheet(openedDoc ?? OpenedGroupDoc(doc: notes, replay: .replay(history, owner: "mckay"), accessLevel: GroupsModel.sampleDocLevel(history)))
         } else {
             docsList
         }
@@ -1069,7 +1069,7 @@ struct GroupDocsView: View {
             : row.title == "Route notes" ? model.debugDocHistory
             : row.title == "Garden plan" ? model.debugDatabaseHistory : nil
         guard let history = sample else { return }
-        openedDoc = OpenedGroupDoc(doc: row.doc, replay: .replay(history, owner: "mckay"), accessLevel: 100)
+        openedDoc = OpenedGroupDoc(doc: row.doc, replay: .replay(history, owner: "mckay"), accessLevel: GroupsModel.sampleDocLevel(history))
     }
 
     private func samplePost(_ payload: String, opened: OpenedGroupDoc) throws {
@@ -1077,7 +1077,7 @@ struct GroupDocsView: View {
         history = SharedRoomHistory(events: history.events + [.post(id: UUID().uuidString, sender: "mckay", date: .now, body: payload)],
                                     members: history.members, isEncrypted: true)
         if opened.doc.docKind == .list { model.debugListHistory = history } else { model.debugDocHistory = history }
-        openedDoc = OpenedGroupDoc(doc: opened.doc, replay: .replay(history, owner: "mckay"), accessLevel: 100)
+        openedDoc = OpenedGroupDoc(doc: opened.doc, replay: .replay(history, owner: "mckay"), accessLevel: GroupsModel.sampleDocLevel(history))
     }
 
     private static let databasePages: Set<String> = [

@@ -154,7 +154,7 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
         a.room == b.room && a.docID == b.docID && a.title == b.title && a.titleRev == b.titleRev && a.blocks == b.blocks && a.photos == b.photos
             && a.members == b.members && a.isComplete == b.isComplete && a.isClosed == b.isClosed
             && a.waitingForCopy == b.waitingForCopy && a.unreadable == b.unreadable && a.refused == b.refused
-            && a.editors.mapValues(\.0) == b.editors.mapValues(\.0) && a.lastChange == b.lastChange && a.comments == b.comments
+            && a.editors.mapValues(\.0) == b.editors.mapValues(\.0) && a.lastChange == b.lastChange && a.comments == b.comments && a.marks == b.marks
     }
 
     public static func build(room: String, history: SharedRoomHistory, seed: SharedDocState? = nil) -> SharedDocState {

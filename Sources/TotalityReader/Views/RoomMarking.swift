@@ -13,6 +13,7 @@ struct MarkSource {
     var cannot: @MainActor () -> Void
     /// Who made a mark. Nil for a private doc, where it's always the person reading.
     var who: (@MainActor (ReaderMarks.Version) -> String)? = nil
+    var author: (@MainActor (ReaderMarks.Version) -> MarkAuthor)? = nil
     var mayRemove: @MainActor (ReaderMarks.Version) -> Bool = { _ in true }
 
     @MainActor static func own(_ item: ReaderItem, _ model: ReaderModel) -> MarkSource {
@@ -50,6 +51,11 @@ struct RoomMarkShelf {
             .sorted { ($0.mark.made, $0.revision.uuidString) < ($1.mark.made, $1.revision.uuidString) }
     }
 
+    func author(_ version: ReaderMarks.Version) -> MarkAuthor {
+        guard let found = room.first(where: { $0.mark.id == version.mark.id }), !isMine(found) else { return .mine }
+        return .person(found.author)
+    }
+
     func who(_ version: ReaderMarks.Version) -> String {
         guard let found = room.first(where: { $0.mark.id == version.mark.id }) else { return "You · just me" }
         let name = isMine(found) ? "You" : found.author
@@ -75,7 +81,7 @@ struct RoomMarkShelf {
         var kept = mine
         do {
             for mark in added {
-                if let post, let own {
+                if level >= 25, let post, let own {
                     try await post(RoomMarkPost.adding(mark, to: docID))
                     room.append(RoomMark(mark: mark, author: own))
                 } else {

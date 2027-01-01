@@ -70,6 +70,42 @@ struct MarkBar: View {
     }
 }
 
+enum MarkAuthor: Hashable {
+    case everyone, mine, person(String)
+
+    var title: String {
+        switch self {
+        case .everyone: "Everyone"
+        case .mine: "Mine"
+        case .person(let name): name
+        }
+    }
+
+    static func choices(_ authors: [MarkAuthor]) -> [MarkAuthor] {
+        var result: [MarkAuthor] = [.everyone, .mine]
+        for author in authors where !result.contains(author) { result.append(author) }
+        return result
+    }
+}
+
+/// A removal stays local while Undo is offered. Once a room receives a
+/// removal it cannot be reversed by reposting the same mark, even by an admin.
+struct PendingMarkRemoval {
+    private(set) var pending: ReaderMarks.Version?
+
+    mutating func take() -> ReaderMarks.Version? {
+        defer { pending = nil }
+        return pending
+    }
+
+    mutating func hide(_ version: ReaderMarks.Version) { pending = version }
+    mutating func undo() { pending = nil }
+
+    func visible(_ marks: [ReaderMarks.Version]) -> [ReaderMarks.Version] {
+        marks.filter { $0.revision != pending?.revision }
+    }
+}
+
 /// The marks on one file, with a tap to go to one.
 struct MarksSheet: View {
     let marks: [ReaderMarks.Version]
@@ -81,11 +117,11 @@ struct MarksSheet: View {
     var tooLarge = false
     /// Who made each mark, on a doc other people have too.
     var who: (@MainActor (ReaderMarks.Version) -> String)? = nil
+    var author: (@MainActor (ReaderMarks.Version) -> MarkAuthor)? = nil
+    @State private var selected = MarkAuthor.everyone
     var mayRemove: @MainActor (ReaderMarks.Version) -> Bool = { _ in false }
     var onRemove: ((ReaderMarks.Version) -> Void)? = nil
-    /// Puts back the mark just removed.
-    var onUndo: (() -> Void)? = nil
-    @State private var removed = false
+    @State private var removal = PendingMarkRemoval()
     @State private var making = false
     @State private var failed = false
     private var copyTitle: String { making ? "Preparing…" : MarkedCopy.title(tooLarge: tooLarge) }
@@ -95,14 +131,22 @@ struct MarksSheet: View {
 
     var body: some View {
         let theme = Theme.current
+        let choices = MarkAuthor.choices(marks.map { author?($0) ?? .mine })
+        let visible = removal.visible(marks).listed.filter {
+            selected == .everyone || !choices.contains(selected) || author?($0) == selected
+        }
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    if marks.isEmpty {
+                    if author != nil {
+                        FilterPills(choices, selection: $selected) { $0.title }
+                            .onChange(of: choices) { if !choices.contains(selected) { selected = .everyone } }
+                    }
+                    if visible.isEmpty {
                         ReaderMessage(systemImage: "highlighter", title: "No marks yet", detail: "")
                     } else {
                         LazyVStack(spacing: 0) {
-                            ForEach(marks.listed, id: \.revision) { version in
+                            ForEach(visible, id: \.revision) { version in
                                 if onRemove != nil, mayRemove(version) {
                                     let remove = RowAction("Remove mark", systemImage: "trash", role: .destructive) { self.remove(version) }
                                     row(version)
@@ -111,14 +155,14 @@ struct MarksSheet: View {
                                 } else {
                                     row(version)
                                 }
-                                if version.revision != marks.listed.last?.revision { Divider() }
+                                if version.revision != visible.last?.revision { Divider() }
                             }
                         }
                         .padding(.horizontal, Space.s4)
                         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Space.s4))
                     }
-                    if removed, let onUndo {
-                        UndoBar("Mark removed", onUndo: { removed = false; onUndo() }, onDismiss: { removed = false })
+                    if removal.pending != nil {
+                        UndoBar("Mark removed", onUndo: { removal.undo() }, onDismiss: commitRemoval)
                     }
                     if let copy, !marks.isEmpty {
                         HeaderPill(copyTitle, expands: true, primaryText: true) {
@@ -140,11 +184,17 @@ struct MarksSheet: View {
             .sheetHeader("Marks", onClose: { dismiss() })
         }
         .savesMarkedCopy($made)
+        .onDisappear { commitRemoval() }
+    }
+
+    private func commitRemoval() {
+        guard let version = removal.take(), mayRemove(version) else { return }
+        onRemove?(version)
     }
 
     private func remove(_ version: ReaderMarks.Version) {
-        removed = true
-        onRemove?(version)
+        commitRemoval()
+        removal.hide(version)
     }
 
     private func row(_ version: ReaderMarks.Version) -> some View {

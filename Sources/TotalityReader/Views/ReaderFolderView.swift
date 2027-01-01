@@ -700,6 +700,11 @@ struct ReaderFolderView: View {
                 Button("Move", systemImage: "folder") { moving = item }
             }
             .contextMenu { actions(for: item) }
+            #if DEBUG
+            .simultaneousGesture(TapGesture().onEnded {
+                if item.kind == .note { WritingTiming.tappedRow(item.id) }
+            })
+            #endif
             if takesDrops {
                 link.draggable(item.id.uuidString).modifier(FolderDropTarget(entry: item, model: model))
             } else {

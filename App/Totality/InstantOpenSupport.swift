@@ -154,7 +154,7 @@ struct DebugScreenLaunch: Equatable, Sendable {
         if ["lock", "m-ntf2"].contains(normalized) {
             return DebugScreenLaunch(screen: "notifications", state: state, scrollPosition: normalized, facesPath: facesPath)
         }
-        let docPages = ["gfile", "comments", "m-comment"]
+        let docPages = ["gfile", "comments", "m-comment", "gmarks", "gread"]
         let page = normalized.hasPrefix("groups:") ? String(normalized.dropFirst(7)) : normalized
         if page == "gdocs" || (page == "groups" && scrollPosition == "gdocs") {
             state = State(rawValue: GroupsModel.docsLaunchState(rawState)) ?? .normal

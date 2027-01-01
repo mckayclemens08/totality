@@ -147,11 +147,11 @@ struct DocWords: View {
     }
 
     var body: some View {
-        let lines = DocLine.lines(text)
+        let lines = settings.sourceMode ? Self.sourceLines(text) : DocLine.lines(text)
         let known = docs.map { Set($0.map(WikiLinks.titleKey)) }
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(lines.indices, id: \.self) { index in
-                row(settings.sourceMode ? DocLine(kind: .code, words: raw(index)) : lines[index], known: known)
+                row(lines[index], known: known)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -162,9 +162,10 @@ struct DocWords: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func raw(_ index: Int) -> String {
-        text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false)
-            .dropFirst(index).first.map(String.init) ?? ""
+    static func sourceLines(_ text: String) -> [DocLine] {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { DocLine(kind: .code, words: String($0)) }
     }
 
     private var face: Typeface.WritingFace {
@@ -180,7 +181,7 @@ struct DocWords: View {
             boxed(styled(line.words, size: size, known: known), size: size)
         case .heading(let level):
             let scaled = size * WritingType.headingScales[level - 1]
-            let heading: Typeface.WritingFace = face == .sans && level <= 2 ? .heading : face
+            let heading: Typeface.WritingFace = level <= 2 ? .heading : (level == 3 ? .sans : face)
             boxed(
                 styled(line.words, size: scaled, face: heading, bold: heading != .heading, secondary: level > 4, known: known),
                 size: scaled, face: heading, height: WritingType.headingLineHeight
@@ -231,8 +232,8 @@ struct DocWords: View {
             if let synced { synced(room) } else { boxed(Text(" "), size: size) }
         case .tags(let tags):
             HStack(spacing: Space.s2) {
-                ForEach(tags, id: \.self) { tag in
-                    Text(tag)
+                ForEach(tags.indices, id: \.self) { index in
+                    Text(tags[index])
                         .font(Typeface.writing(size * 0.8, .sans, bold: true))
                         .foregroundStyle(theme.textPrimary.color)
                         .padding(.horizontal, size * 0.6)
@@ -346,7 +347,7 @@ struct DocWordsPage<Footer: View>: View {
         GeometryReader { space in
             ScrollView {
                 VStack(spacing: 0) {
-                    words
+                    words.onAppear { WritingTiming.mark("words") }
                     footer()
                 }
                 .padding(.bottom, Space.s8 * 2)

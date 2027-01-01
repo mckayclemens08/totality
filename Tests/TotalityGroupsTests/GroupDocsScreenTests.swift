@@ -76,7 +76,11 @@ struct GroupDocsScreenTests {
         }
         let home = try source("Sources/TotalityUI/Home/HomeView.swift")
         #expect(home.contains("groupScreen == nil ? .home : MainNavTab.lit(in: .groups)"))
-        #expect(home.contains("height: HomePillBar.height + Space.s6"))
+        #expect(home.contains("@State private var barHeight = MainNavBar.height"))
+        #expect(home.contains(".onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }"))
+        #expect(home.contains(".frame(height: barHeight + Space.s6)"))
+        #expect(home.contains("GroupNavigation(active: groupScreen != nil, barHeight: barHeight)"))
+        #expect(home.contains(#".environment(\.bottomBarInset, barHeight + Space.s6)"#))
         let views = "Sources/TotalityGroups/Views/"
         let add = try source(views + "GroupAddSheet.swift")
         for title in ["New", "Add from"] {

@@ -8,13 +8,27 @@ import UIKit
 import AppKit
 #endif
 
-/// How long a doc takes to open, on the console of a test build only: seconds since its screen appeared,
-/// and since the app started.
+/// Seconds since the library tap (screen entry for direct launches) and the first timing event.
+/// Neither the document nor its ID is written to the log.
+@MainActor
 enum WritingTiming {
     #if DEBUG
     private static let launched = ProcessInfo.processInfo.systemUptime
-    nonisolated(unsafe) private static var tapped = 0.0
-    nonisolated(unsafe) private static var lines = ""
+    private static var tapped = 0.0
+    private static var lines = ""
+
+    private static var pending: UUID?
+
+    static func tappedRow(_ id: UUID) {
+        pending = id
+        tap()
+    }
+
+    static func entered(_ id: UUID) {
+        if pending != id { tap() }
+        pending = nil
+        mark("screen")
+    }
 
     static func tap() {
         _ = launched
@@ -24,10 +38,14 @@ enum WritingTiming {
 
     static func mark(_ step: String) {
         let now = ProcessInfo.processInfo.systemUptime
-        lines += String(format: "TLDOC %@ %.3f (app %.3f)\n", step, now - tapped, now - launched)
+        let line = String(format: "TLDOC %@ %.3f (app %.3f)\n", step, tapped == 0 ? 0 : now - tapped, now - launched)
+        print(line, terminator: "")
+        lines += line
         try? lines.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("tl-writing-timing.txt"), atomically: true, encoding: .utf8)
     }
     #else
+    static func tappedRow(_: UUID) {}
+    static func entered(_: UUID) {}
     static func tap() {}
     static func mark(_: String) {}
     #endif
@@ -122,6 +140,7 @@ final class WritingEditorController: NSObject {
         guard webView == nil else { return }
         WritingTiming.mark("start")
         // The page kept ready, if there is one: it has never had a doc in it.
+        if rules === WritingRules.shared { WritingPagePool.shared.opening(self) }
         let spare = rules === WritingRules.shared ? WritingPagePool.shared.take() : nil
         var resources: (script: String, style: String)?
         var made = spare
@@ -188,7 +207,9 @@ final class WritingEditorController: NSObject {
         phase = .starting
         expectingLoad = true
         armDeadline(view)
-        view.loadHTMLString(WritingPage.document(script: resources.script, style: resources.style), baseURL: nil)
+        let html = WritingPage.document(script: resources.script, style: resources.style)
+        WritingTiming.mark("WebKit load requested")
+        view.loadHTMLString(html, baseURL: nil)
     }
 
     private func armDeadline(_ view: WKWebView) {
@@ -261,6 +282,7 @@ final class WritingEditorController: NSObject {
                     "window.totality.load(text, options)", arguments: ["text": latestText, "options": options],
                     in: nil, contentWorld: .page
                 )
+                WritingTiming.mark("doc in page")
                 if let place = startPlace {
                     startPlace = nil
                     _ = await call("restore", ["cursor": place.cursor, "scroll": place.scroll])
@@ -272,7 +294,9 @@ final class WritingEditorController: NSObject {
                     arguments: [:], in: nil, contentWorld: .page
                 )
                 phase = .ready
-                WritingTiming.mark("typing")
+                WritingTiming.mark(options["readOnly"] as? Bool == true ? "reading" : "typing")
+                // The next page is made once this one has finished, so the two never load at once.
+                Task { await WritingPagePool.shared.refill() }
                 if wantsFocus {
                     wantsFocus = false
                     focus()
@@ -654,12 +678,19 @@ final class MessageRelay: NSObject, WKScriptMessageHandler {
         }
         isReady = false
         #if DEBUG
-        view.evaluateJavaScript("Math.round(performance.now())") { value, _ in
-            WritingTiming.mark("script ran \(value as? Int ?? -1) ms after the document began")
+        view.evaluateJavaScript("""
+            (() => {
+                const start = performance.getEntriesByName('tl-start')[0].startTime;
+                const end = performance.getEntriesByName('tl-end')[0].startTime;
+                return [start, end - start, performance.now() - end].map(Math.round).join('/');
+            })()
+            """) { value, _ in
+            WritingTiming.mark("page before script/script/bridge wait ms \(value as? String ?? "unknown")")
         }
         #endif
         Task { [weak self, weak view] in
             guard let view else { return }
+            WritingTiming.mark("font loading started")
             await WritingPage.loadFonts(view)
             guard let self else { return }
             self.isReady = true
@@ -681,6 +712,10 @@ final class WritingPagePool: NSObject, WKNavigationDelegate {
     private var wanted = false
     private var warming = false
     private var observing = false
+    /// The pages on their way to a doc. None is made ahead while one is.
+    private let editors = NSHashTable<WritingEditorController>.weakObjects()
+
+    func opening(_ editor: WritingEditorController) { editors.add(editor) }
 
     var hasSpare: Bool { spare != nil }
     var spareView: WKWebView? { spare?.view }
@@ -703,11 +738,11 @@ final class WritingPagePool: NSObject, WKNavigationDelegate {
             ) { _ in MainActor.assumeIsolated { WritingPagePool.shared.empty() } }
         }
         #endif
-        guard spare == nil, !warming else { return }
+        guard spare == nil, !warming, !editors.allObjects.contains(where: { $0.phase == .starting }) else { return }
         warming = true
         defer { warming = false }
         guard let resources = await WritingPage.bundledResources.value, let list = await WritingRules.shared.list(),
-              wanted, spare == nil
+              wanted, spare == nil, !editors.allObjects.contains(where: { $0.phase == .starting })
         else { return }
         let made = Self.page(rules: list)
         made.view.navigationDelegate = self
@@ -715,17 +750,16 @@ final class WritingPagePool: NSObject, WKNavigationDelegate {
         made.view.loadHTMLString(WritingPage.document(script: resources.script, style: resources.style), baseURL: nil)
     }
 
-    /// Hands out the page kept ready, and makes the next one a little later, out of the way of this one.
+    /// Hands out the page kept ready.
     func take() -> (view: WritingWebView, relay: MessageRelay)? {
         let made = spare
         spare = nil
-        if wanted {
-            Task {
-                try? await Task.sleep(for: .seconds(2))
-                if wanted { await warm() }
-            }
-        }
         return made
+    }
+
+    /// Makes another page, if one is wanted.
+    func refill() async {
+        if wanted { await warm() }
     }
 
     /// Memory is short, or someone signed out.

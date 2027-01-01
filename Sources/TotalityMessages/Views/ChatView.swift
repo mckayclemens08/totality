@@ -99,6 +99,12 @@ struct ChatScreen: View {
     }
 }
 
+enum ChannelPinLocation {
+    case menu, header
+
+    init(count: Int) { self = count > 0 ? .header : .menu }
+}
+
 /// A conversation: messages oldest at the top, who's typing, and the box to write in.
 struct ChatView: View {
     @Bindable var model: ChatModel
@@ -1059,18 +1065,18 @@ struct ChatView: View {
             HeaderButton("Invite followers", systemImage: "person.badge.plus") { invitingToChannel = true }
         }
         if model.isManaged {
-            HeaderButton("Threads", systemImage: "bubble.left.and.bubble.right") {
-                threadSheet = ThreadDestination(root: nil)
-            }
             HeaderButton("Search this chat", systemImage: "magnifyingglass") { searching = true }
-            if !model.pins.isEmpty {
+            if ChannelPinLocation(count: model.pins.count) == .header {
                 HeaderButton("Pins", systemImage: "pin") { showingPins = true }
             }
             HeaderMenu("More", systemImage: "ellipsis") {
+                Button("Threads", systemImage: "bubble.left.and.bubble.right") {
+                    threadSheet = ThreadDestination(root: nil)
+                }
                 if model.threadRoot == nil && model.channelAccess == nil {
                     Button("Open-once photo or video", systemImage: "timer") { showingOncePhotos = true }
                 }
-                if model.pins.isEmpty {
+                if ChannelPinLocation(count: model.pins.count) == .menu {
                     Button("Pins", systemImage: "pin") { showingPins = true }
                 }
             }

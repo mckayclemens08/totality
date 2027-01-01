@@ -36,7 +36,8 @@ struct SharedDocScreen: View {
         let id: UUID? = state?.docID
         var level = 0
         if let own = shared.own, let role = state?.role(of: own) {
-            level = role == .owner ? 100 : SharedDocState.commentLevel(role)
+            // Viewers may still remove their own earlier room marks. New marks are private.
+            level = role.rawValue
         }
         var post: (@MainActor (String) async throws -> Void)? = nil
         if state?.isClosed == false {
@@ -73,7 +74,7 @@ struct SharedDocScreen: View {
                 return await shelf.apply(change)
             },
             cannot: { shared.notice = "These words can’t be marked." },
-            who: { shelf.who($0) }, mayRemove: { shelf.mayRemove($0) })
+            who: { shelf.who($0) }, author: { shelf.author($0) }, mayRemove: { shelf.mayRemove($0) })
     }
 
     private var doc: SharedDocState? { shared.doc(room) }
@@ -139,7 +140,12 @@ struct SharedDocScreen: View {
                 Text(shared.notice ?? "")
             }
             .task {
+                WritingTiming.tap()
+                title = doc?.title ?? ""
+                postedTitle = title
+                async let page: Void = editor.start()
                 await shared.reload(room)
+                await page
                 await open()
                 #if DEBUG
                 if DebugSampleAssets.page == "doc-share" { showsPeople = true }

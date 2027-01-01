@@ -93,7 +93,8 @@ enum WritingPage {
     /// Without them the page still opens, in the system's type.
     @MainActor
     static func loadFonts(_ view: WKWebView) async {
-        _ = try? await view.callAsyncJavaScript(fontScript, arguments: ["fonts": fonts], in: nil, contentWorld: .page)
+        let faces = await Task.detached(priority: .userInitiated) { WritingPage.fonts }.value
+        _ = try? await view.callAsyncJavaScript(fontScript, arguments: ["fonts": faces], in: nil, contentWorld: .page)
     }
 
     static func css(_ token: ColorToken) -> String {
@@ -104,7 +105,11 @@ enum WritingPage {
 
     /// The whole page in one string, policy first, so it's in force before anything else is read.
     static func document(script: String, style: String) -> String {
-        """
+        #if DEBUG
+        // Both marks run inside the page. A busy app may receive its ready message much later.
+        let script = "performance.mark('tl-start');\n" + script + "\n;performance.mark('tl-end');"
+        #endif
+        return """
         <!doctype html><html lang="en"><head><meta charset="utf-8">\
         <meta http-equiv="Content-Security-Policy" content="\(policy(script: script))">\
         <meta http-equiv="x-dns-prefetch-control" content="off">\
