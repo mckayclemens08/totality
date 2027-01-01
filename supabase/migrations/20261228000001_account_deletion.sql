@@ -13,6 +13,8 @@ create table if not exists private.account_deletions (
   mxid                  text,
   ownership_verified_at timestamptz,
   access_revoked_at     timestamptz,
+  claim_id              uuid unique,
+  expected_step         text,
   attempt_count         int not null default 0,
   next_retry_at         timestamptz not null default now(),
   completed_steps       text[] not null default '{}',
@@ -231,13 +233,14 @@ language sql volatile security definer set search_path = '' as $$
     for update skip locked
   ), claimed as (
     update private.account_deletions d
-    set next_retry_at = now() + interval '15 minutes', updated_at = now()
+    set claim_id = gen_random_uuid(), expected_step = 'ownership',
+        next_retry_at = now() + interval '15 minutes', updated_at = now()
     from due
     where d.owner_id = due.owner_id
     returning d.*, due.was
   )
   select coalesce(jsonb_agg(jsonb_build_object(
-    'ownerId', owner_id,
+    'claim', claim_id, 'step', expected_step, 'ownerId', owner_id,
     'username', username,
     'mxid', mxid,
     'scheduledFor', scheduled_for,
@@ -262,7 +265,7 @@ create or replace function public.account_deletion_fail(p_owner uuid, p_error te
 language plpgsql security definer set search_path = '' as $$
 begin
   update private.account_deletions
-  set attempt_count = attempt_count + 1,
+  set claim_id = null, expected_step = null, attempt_count = attempt_count + 1,
       next_retry_at = now() + make_interval(secs => least(86400, 300 * power(2, least(attempt_count, 8))::int)),
       last_error = left(coalesce(p_error, 'failed'), 200),
       updated_at = now()
@@ -327,3 +330,48 @@ grant execute on function
   to service_role;
 
 select gate.guard_tables();
+
+-- The timer never supplies an identity. The row lock consumes exactly one
+-- expected report. Each new lease starts the entire private checklist again.
+create function public.account_deletion_report(p_claim uuid, p_step text, p_ok boolean)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  job private.account_deletions%rowtype;
+  steps constant text[] := array['ownership','ban','matrix_account','sealed_files',
+    'social_media','mailbox','profile_and_photo','push_tokens','storage'];
+  following text;
+begin
+  select * into job from private.account_deletions
+    where claim_id = p_claim and expected_step = p_step and cancelled_at is null
+      and scheduled_for <= now() for update;
+  if not found or job.next_retry_at <= clock_timestamp() then return null; end if;
+  if p_ok is not true or job.mxid is null
+     or exists (select 1 from public.group_pages where owner_id=job.owner_id) then
+    perform public.account_deletion_fail(job.owner_id, p_step);
+    return jsonb_build_object('failed',true);
+  end if;
+
+  if p_step = 'ownership' then
+    perform public.account_deletion_checkpoint_ownership(job.owner_id, job.mxid);
+  elsif p_step = 'ban' then
+    perform public.account_deletion_mark_access_revoked(job.owner_id);
+  elsif p_step = 'storage' then
+    perform public.account_deletion_purge_db(job.owner_id);
+    perform public.account_deletion_purge_step(job.owner_id,'profile_and_photo');
+    perform public.account_deletion_mark_step(job.owner_id,'account_database');
+    perform public.account_deletion_mark_step(job.owner_id,'group_invites');
+    perform public.account_deletion_mark_step(job.owner_id,'saved_keys');
+    perform public.account_deletion_finish(job.owner_id);
+    -- Same transaction as the final due, ownership and completion checks.
+    delete from auth.users where id=job.owner_id;
+    return jsonb_build_object('deleted',true);
+  else
+    perform public.account_deletion_mark_step(job.owner_id,p_step);
+  end if;
+  following := steps[array_position(steps,p_step)+1];
+  update private.account_deletions set expected_step=following where owner_id=job.owner_id;
+  return jsonb_build_object('claim',p_claim,'step',following,'ownerId',job.owner_id,
+    'username',job.username,'mxid',job.mxid);
+end $$;
+revoke all on function public.account_deletion_report(uuid,text,boolean) from public,anon,authenticated;
+grant execute on function public.account_deletion_report(uuid,text,boolean) to service_role;

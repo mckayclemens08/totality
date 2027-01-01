@@ -361,8 +361,9 @@ export interface DeleteAccountHandlerDeps {
   workerSecrets: string[];
   userRpc: (authHeader: string, name: string, input?: Record<string, unknown>) => Promise<unknown>;
   resolveCallerOwner: (authHeader: string) => Promise<string | null>;
-  checkOwnership: (ownerId: string) => Promise<OwnedGroupRoom[]>;
-  runDue: () => Promise<DueWorkerSummary>;
+  pull?: (body: Record<string, unknown>) => Promise<Response>;
+  checkOwnership?: (ownerId: string) => Promise<OwnedGroupRoom[]>;
+  runDue?: () => Promise<DueWorkerSummary>;
   /** How many deletions are more than a day past due. */
   overdue: () => Promise<number>;
 }
@@ -370,7 +371,7 @@ export interface DeleteAccountHandlerDeps {
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
   });
 }
 
@@ -389,9 +390,11 @@ export function createDeleteAccountHandler(deps: DeleteAccountHandlerDeps) {
 
       if (request.method === "POST") {
         const body = await request.json() as { action?: string; username?: string };
-        if (body.action === "run_due") {
+        if (body.action === "run_due" || body.action === "report") {
           const allowed = deps.workerSecrets.some((s) => s.length > 0 && constantTimeEqual(token, s));
           if (!allowed) return jsonResponse({ error: "unauthorized" }, 401);
+          if (deps.pull) return await deps.pull(body);
+          if (!deps.runDue || body.action !== "run_due") return jsonResponse({}, 400);
           const { processed, deleted, blocked, failed } = await deps.runDue();
           // Counts only: whoever calls this has no use for who.
           return jsonResponse({
@@ -410,7 +413,7 @@ export function createDeleteAccountHandler(deps: DeleteAccountHandlerDeps) {
           await deps.userRpc(authHeader, "account_deletion_status");
           let owned: OwnedGroupRoom[];
           try {
-            owned = await deps.checkOwnership(ownerId);
+            owned = deps.checkOwnership ? await deps.checkOwnership(ownerId) : [];
           } catch {
             return jsonResponse({ error: "ownership_check_unavailable" }, 503);
           }
@@ -446,4 +449,44 @@ export function formatStatus(record: { scheduledFor: string; completedSteps: str
     pendingSteps: DELETION_STEPS.filter((s) => !done.has(s)),
     backupRetentionNote: "Backups let go of deleted data about a week later.",
   };
+}
+
+interface PullDeps {
+  rpc: (name: string, args?: Record<string, unknown>) => Promise<unknown>;
+  ban: (owner: string) => Promise<void>;
+  removeBucketFolder: (bucket: string, owner: string) => Promise<void>;
+}
+
+const privateSteps = ["ownership", "matrix_account", "sealed_files", "social_media", "mailbox", "profile_and_photo", "push_tokens"];
+
+export async function pullDeletion(body: Record<string, unknown>, deps: PullDeps): Promise<Response> {
+  const report = (claim: string, step: string, ok: boolean) =>
+    deps.rpc("account_deletion_report", { p_claim: claim, p_step: step, p_ok: ok });
+  let result: unknown;
+  if (body.action === "run_due" && Object.keys(body).length === 1) {
+    const overdue = await deps.rpc("account_deletion_overdue");
+    const jobs = await deps.rpc("account_deletion_due_jobs", { p_limit: 1 }) as unknown[];
+    return jsonResponse({ overdue, job: jobs[0] ?? null });
+  }
+  if (body.action !== "report" || Object.keys(body).length !== 4 ||
+      typeof body.claim !== "string" || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(body.claim) ||
+      typeof body.step !== "string" || !privateSteps.includes(body.step) || typeof body.ok !== "boolean") {
+    return jsonResponse({}, 400);
+  }
+  result = await report(body.claim, body.step, body.ok);
+  const job = result as { step?: string; ownerId: string } | null;
+  // Neither of these transitions can be submitted by the timer.
+  if (job?.step === "ban" || job?.step === "storage") {
+    let ok = true;
+    try {
+      if (job.step === "ban") await deps.ban(job.ownerId);
+      else for (const bucket of ["content", "social-media", "avatars", "profile-backgrounds"]) {
+        await deps.removeBucketFolder(bucket, job.ownerId);
+      }
+    } catch {
+      ok = false;
+    }
+    result = await report(body.claim, job.step, ok);
+  }
+  return result ? jsonResponse(result) : jsonResponse({}, 409);
 }

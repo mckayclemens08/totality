@@ -1,26 +1,10 @@
 import { type AuthUser, passedSecondStep, SECOND_STEP_HEADER } from "../_shared/second-step.ts";
-import {
-  checkGuardOwnedGroups,
-  createDeleteAccountHandler,
-  type DeletionRecord,
-  type DeletionStep,
-  type PurgeExecutors,
-  requireStoreDeletion,
-  runDueDeletions,
-} from "./lib.ts";
+import { createDeleteAccountHandler, pullDeletion } from "./lib.ts";
 
 const url = Deno.env.get("SUPABASE_URL");
 const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 const cronSecret = Deno.env.get("ACCOUNT_DELETION_CRON_SECRET") ?? "";
-const deletionSecret = Deno.env.get("ACCOUNT_DELETION_SECRET") ?? "";
-const matrixGuardUrl = Deno.env.get("MATRIX_GUARD_ADMIN_URL") ?? "";
-const blobsAdminUrl = Deno.env.get("BLOBS_ADMIN_URL") ?? "";
-const socialMediaAdminUrl = Deno.env.get("SOCIAL_MEDIA_ADMIN_URL") ?? "";
-const profileAdminUrl = Deno.env.get("PROFILE_ADMIN_URL") ?? "";
-const mailAdminUrl = Deno.env.get("MAIL_ADMIN_URL") ?? "";
-const pushAdminUrl = Deno.env.get("PUSH_ADMIN_URL") ?? "";
-
 function serviceHeaders(): Record<string, string> {
   return {
     apikey: serviceKey!,
@@ -68,21 +52,6 @@ async function resolveCallerOwner(authHeader: string): Promise<string | null> {
   return user.id;
 }
 
-async function lookupMxid(ownerId: string): Promise<string | null> {
-  const res = await fetch(
-    `${url}/rest/v1/profiles?id=eq.${encodeURIComponent(ownerId)}&select=mxid`,
-    { headers: serviceHeaders(), signal: AbortSignal.timeout(10_000) },
-  );
-  if (!res.ok) throw new Error(`profile_lookup:${res.status}`);
-  const rows = await res.json() as { mxid?: unknown }[];
-  const mxid = rows[0]?.mxid;
-  return typeof mxid === "string" && mxid.length > 0 ? mxid : null;
-}
-
-async function checkOwnership(_ownerId: string, mxid: string) {
-  return await checkGuardOwnedGroups(mxid, { guardUrl: matrixGuardUrl, deletionSecret });
-}
-
 async function removeBucketFolder(bucket: string, prefix: string): Promise<void> {
   const listUrl = `${url}/storage/v1/object/list/${encodeURIComponent(bucket)}`;
   const queue = [prefix];
@@ -126,119 +95,26 @@ async function removeBucketFolder(bucket: string, prefix: string): Promise<void>
   }
 }
 
-const executors: PurgeExecutors = {
-  accountDatabase: async (ownerId) => {
-    await serviceRpc("account_deletion_purge_step", { p_owner: ownerId, p_step: "account_database" });
-  },
-  matrixAccount: async (_ownerId, _username, mxid) => {
-    if (!mxid) throw new Error("matrix_mxid_missing");
-    await requireStoreDeletion(
-      `${matrixGuardUrl.replace(/\/$/, "")}/internal/account-deletion/deactivate/${encodeURIComponent(mxid)}`,
-      deletionSecret,
-      { store: "matrix", mxid },
-      { method: "POST" },
-    );
-  },
-  sealedFiles: async (ownerId) => {
-    await requireStoreDeletion(
-      `${blobsAdminUrl.replace(/\/$/, "")}/blobs/admin/accounts/${encodeURIComponent(ownerId)}`,
-      deletionSecret,
-      { store: "blobs", account: ownerId },
-    );
-    await removeBucketFolder("content", ownerId);
-  },
-  socialMedia: async (ownerId) => {
-    await requireStoreDeletion(
-      `${socialMediaAdminUrl.replace(/\/$/, "")}/social/media/admin/accounts/${encodeURIComponent(ownerId)}`,
-      deletionSecret,
-      { store: "social_media", account: ownerId },
-    );
-    await removeBucketFolder("social-media", ownerId);
-  },
-  mailbox: async (ownerId) => {
-    await requireStoreDeletion(
-      `${mailAdminUrl.replace(/\/$/, "")}/mail/admin/mailboxes/${encodeURIComponent(ownerId)}`,
-      deletionSecret,
-      { store: "mailbox", account: ownerId },
-    );
-  },
-  profileAndPhoto: async (ownerId, username) => {
-    await requireStoreDeletion(
-      `${profileAdminUrl.replace(/\/$/, "")}/profile/admin/cards/${encodeURIComponent(username.toLowerCase())}`,
-      deletionSecret,
-      { store: "profile", username: username.toLowerCase() },
-    );
-    await removeBucketFolder("avatars", ownerId);
-    await removeBucketFolder("profile-backgrounds", ownerId);
-    await serviceRpc("account_deletion_purge_step", { p_owner: ownerId, p_step: "profile_and_photo" });
-  },
-  pushTokens: async (ownerId) => {
-    await requireStoreDeletion(
-      `${pushAdminUrl.replace(/\/$/, "")}/push/admin/accounts/${encodeURIComponent(ownerId)}`,
-      deletionSecret,
-      { store: "push_tokens", account: ownerId },
-    );
-    await serviceRpc("account_deletion_purge_step", { p_owner: ownerId, p_step: "push_tokens" });
-  },
-  groupInvites: async (ownerId) => {
-    await serviceRpc("account_deletion_purge_step", { p_owner: ownerId, p_step: "group_invites" });
-  },
-  savedKeys: async (ownerId) => {
-    await serviceRpc("account_deletion_purge_step", { p_owner: ownerId, p_step: "saved_keys" });
-  },
-};
-
 const handler = url && serviceKey
   ? createDeleteAccountHandler({
-      // A short cron secret counts as none.
-      workerSecrets: [serviceKey, cronSecret.length >= 32 ? cronSecret : ""].filter(Boolean),
+      workerSecrets: cronSecret.length >= 32 ? [cronSecret] : [],
       overdue: async () => Number(await serviceRpc("account_deletion_overdue")),
       userRpc,
       resolveCallerOwner,
-      checkOwnership: async (ownerId) => {
-        const mxid = await lookupMxid(ownerId);
-        if (!mxid) throw new Error("matrix_ownership_unavailable:no_mxid");
-        return await checkOwnership(ownerId, mxid);
-      },
-      runDue: () =>
-        runDueDeletions({
-          dueJobs: async () => (await serviceRpc("account_deletion_due_jobs", { p_limit: 25 })) as DeletionRecord[],
-          resolveMxid: lookupMxid,
-          checkOwnership,
-          checkpointOwnership: async (ownerId, mxid) => {
-            await serviceRpc("account_deletion_checkpoint_ownership", { p_owner: ownerId, p_mxid: mxid });
-          },
-          revokeAccess: async (ownerId) => {
-            const res = await fetch(`${url}/auth/v1/admin/users/${encodeURIComponent(ownerId)}`, {
-              method: "PUT",
-              headers: serviceHeaders(),
-              body: JSON.stringify({ ban_duration: "876000h" }),
-              signal: AbortSignal.timeout(10_000),
-            });
-            if (!res.ok) throw new Error(`auth_ban:${res.status}`);
-          },
-          markAccessRevoked: async (ownerId) => {
-            await serviceRpc("account_deletion_mark_access_revoked", { p_owner: ownerId });
-          },
-          executors,
-          markDone: async (ownerId, step: DeletionStep) => {
-            await serviceRpc("account_deletion_mark_step", { p_owner: ownerId, p_step: step });
-          },
-          markFailed: async (ownerId, error) => {
-            await serviceRpc("account_deletion_fail", { p_owner: ownerId, p_error: error });
-          },
-          finish: async (ownerId) => {
-            await serviceRpc("account_deletion_finish", { p_owner: ownerId });
-          },
-          deleteAuthUser: async (ownerId) => {
-            const res = await fetch(`${url}/auth/v1/admin/users/${encodeURIComponent(ownerId)}`, {
-              method: "DELETE",
-              headers: serviceHeaders(),
-              signal: AbortSignal.timeout(10_000),
-            });
-            if (!res.ok) throw new Error(`auth_delete:${res.status}`);
-          },
-        }),
+      // Matrix ownership is checked privately at execution. The request RPC
+      // checks group pages now and the worker checks again before each step.
+      pull: (body) => pullDeletion(body, {
+        rpc: serviceRpc,
+        ban: async (owner) => {
+          const res = await fetch(`${url}/auth/v1/admin/users/${encodeURIComponent(owner)}`, {
+            method: "PUT", headers: serviceHeaders(), body: JSON.stringify({ ban_duration: "876000h" }),
+            signal: AbortSignal.timeout(10_000),
+          });
+          await res.body?.cancel();
+          if (!res.ok) throw new Error("ban failed");
+        },
+        removeBucketFolder,
+      }),
     })
   : (_req: Request) => Promise.resolve(new Response(null, { status: 503 }));
 

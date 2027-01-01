@@ -1527,10 +1527,11 @@ export function guard({
           body: JSON.stringify({ erase: true }),
           signal: AbortSignal.timeout(15_000),
         })
-        if (!resUpstream.ok) return jsonReply(res, 503, { error: 'matrix_deactivate_failed' })
+        // A retry can find an account deactivated by the previous claim.
+        // A failed POST needs independent confirmation from the read endpoint.
         // Read back the account state so we never rely on Synapse-only `id_server_unbind_result`.
         const body = await resUpstream.json().catch(() => null)
-        let confirmed = body?.deactivated === true || body?.id_server_unbind_result === 'success'
+        let confirmed = resUpstream.ok && (body?.deactivated === true || body?.id_server_unbind_result === 'success')
         if (!confirmed) {
           const checkRes = await fetch(new URL(`/_synapse/admin/v2/users/${encodeURIComponent(mxid)}`, target), {
             headers: { Authorization: `Bearer ${matrixAdminToken}` },
@@ -1575,6 +1576,12 @@ export function guard({
   }
 }
 
+export function deletionKey(secret, warn = console.warn) {
+  if (secret && secret.length >= 32) return secret
+  warn('Account deletion is off. ACCOUNT_DELETION_SECRET needs at least 32 characters.')
+  return null
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const {
     SUPABASE_URL,
@@ -1598,9 +1605,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   if (GROUP_INVITE_GUARD_SECRET && GROUP_INVITE_GUARD_SECRET.length < 32) {
     throw new Error('GROUP_INVITE_GUARD_SECRET needs 32+ characters')
   }
-  if (ACCOUNT_DELETION_SECRET && ACCOUNT_DELETION_SECRET.length < 32) {
-    throw new Error('ACCOUNT_DELETION_SECRET needs 32+ characters')
-  }
   if (CALL_PUSH_SECRET && CALL_PUSH_SECRET.length < 32) throw new Error('CALL_PUSH_SECRET needs 32+ characters')
   const ringPhones = CALL_PUSH_SECRET
     ? (call) => fetch(`${PUSH_URL}/push/call`, {
@@ -1619,7 +1623,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     gate,
     pushGate: PUSH_GATE_SECRET || null,
     groupInviteSecret: GROUP_INVITE_GUARD_SECRET || null,
-    accountDeletionSecret: ACCOUNT_DELETION_SECRET || null,
+    accountDeletionSecret: deletionKey(ACCOUNT_DELETION_SECRET),
     matrixAdminToken: MATRIX_ADMIN_TOKEN || null,
     resolveMxid,
     dataDir: GROUP_INVITE_GUARD_DATA_DIR || null,

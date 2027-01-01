@@ -59,7 +59,7 @@ public protocol KeyBackupService: Sendable {
     func replaceBackupInMatrix(_ backup: KeyBackup, replacing expectedKeyID: String, for account: String) async -> Bool
     /// Puts the public half of the password-reset key on file, where there's none. False when a different one
     /// is there, and nil when the server couldn't be asked.
-    func setPasswordResetKey(_ key: String, for account: String) async -> Bool?
+    func setPasswordResetKey(_ key: String, for account: String) async throws -> Bool?
     func signedInUsername() async -> String?
 }
 
@@ -81,7 +81,7 @@ public extension KeyBackupService {
     func replaceBackupInMatrix(_ backup: KeyBackup, replacing expectedKeyID: String, for account: String) async -> Bool {
         false
     }
-    func setPasswordResetKey(_ key: String, for account: String) async -> Bool? { nil }
+    func setPasswordResetKey(_ key: String, for account: String) async throws -> Bool? { nil }
     func signedInUsername() async -> String? { nil }
 }
 
@@ -291,8 +291,13 @@ extension SupabaseAccountService: KeyBackupService {
         }
     }
 
-    public func setPasswordResetKey(_ key: String, for account: String) async -> Bool? {
-        try? await client.rpc("set_password_reset_key", params: ["p_owner": account, "p_key": key]).execute().value
+    public func setPasswordResetKey(_ key: String, for account: String) async throws -> Bool? {
+        do {
+            let match: Bool = try await client.rpc("set_password_reset_key", params: ["p_owner": account, "p_key": key]).execute().value
+            return match
+        } catch let error as PostgrestError where error.code == "PT428" {
+            throw ResetProofRequired()
+        } catch { return nil }
     }
 
     /// A one-minute pass that signs this account in to the Matrix server. The password never leaves the
@@ -494,3 +499,5 @@ extension LockedSecret {
         }
     }
 }
+
+struct ResetProofRequired: Error {}

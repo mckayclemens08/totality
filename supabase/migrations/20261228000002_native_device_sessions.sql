@@ -72,3 +72,14 @@ revoke all on function public.bind_native_device(uuid, bytea, text, text, text),
   public.revoke_native_device(uuid, uuid, boolean) from public, anon;
 grant execute on function public.bind_native_device(uuid, bytea, text, text, text),
   public.revoke_native_device(uuid, uuid, boolean) to authenticated;
+
+-- Direct owner deletes from earlier clients must end all bound sessions too.
+create function private.end_native_sessions() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  delete from auth.sessions where user_id = old.owner_id and id = any(old.native_sessions);
+  return old;
+end $$;
+revoke all on function private.end_native_sessions() from public, anon, authenticated, service_role;
+create trigger end_native_sessions after delete on public.devices
+  for each row execute function private.end_native_sessions();

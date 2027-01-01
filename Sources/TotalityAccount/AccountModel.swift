@@ -27,6 +27,7 @@ public final class AccountModel {
         didSet {
             if case .signedIn = phase, !hasSignedInHere { rememberSignedInHere(true) }
             guard case .signedIn(let old) = oldValue, phase != oldValue else { return }
+            resetCodeRequested = false
             deviceRevision += 1
             registeredDevices = []
             deletionRevision += 1
@@ -418,11 +419,30 @@ public final class AccountModel {
         sync?.resume()
     }
 
+    private var resetCodeRequested = false
+    var needsResetCode: Bool {
+        if case .on? = twoFactor?.phase { return true }
+        return resetCodeRequested
+    }
+
+    func turnOnForgotPassword(password: String, code: String) async -> Bool {
+        guard !isWorking, let name = currentName, let backup, backup.offersResetEnrollment,
+              !password.isEmpty, !needsResetCode || code.count == 6 else { return false }
+        await run {
+            try await backup.enrollReset { owner, key in
+                guard name == currentName else { throw AccountError.signInEnded }
+                return try await service.enrollReset(owner: owner, key: key, password: password, code: code)
+            }
+        }
+        if backup.canResetPassword == true { resetCodeRequested = false }
+        return name == currentName && backup.canResetPassword == true
+    }
+
     /// Decision A9 (X43): verifies the current password by signing in again, updates the password,
     /// and signs out other devices by default. Passwords are never stored or logged.
     @discardableResult
     public func changePassword(
-        current: String, new: String, confirmation: String, signOutOthers: Bool = true
+        current: String, new: String, confirmation: String, signOutOthers: Bool = true, code: String = ""
     ) async -> Bool {
         guard !current.isEmpty else {
             notice = "Enter your current password."
@@ -448,13 +468,14 @@ public final class AccountModel {
         await run {
             // my_browsers only lists live sessions. Snapshot before Supabase revokes them.
             let list = signOutOthers ? await browsers?.load() : nil
-            try await service.changePassword(currentPassword: current, newPassword: new, signOutOthers: signOutOthers)
+            try await service.changePassword(currentPassword: current, newPassword: new, signOutOthers: signOutOthers, code: code)
             if signOutOthers, await finishOtherSignOuts(list, for: currentName) == false {
                 throw AccountError.passwordChangedSignOutFailed
             }
             succeeded = true
         }
         // It may have changed even when the rest failed, and a new password clears the password-reset key.
+        if succeeded { resetCodeRequested = false }
         await backup?.passwordChanged()
         return succeeded
     }
@@ -833,6 +854,7 @@ public final class AccountModel {
             notice = nil
             try await work()
         } catch let error as AccountError {
+            if error == .codeNeeded, currentName != nil { resetCodeRequested = true }
             notice = error.message
             problemField = switch error {
             case .usernameTaken: .username

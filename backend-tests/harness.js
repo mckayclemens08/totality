@@ -62,11 +62,14 @@ const SUPABASE_STUB = `
 
 export const SERVER_NAME = 'totality.test'
 
-export async function newDatabase({ configured = true } = {}) {
+export async function newDatabase({ configured = true, afterMigration } = {}) {
   const db = await PGlite.create({ extensions: { citext, pgcrypto } })
   await db.exec(SUPABASE_STUB)
   const dir = process.env.TOTALITY_MIGRATIONS_DIR ?? `${root}supabase/migrations/`
-  for (const f of readdirSync(dir).sort()) await db.exec(readFileSync(dir + f, 'utf8'))
+  for (const f of readdirSync(dir).sort()) {
+    await db.exec(readFileSync(dir + f, 'utf8'))
+    await afterMigration?.(db, f)
+  }
   if (configured) await db.query('update public.instance_config set matrix_server_name = $1', [SERVER_NAME])
   return db
 }

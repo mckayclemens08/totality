@@ -285,3 +285,14 @@ test('a worker that is down for a day is told once, and once when it answers aga
   await world.minutes(120)
   assert.equal(world.told.length, 2)
 })
+
+test('ownership and deletion need private acknowledgements for this identity and store', async () => {
+  const { privateStep } = await import('./alerts.mjs')
+  const job = { ownerId: crypto.randomUUID(), mxid: '@walker:local', username: 'walker' }
+  const tryStep = (step, ack) => privateStep({ ...job, step }, SECRET, async () => Response.json(ack))
+  assert.equal(await tryStep('ownership', { store: 'matrix', mxid: job.mxid, ok: true, owned: [{}] }), false)
+  assert.equal(await tryStep('ownership', { store: 'matrix', mxid: '@other:local', ok: true, owned: [] }), false)
+  assert.equal(await tryStep('sealed_files', { store: 'mailbox', account: job.ownerId, deleted: true }), false)
+  assert.equal(await tryStep('mailbox', { store: 'mailbox', account: crypto.randomUUID(), deleted: true }), false)
+  assert.equal(await tryStep('storage', {}), false)
+})

@@ -227,7 +227,7 @@ extension SupabaseAccountService: TwoFactorService {
     }
 
     /// Tries the code on each authenticator, since there are two for a moment while moving to another app.
-    private func verify(_ code: String, on client: SupabaseClient, factors: [Factor]) async throws -> (session: Session, factor: String) {
+    func verify(_ code: String, on client: SupabaseClient, factors: [Factor]) async throws -> (session: Session, factor: String) {
         var refused: any Error = AccountError.failed
         for factor in factors {
             do {

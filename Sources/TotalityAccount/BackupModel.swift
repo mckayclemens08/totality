@@ -116,6 +116,22 @@ public final class BackupModel {
     /// Whether a forgotten password can be replaced with this key. False when the server has a different one on
     /// file, which only a new password clears. Nil until it's known.
     public private(set) var canResetPassword: Bool?
+    private var needsProof = false
+    var offersResetEnrollment: Bool {
+        needsProof && isKeyHere && canResetPassword == nil && verifiedFingerprint != nil
+            && verifiedFingerprint == existing?.backup.fingerprint
+    }
+
+    func enrollReset(using register: @MainActor (String, String) async throws -> Bool) async throws {
+        guard offersResetEnrollment, let turn = await begin(), let existing,
+              let recovery = saved.opening(existing.backup, account: turn.account) else { throw AccountError.failed }
+        let match = try await register(turn.account, PasswordResetKey(recovery).publicKey)
+        try await check(turn)
+        guard verifiedFingerprint == existing.backup.fingerprint else { throw AccountError.failed }
+        canResetPassword = match
+        needsProof = false
+        if !match { throw AccountError.wrongRecoveryKey }
+    }
     private var loading: Task<Void, Never>?
     private var existing: FetchedBackup?
     /// Set only after this device has joined and kept the verified key for this backup.
@@ -228,6 +244,7 @@ public final class BackupModel {
         hasContent = false
         ownershipConfirmedBy = nil
         isKeyHere = false
+        needsProof = false
         canResetPassword = nil
         phase = .checking
         hasJustJoined = false
@@ -295,6 +312,7 @@ public final class BackupModel {
 
     /// A new password clears the password-reset key, whoever changed it. This puts the right one back.
     func passwordChanged() async {
+        needsProof = false
         canResetPassword = nil
         await settle()
     }
@@ -410,8 +428,17 @@ public final class BackupModel {
         await onRecoveryKey?(recovery, turn.account)
         try await check(turn)
         guard let key = try? PasswordResetKey(recovery).publicKey else { return }
-        let isOnFile = await service.setPasswordResetKey(key, for: turn.account)
+        let isOnFile: Bool?
+        do {
+            isOnFile = try await service.setPasswordResetKey(key, for: turn.account)
+        } catch is ResetProofRequired {
+            try await check(turn)
+            needsProof = true
+            canResetPassword = nil
+            return
+        } catch { return }
         try await check(turn)
+        if isOnFile != nil { needsProof = false }
         canResetPassword = isOnFile
     }
 
@@ -557,13 +584,13 @@ public final class BackupModel {
                 phase = previousPhase
                 return .failed("Couldn’t verify your current recovery key. Nothing changed.")
             }
-            let registered = await service.setPasswordResetKey(oldResetPublic, for: account)
+            let registered = try? await service.setPasswordResetKey(oldResetPublic, for: account)
             guard registered == true else {
                 phase = previousPhase
                 return .failed(
                     registered == false
                         ? "Your recovery key doesn’t match the one on file for password resets. Change your password first, then try again."
-                        : "Couldn’t reach Totality to verify your recovery key. Nothing changed."
+                        : needsProof ? "Turn on Forgot password in Account first." : "Couldn’t reach Totality to verify your recovery key. Nothing changed."
                 )
             }
             canResetPassword = true

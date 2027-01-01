@@ -15,7 +15,7 @@ function server(changes: Partial<Deps> = {}) {
   const used = new Set<string>();
   const clock = { now: 1_800_000_000_000 };
   const deps: Deps = {
-    secret: "test secret", now: () => clock.now,
+    attempt: async () => true, secret: "test secret", now: () => clock.now,
     lookup: async (name) => name === NAME && onFile ? { user: USER, key: onFile } : null,
     claim: async (user, by, challenge) => {
       if (by !== onFile || used.has(challenge)) return false;
@@ -109,4 +109,43 @@ test("bad requests are refused", async () => {
 
 test("it logs nothing", () => {
   for (const file of ["lib.ts", "index.ts"]) assert.doesNotMatch(readFileSync(new URL(file, import.meta.url), "utf8"), /console\./);
+});
+
+test("rejects declared and streamed oversize before charging attempts", async () => {
+  let calls = 0;
+  const deps = { attempt: async () => { calls++; return false; } } as Deps;
+  for (const length of ["3000", "1"]) {
+    const request = new Request("https://example.test", { method: "POST", headers: { "content-length": length },
+      body: length === "1" ? "é".repeat(1025) : "{}" });
+    assert.equal((await handle(request, deps)).status, 413);
+    if (length === "3000") assert.equal(request.bodyUsed, false);
+  }
+  assert.equal(calls, 0);
+});
+
+test("only keyed hashes reach the counter and a refusal stops lookup", async () => {
+  const attempts: string[][] = [];
+  const s = server({ attempt: async (...args) => { attempts.push(args); return attempts.length <= 5; } });
+  for (let i = 0; i < 5; i++) await s.begin();
+  assert.equal((await s.ask({step:"begin",username:NAME})).status,429);
+  assert.deepEqual(attempts[0], attempts[5]);
+  for (const hash of attempts[0]) assert.match(hash, /^[a-f0-9]{64}$/);
+  assert.notEqual(attempts[0][0], attempts[0][1]);
+});
+
+test("the sixth proof stops before lookup even when it reuses one challenge", async () => {
+  let lookedUp = 0;
+  const counts = new Map<string, number>();
+  const s = server({
+    attempt: async (account) => {
+      const count = (counts.get(account) ?? 0) + 1;
+      counts.set(account, count);
+      return count <= 5;
+    },
+    lookup: async () => { lookedUp++; return null; },
+  });
+  const challenge = await s.begin();
+  for (let i = 0; i < 5; i++) assert.equal((await s.finish(challenge)).status, 403);
+  assert.equal((await s.finish(challenge)).status, 429);
+  assert.equal(lookedUp, 5);
 });

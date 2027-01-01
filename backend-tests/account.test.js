@@ -362,3 +362,13 @@ describe('sign-in home layouts', () => {
     await assert.rejects(as(db, null, (q) => q(`select public.save_home_layout('iphone', '{}'::jsonb, now())`)), /permission denied/)
   })
 })
+
+test('a legacy owner DELETE ends only the sessions bound to that device', async () => {
+  const [owner, other] = await pair()
+  const away = await signIn(db, owner)
+  await as(db, away, q => q("select public.bind_native_device($1,$2,'Phone','ios')", [owner.id,key('ce')]))
+  await as(db, owner, q => q('delete from public.devices where owner_id=$1', [owner.id]))
+  for (const u of [owner, other, away]) {
+    assert.equal((await db.query('select id from auth.sessions where id=$1',[u.session])).rows.length, u === away ? 0 : 1)
+  }
+})
