@@ -263,7 +263,9 @@ private struct Screen {
     var onHome: Bool {
         // Home stays mounted underneath the open module.
         elements.contains { $0.identifier == "mainBar.top" } &&
-            !elements.contains { $0.identifier == "mainBar.Home" }
+            !elements.contains { $0.identifier == "mainBar.Home" } &&
+            // A page that hides the bar, such as a post, still has its Back.
+            !elements.contains { $0.elementType == .button && $0.label.hasPrefix("Back") && $0.frame.minY < frame.minY + 165 }
     }
 
     private func has(_ prefixes: String...) -> Bool {
