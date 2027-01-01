@@ -46,7 +46,7 @@ public final class WeatherModel {
     public private(set) var calendarForecastRevision = UUID()
     /// Where the person is, rounded, in memory only.
     public private(set) var here: Coordinate?
-    public private(set) var locationAccess: LocationAccess {
+    public internal(set) var locationAccess: LocationAccess {
         didSet { if locationAccess != oldValue { alertRevision += 1 } }
     }
     /// The place being looked at, by key.
@@ -218,7 +218,8 @@ public final class WeatherModel {
 
     /// The line to show when the last refresh didn't work, in Weather's own words.
     public var problemLine: String? {
-        if debugState == "offline" { return "You're offline. This forecast is from 9:00 AM." }
+        if debugState == "offline" { return Refresher.offlineLine }
+        if debugState == "failed" { return "The forecast didn’t answer." }
         guard let problem = refresher.problem else { return nil }
         if problem == Refresher.offlineLine {
             guard let updatedAt else { return "You're offline. Weather will show once you're back online." }

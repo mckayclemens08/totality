@@ -34,6 +34,10 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     public private(set) var hasAttemptedLoad = false
     public var isLoading: Bool { loading || loadingTopStories }
     private(set) var topStoriesFailed = false
+    /// No source at all answered the last refresh.
+    private(set) var sourcesFailed = false
+    /// Nothing new could be had: every source failed, or with none chosen, the top stories did.
+    var nothingNew: Bool { record.sources.isEmpty ? topStoriesFailed : sourcesFailed }
     private(set) var discovering = false
     private(set) var discoveryLoaded = false
     @ObservationIgnored public var onListen: ((NewsArticle, ContentRef) -> Void)?
@@ -137,6 +141,7 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
             guard active else { return }
             record = result
             lastRefresh = now()
+            sourcesFailed = !sources.isEmpty && completed.isEmpty
             headlineNotice = failed == 0 ? nil : "\(failed) news source\(failed == 1 ? "" : "s") couldn’t refresh."
             operationNotice = nil
         } catch {
@@ -492,7 +497,10 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         case "offline":
             headlineNotice = "\(record.sources.count) news sources couldn’t refresh."
             return
-        case "loading", "failed", "empty":
+        case "failed":
+            (sourcesFailed, topStoriesFailed) = (true, true)
+            return
+        case "loading", "empty":
             record = NewsRecord(sources: [])
             topStories = []
             discovered = []
@@ -501,7 +509,6 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         }
         loading = state == "loading"
         hasAttemptedLoad = state != "loading"
-        topStoriesFailed = state == "failed"
     }
     #endif
 

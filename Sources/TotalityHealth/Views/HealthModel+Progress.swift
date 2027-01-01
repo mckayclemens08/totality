@@ -31,6 +31,15 @@ extension HealthModel {
         }
     }
 
+    /// Where the weekly bars start, so weeks that differ look different: a round number under the lightest
+    /// week, or zero with fewer than two weeks to compare. The chart says when it isn't zero.
+    static func chartBase(_ values: [Double]) -> Double {
+        let lifted = values.filter { $0 > 0 }
+        guard lifted.count > 1, let least = lifted.min(), let most = lifted.max(), least > most / 2 else { return 0 }
+        let step = pow(10, floor(log10(most)) - 1)
+        return max(0, floor((least - (most - least) / 2) / step) * step)
+    }
+
     /// Each exercise's best estimated one-rep max and when, best first.
     public var bestLifts: [(exerciseID: String, estimatedMax: Double, date: Date)] {
         var best: [String: (Double, Date)] = [:]

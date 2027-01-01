@@ -89,23 +89,19 @@ struct WeatherHero: View {
     var body: some View {
         let isLarge = typeSize.isAccessibilitySize
         let scene = forecast.sky(at: now)
-        VStack(spacing: 0) {
-            words
-                .padding(Space.s4)
-                .frame(maxWidth: .infinity, minHeight: isLarge ? nil : Metric.weatherHero, alignment: .topLeading)
-            // At the largest sizes the words come first and the drawing is a band under them.
-            if isLarge {
-                WeatherSky(scene).frame(height: Space.s8 * 3)
-            }
-        }
+        words
+            .padding(Space.s4)
+            .frame(maxWidth: .infinity, minHeight: isLarge ? nil : Metric.weatherHero, alignment: .topLeading)
         .foregroundStyle(SkyTone.ink.color)
         .background {
             if isLarge {
                 LinearGradient(colors: scene.sky.prefix(2).map(\.color), startPoint: .top, endPoint: .bottom)
             } else {
                 ZStack {
-                    WeatherSky(scene, discAcross: 0.8)
-                    LinearGradient(colors: [SkyTone.shade.color, SkyTone.shade.color.opacity(0)], startPoint: .top, endPoint: .center)
+                    // No snow cap: white snow would lie behind the sentence.
+                    WeatherSky(scene, snowCap: false, discAcross: 0.8)
+                    LinearGradient(stops: SkyTone.reading.map { Gradient.Stop(color: .black.opacity($0.opacity), location: $0.height) },
+                                   startPoint: .top, endPoint: .bottom)
                 }
             }
         }
@@ -131,6 +127,13 @@ struct WeatherHero: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
                 .accessibilityLabel("Now \(units.temp(forecast.now.temperature))")
+            // At the largest sizes the drawing is a band under the temperature, so it shows on the first screen.
+            if typeSize.isAccessibilitySize {
+                WeatherSky(forecast.sky(at: now))
+                    .frame(height: Space.s8 * 3)
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                    .padding(.bottom, Space.s3)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 Text(NextHour.summary(of: forecast, at: now, units: units, compact: true).headline)
                     .font(Typeface.headline)
@@ -413,7 +416,7 @@ struct DetailCard: View {
             }
             .font(Typeface.tileLabel)
             Text(value)
-                .font(Typeface.title)
+                .font(Typeface.statNumber)
                 .foregroundStyle(theme.textPrimary.color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)

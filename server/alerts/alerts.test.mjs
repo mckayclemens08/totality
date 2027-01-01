@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { DISK_CLEAR, DISK_FULL, MISSES, MOST_A_DAY, QUIET, SERVICES, Watch, diskUsed, senders, teller } from './alerts.mjs'
+import { DISK_CLEAR, DISK_FULL, MISSES, MOST_A_DAY, QUIET, SERVICES, Watch, deletionTimer, diskUsed, senders, teller } from './alerts.mjs'
 
 const MINUTE = 60_000
 
@@ -201,4 +201,87 @@ test('a count that stays high is one incident, however long it lasts', async () 
 test('disk use is a percentage, or nothing when it cannot be measured', async () => {
   assert.equal(await diskUsed('/x', async () => ({ blocks: 1000, bfree: 250, bavail: 200 })), 79)
   assert.equal(await diskUsed('/x', async () => { throw new Error('no such folder') }), undefined)
+})
+
+const SECRET = 'k'.repeat(32)
+
+function timerSetUp() {
+  const world = { now: Date.parse('2026-12-22T10:00:00Z'), calls: [], told: [], works: true, reply: { overdue: 0 } }
+  world.timer = deletionTimer({ SUPABASE_URL: 'https://project.invalid/', ACCOUNT_DELETION_CRON_SECRET: SECRET },
+    async (title, body) => world.works && (world.told.push(`${title}. ${body}`), true),
+    async (url, init) => {
+      world.calls.push({ url, init })
+      return world.answer ? world.answer() : Response.json(world.reply)
+    })
+  world.timer.clock = () => world.now
+  world.timer.worked = world.now
+  world.minutes = async (n) => {
+    for (let i = 0; i < n; i += 1) {
+      await world.timer.tick()
+      world.now += MINUTE
+    }
+  }
+  return world
+}
+
+test('the deletion timer stays off without a long secret and an https address', () => {
+  const url = 'https://project.invalid'
+  for (const env of [{}, { SUPABASE_URL: url }, { SUPABASE_URL: url, ACCOUNT_DELETION_CRON_SECRET: 'k'.repeat(31) },
+    { ACCOUNT_DELETION_CRON_SECRET: SECRET }, { SUPABASE_URL: 'http://project.invalid', ACCOUNT_DELETION_CRON_SECRET: SECRET }]) {
+    assert.equal(deletionTimer(env, async () => true), undefined)
+  }
+})
+
+test('the worker is asked once an hour, with the secret in the header only and no name', async () => {
+  const world = timerSetUp()
+  await world.minutes(121)
+  assert.equal(world.calls.length, 3)
+  const { url, init } = world.calls[0]
+  assert.equal(url, 'https://project.invalid/functions/v1/delete-account')
+  assert.equal(init.headers.Authorization, `Bearer ${SECRET}`)
+  assert.equal(init.body, '{"action":"run_due"}')
+  assert.equal(init.redirect, 'error')
+  assert.ok(init.signal)
+  assert.equal(world.told.length, 0)
+})
+
+test('one call at a time, and a failed one waits for the next hour', async () => {
+  const world = timerSetUp()
+  let release
+  world.answer = () => new Promise((resolve, reject) => { release = reject })
+  const first = world.timer.tick()
+  world.now += 2 * 60 * MINUTE
+  await world.timer.tick()
+  assert.equal(world.calls.length, 1)
+  release(new Error('timed out'))
+  await first
+  world.answer = () => new Response(null, { status: 500 })
+  await world.minutes(59)
+  assert.equal(world.calls.length, 2)
+})
+
+test('an overdue deletion is told once, by count, and once more when it is over', async () => {
+  const world = timerSetUp()
+  world.reply = { overdue: 2, deleted: 0 }
+  world.works = false
+  await world.minutes(2)
+  world.works = true
+  await world.minutes(180)
+  assert.deepEqual(world.told, ['Account deletions are overdue. 2 more than a day past due.'])
+  world.reply = { overdue: 0 }
+  await world.minutes(120)
+  assert.equal(world.told.length, 2)
+  assert.match(world.told[1], /No account deletion is overdue/)
+})
+
+test('a worker that is down for a day is told once, and once when it answers again', async () => {
+  const world = timerSetUp()
+  world.answer = () => new Response(null, { status: 401 })
+  await world.minutes(23 * 60)
+  assert.equal(world.told.length, 0)
+  await world.minutes(5 * 60)
+  assert.equal(world.told.length, 1)
+  delete world.answer
+  await world.minutes(120)
+  assert.equal(world.told.length, 2)
 })

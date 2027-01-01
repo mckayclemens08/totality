@@ -581,6 +581,9 @@ public enum SkyTone {
     public static let lightning = ColorToken(0xDCE6FF)
     /// Laid over the upper sky, under the words.
     public static let shade = ColorToken(0x000000, opacity: 0.22)
+    /// Laid over a drawing where a sentence crosses it: how dark, at each height down the card. White words
+    /// meet AA over the lightest thing any sky puts there.
+    public static let reading: [(height: Double, opacity: Double)] = [(0, 0.22), (0.36, 0.52), (0.72, 0.52), (0.92, 0)]
     /// A day's range bar, from its low to its high.
     public static let cool = ColorToken(0x6AA9D8)
     public static let warm = ColorToken(0xEC9D50)

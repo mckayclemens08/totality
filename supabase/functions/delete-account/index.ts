@@ -190,7 +190,9 @@ const executors: PurgeExecutors = {
 
 const handler = url && serviceKey
   ? createDeleteAccountHandler({
-      workerSecrets: [serviceKey, cronSecret].filter(Boolean),
+      // A short cron secret counts as none.
+      workerSecrets: [serviceKey, cronSecret.length >= 32 ? cronSecret : ""].filter(Boolean),
+      overdue: async () => Number(await serviceRpc("account_deletion_overdue")),
       userRpc,
       resolveCallerOwner,
       checkOwnership: async (ownerId) => {

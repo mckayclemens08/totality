@@ -21,6 +21,8 @@ struct WebStartView: View {
     let model: WebModel
     let isPrivate: Bool
     let onAll: () -> Void
+    @Environment(\.isOffline) private var isOffline
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var open: [WebTab] {
         Array(model.tabs.filter { !$0.isPrivate && $0.showing == .page }.suffix(Self.tiles).reversed())
@@ -30,6 +32,11 @@ struct WebStartView: View {
         let theme = Theme.current
         ScrollView {
             VStack(spacing: Space.s5) {
+                if isOffline {
+                    OfflineLine()
+                } else if model.libraryFailed {
+                    FailedRefreshCard("Your bookmarks and history couldn’t be opened", detail: nil) { Task { await model.load() } }
+                }
                 if isPrivate {
                     message("Private tab", image: "eye.slash", detail: WebCopy.privateTab)
                 } else {
@@ -39,7 +46,7 @@ struct WebStartView: View {
                         message("Search the web", image: "globe", detail: nil)
                     }
                     if !open.isEmpty {
-                        LazyVGrid(columns: WebTabTile.columns, spacing: Space.s4) {
+                        LazyVGrid(columns: WebTabTile.columns(for: typeSize), spacing: Space.s4) {
                             ForEach(open) { tab in
                                 WebTabTile(tab: tab) { model.resume(tab) }
                             }
@@ -159,7 +166,11 @@ struct WebLinkRow: View {
 
 /// A tab as a picture of its page with its name under it.
 struct WebTabTile: View {
-    static let columns = [GridItem(.flexible(), spacing: Space.s4), GridItem(.flexible())]
+    /// One column at the largest sizes, so names show whole.
+    static func columns(for typeSize: DynamicTypeSize) -> [GridItem] {
+        typeSize.isAccessibilitySize ? [GridItem(.flexible())]
+            : [GridItem(.flexible(), spacing: Space.s4), GridItem(.flexible())]
+    }
 
     let tab: WebTab
     var isCurrent = false
@@ -167,6 +178,7 @@ struct WebTabTile: View {
     let action: () -> Void
 
     @Environment(\.displayScale) private var scale
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let theme = Theme.current
@@ -190,7 +202,7 @@ struct WebTabTile: View {
                 Text(tab.title)
                     .font(Typeface.callout.weight(.semibold))
                     .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(1)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     .padding(Space.s3)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

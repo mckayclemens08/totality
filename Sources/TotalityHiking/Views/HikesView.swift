@@ -91,6 +91,7 @@ struct HikesView: View {
             HStack(spacing: Space.s3) {
                 TrailArt(height: Metric.headerButton)
                     .frame(width: Metric.headerButton)
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
                 VStack(alignment: .leading, spacing: Space.s1 / 2) {
                     Text(hike.title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
                     Text(hike.startedAt.formatted(.dateTime.month(.abbreviated).day()))

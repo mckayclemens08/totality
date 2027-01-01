@@ -43,7 +43,7 @@ struct DeleteAccountView: View {
                             }
                         }
                     }
-                    Text("After \(AccountDeletionStatus.gracePeriodDays) days, we delete your messages, files, mail, posts and address from our servers. Until then, return here and tap Cancel deletion to keep your account.")
+                    Text("After \(AccountDeletionStatus.gracePeriodDays) days, we delete your files, mail, posts and address from our servers. Until then, return here and tap Cancel deletion to keep your account.")
                         .font(Typeface.body)
                         .foregroundStyle(theme.textSecondary.color)
                         .fixedSize(horizontal: false, vertical: true)

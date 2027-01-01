@@ -4,8 +4,14 @@
 // the push gateway and the Matrix guard keep. Those counts hold no names, addresses, tokens or rooms, so
 // an alert can't either. It sends a push through the push service and an email through the mail Worker.
 //
-// It's off until ALERT_EMAIL or ALERT_USERNAME is set in the server's .env, which is the only place either
-// one is kept. It logs nothing. The mail Worker also checks the server from outside, because this can't
+// Alerts are off until ALERT_EMAIL or ALERT_USERNAME is set in the server's .env, which is the only place
+// either one is kept.
+//
+// It's also the timer for account deletion: once an hour it asks the delete-account function to remove the
+// accounts whose seven days are over, if ACCOUNT_DELETION_CRON_SECRET is set (README.md). The database
+// decides who is due; this sends no name and gets back only counts.
+//
+// It logs nothing. The mail Worker also checks the server from outside, because this can't
 // say anything while the whole machine is off.
 
 import { readFile, statfs } from 'node:fs/promises'
@@ -175,6 +181,74 @@ function howLong(ms) {
   return hours === 1 ? 'about an hour' : `about ${hours} hours`
 }
 
+const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
+
+/** Calls the account deletion worker once an hour. `say(title, body)` returns true once the owner was told. */
+export class DeletionTimer {
+  constructor({ url, secret, say, load = fetch, clock = Date.now, wait = 3 * MINUTE }) {
+    Object.assign(this, { url, secret, say, load, clock, wait })
+    this.started = -Infinity
+    this.worked = clock()
+    this.overdue = 0
+  }
+
+  /** Called every minute. One call at a time; after a failure the next one is an hour on, as usual. */
+  async tick() {
+    if (this.busy) return
+    this.busy = true
+    try {
+      if (this.clock() - this.started >= HOUR) await this.run()
+      await this.report()
+    } finally {
+      this.busy = false
+    }
+  }
+
+  async run() {
+    this.started = this.clock()
+    try {
+      const reply = await this.load(this.url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${this.secret}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'run_due' }),
+        // The secret goes to this address and no other.
+        redirect: 'error',
+        signal: AbortSignal.timeout(this.wait),
+      })
+      if (!reply.ok) return
+      const { overdue } = await reply.json()
+      if (!Number.isInteger(overdue) || overdue < 0) return
+      this.overdue = overdue
+      this.worked = this.clock()
+    } catch {}
+  }
+
+  // A note that couldn't be sent is tried again next minute.
+  async report() {
+    const quiet = this.clock() - this.worked >= DAY
+    if (quiet !== Boolean(this.toldQuiet)) {
+      const sent = quiet
+        ? await this.say('Account deletions are not running', 'The worker has not answered properly for a day.')
+        : await this.say('Account deletions are running again', 'The worker answered.')
+      if (sent) this.toldQuiet = quiet
+    }
+    if (this.overdue > 0 !== Boolean(this.toldOverdue)) {
+      const sent = this.overdue > 0
+        ? await this.say('Account deletions are overdue', `${this.overdue} more than a day past due.`)
+        : await this.say('No account deletion is overdue', 'The overdue ones are over.')
+      if (sent) this.toldOverdue = this.overdue > 0
+    }
+  }
+}
+
+/** The timer, or nothing when it isn't set up: no secret (or a short one), or no https address. */
+export function deletionTimer(env, say, load = fetch) {
+  const { SUPABASE_URL, ACCOUNT_DELETION_CRON_SECRET: secret } = env
+  if (!secret || secret.length < 32 || !SUPABASE_URL?.startsWith('https://')) return undefined
+  return new DeletionTimer({ url: `${SUPABASE_URL.replace(/\/$/, '')}/functions/v1/delete-account`, secret, say, load })
+}
+
 /** The ways of telling the owner that are set up. Each is tried, and one working is enough. */
 export function senders(env, load = fetch) {
   const ways = []
@@ -226,4 +300,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const watch = new Watch({ check: checkHealth, tell: teller(ways) })
   // With nowhere to send, it stays up and does nothing, so the rest of the server isn't held back.
   setInterval(() => { if (ways.length) watch.round().catch(() => {}) }, MINUTE)
+  // The timer runs whether or not alerts are set up.
+  const deletions = deletionTimer(process.env, (title, body) => watch.say(title, body))
+  if (deletions) setInterval(() => { deletions.tick().catch(() => {}) }, MINUTE)
 }

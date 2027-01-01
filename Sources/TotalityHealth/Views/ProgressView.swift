@@ -11,7 +11,7 @@ struct HealthProgressView: View {
         let theme = Theme.current
         let units = model.units
         let weights = model.weighIns(in: span)
-        let volume = model.weeklyVolume()
+        let volume = model.weeklyVolume(weeks: 12)
         VStack(alignment: .leading, spacing: Space.s4) {
             VStack(alignment: .leading, spacing: Space.s3) {
                 SideBySide(alignment: .center, spacing: Space.s2) {
@@ -63,16 +63,21 @@ struct HealthProgressView: View {
                         .font(Typeface.callout)
                         .foregroundStyle(theme.textSecondary.color)
                 } else {
+                let values = volume.map { units.massValue($0.kilograms) }
+                let base = HealthModel.chartBase(values)
                 Chart(volume, id: \.week) { item in
-                    BarMark(x: .value("Week", item.week, unit: .weekOfYear), y: .value(units.mass.symbol, units.massValue(item.kilograms)))
+                    BarMark(x: .value("Week", item.week, unit: .weekOfYear), yStart: .value("Start", base),
+                            yEnd: .value(units.mass.symbol, max(units.massValue(item.kilograms), base)))
                         .foregroundStyle(item.week == volume.last?.week ? theme.teal.color : theme.chip.color)
                         .cornerRadius(Space.s2)
                 }
                 .chartXAxis(.hidden)
                 .chartYAxis(.hidden)
+                .chartYScale(domain: base...max(values.max() ?? 1, base + 1))
                 .frame(height: Metric.chartSmall)
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                HealthNote("\(units.wholeWeight(volume.last?.kilograms ?? 0)) this week")
+                let floor = base > 0 ? " · Bars start at \(Int(base).formatted()) \(units.mass.symbol)" : ""
+                HealthNote("\(units.wholeWeight(volume.last?.kilograms ?? 0)) this week\(floor)")
                 }
             }
             .itemCard()

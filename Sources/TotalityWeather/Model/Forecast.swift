@@ -141,7 +141,8 @@ public struct Forecast: Codable, Equatable, Sendable {
     /// The strip labels an in-progress hour “Now”, so use the same observation as the hero.
     func hoursForStrip(at date: Date) -> [Hour] {
         var visible = hours(from: date)
-        if let first = visible.first, first.time <= date {
+        // A stale observation isn't what it's like now: the forecast's own hour stands.
+        if let first = visible.first, first.time <= date, date.timeIntervalSince(fetchedAt) <= 3600 {
             visible[0].temperature = now.temperature
             visible[0].condition = now.condition
             visible[0].isDaylight = now.isDaylight

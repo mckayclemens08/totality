@@ -271,3 +271,9 @@ test('a photo that is gone or cannot be fetched is never kept', async () => {
   assert.equal(busy.cache, 'no-store')
   assert.equal((await profiles.respond('GET', '/@nobody_here/photo')).status, 404)
 })
+
+test('the privacy policy does not speak for what Cloudflare records about mail', () => {
+  const policy = privacyPage()
+  assert.match(policy, /Totality keeps no log of it\. Cloudflare can keep its own record of who sent mail to whom and when\./)
+  assert.doesNotMatch(policy, /Neither step keeps a log/)
+})

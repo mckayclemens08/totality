@@ -165,6 +165,7 @@ Deno.test("runDueDeletions blocks owned groups, retries failed steps, and delete
 
   // Retry after profile deletion: resolveMxid & checkOwnership MUST NOT run again (profiles row is gone!).
   const resumeEvents: string[] = [];
+  const resumeFailed: string[] = [];
   const secondRun = await runDueDeletions({
     dueJobs: async () => [{
       ownerId: "u-1",
@@ -182,13 +183,14 @@ Deno.test("runDueDeletions blocks owned groups, retries failed steps, and delete
     markAccessRevoked: async () => { throw new Error("already marked"); },
     executors: makeExecutors(resumeEvents),
     markDone: async (_id, s) => { partialMarked.push(s); },
-    markFailed: async () => { throw new Error("unexpected failure"); },
+    markFailed: async (_id, e) => { resumeFailed.push(e); },
     finish: async () => { resumeEvents.push("finish"); },
     deleteAuthUser: async () => { throw new Error("simulated auth delete outage"); },
   });
   assertEquals(secondRun.deleted, []);
   assertEquals(secondRun.failed, [{ ownerId: "u-1", step: "auth_user" }]);
   assertEquals(resumeEvents, ["push_tokens", "group_invites", "saved_keys", "finish"]);
+  assertEquals(resumeFailed, ["auth_delete_failed"]);
 
   // Final retry after Auth outage: skips all 9 completed steps, finishes, and deletes Auth strictly last.
   const finalEvents: string[] = [];
@@ -317,6 +319,7 @@ Deno.test("handler blocks password-only two-factor sessions before any ownership
     },
     userRpc: async () => null,
     runDue: async () => ({ processed: 0, deleted: [], blocked: [], failed: [] }),
+    overdue: async () => 0,
   });
 
   const denied = await handler(new Request("http://local/delete-account", {
@@ -350,6 +353,7 @@ Deno.test("handler enforces Matrix ownership on request and worker secret on run
       runDueCalls++;
       return { processed: 0, deleted: [], blocked: [], failed: [] };
     },
+    overdue: async () => 0,
   });
 
   const deniedWorker = await handler(new Request("http://local/delete-account", {
@@ -384,4 +388,34 @@ Deno.test("handler enforces Matrix ownership on request and worker secret on run
   }));
   assertEquals(okWorker.status, 200);
   assertEquals(runDueCalls, 1);
+});
+
+Deno.test("run_due refuses every wrong secret as it refuses a stranger, and answers with counts only", async () => {
+  let runs = 0;
+  const handler = createDeleteAccountHandler({
+    workerSecrets: ["c".repeat(32)],
+    resolveCallerOwner: async () => null,
+    checkOwnership: async () => [],
+    userRpc: async () => null,
+    runDue: async () => {
+      runs++;
+      return { processed: 2, deleted: ["u-1"], blocked: [{ ownerId: "u-2", reason: "owned_groups_remaining" }], failed: [] };
+    },
+    overdue: async () => 1,
+  });
+  const call = (auth?: string) =>
+    handler(new Request("http://local/delete-account", {
+      method: "POST",
+      headers: auth === undefined ? {} : { Authorization: auth },
+      body: JSON.stringify({ action: "run_due" }),
+    }));
+  const stranger = await (await call()).text();
+  for (const auth of ["Bearer ", "Bearer x", `Bearer ${"c".repeat(31)}`, `Bearer ${"c".repeat(33)}`, `Bearer ${"d".repeat(32)}`]) {
+    const answer = await call(auth);
+    assertEquals(answer.status, 401);
+    assertEquals(await answer.text(), stranger);
+  }
+  assertEquals(runs, 0);
+  const answer = await call(`Bearer ${"c".repeat(32)}`);
+  assertEquals(await answer.json(), { processed: 2, deleted: 1, blocked: 1, failed: 0, overdue: 1 });
 });

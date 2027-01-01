@@ -7,8 +7,10 @@ import TotalityUI
 
 /// Hiking opens on the last area's trails and what's kept, with Record a hike above them.
 public struct HikingHomeView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Bindable private var model: HikingModel
     private let onClose: (() -> Void)?
+    @Environment(\.isOffline) private var isOffline
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
     @Environment(\.locale) private var locale
@@ -228,7 +230,9 @@ public struct HikingHomeView: View {
         if model.recording == nil, let draft = model.recoverableRecording {
             recoveryCard(draft)
         } else {
-            ZStack(alignment: .bottom) {
+            let large = typeSize.isAccessibilitySize
+            let layout = large ? AnyLayout(VStackLayout(spacing: Space.s3)) : AnyLayout(ZStackLayout(alignment: .bottom))
+            layout {
                 TrailArt(height: Space.s8 * 3)
                 Group {
                     if model.recording != nil {
@@ -237,7 +241,7 @@ public struct HikingHomeView: View {
                         StartHikePill(model: model, title: "Record a hike", expands: true, isOnPicture: true) { model.startRecording() }
                     }
                 }
-                .padding(Space.s4)
+                .padding(large ? 0 : Space.s4)
             }
         }
     }
@@ -307,6 +311,11 @@ public struct HikingHomeView: View {
         let theme = Theme.current
         return ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
+                if section == .nearby, !model.nearby.isEmpty, isOffline || model.nearbyState == .offline {
+                    OfflineLine()
+                } else if section == .nearby, !model.nearby.isEmpty, model.nearbyState == .failed {
+                    FailedRefreshCard(hasSaved: true) { Task { await model.pull() } }
+                }
                 hero
                     .padding(.top, Space.s4)
                 FilterPills(Section.allCases, selection: Binding(get: { section }, set: { chosen in
@@ -352,8 +361,8 @@ public struct HikingHomeView: View {
         let theme = Theme.current
         switch model.nearbyState {
         case .idle where model.nearby.isEmpty:
-            EmptyCard("Trails near you", systemImage: "map") {
-                StartHikePill(model: model, title: "Find trails") { Task { await model.loadNearby() } }
+            EmptyCard("Find a trail", systemImage: "figure.hiking") {
+                StartHikePill(model: model, title: "Use my location") { Task { await model.loadNearby() } }
             }
         case .loading where model.nearby.isEmpty:
             if nearbyTakingLonger {
@@ -386,13 +395,7 @@ public struct HikingHomeView: View {
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
             }
-            if model.nearbyState == .offline || model.nearbyState == .failed {
-                let offline = model.nearbyState == .offline
-                StateBanner(offline ? "You're offline" : "Couldn't refresh nearby trails",
-                            systemImage: offline ? "wifi.slash" : "exclamationmark.triangle",
-                            detail: "Showing the last trail list.")
-            }
-            if model.nearbyState == .locationUnavailable || model.nearbyState == .failed {
+            if model.nearbyState == .locationUnavailable || (model.nearbyState == .failed && model.nearby.isEmpty) {
                 HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.pull() } }
             }
             if model.nearby.isEmpty {
@@ -409,19 +412,10 @@ public struct HikingHomeView: View {
                         LazyVStack(spacing: 0) {
                             ForEach(matches) { match in
                                 if match.id != matches.first?.id { Divider() }
-                                let away = model.nearbyState == .ready ? model.here.map { model.units.distance(match.trail.distance(from: $0)) + " away" } : nil
-                                TrailRow(model: model, trail: match.trail, trailing: model.isSaved(match.trail) ? "Saved" : away) {
+                                let away = model.nearbyState == .ready ? model.here.map { model.units.away(match.trail.distance(from: $0)) } : nil
+                                TrailRow(model: model, trail: match.trail, trailing: model.isSaved(match.trail) ? "Saved" : away,
+                                         board: match.timed ? { openBoard = match.trail } : nil) {
                                     openTrail = TrailChoice(id: match.trail.id)
-                                }
-                                if match.timed {
-                                    Button { openBoard = match.trail } label: {
-                                        Label("Timed climb · Public · Not encrypted", systemImage: "flag")
-                                            .font(Typeface.caption)
-                                            .foregroundStyle(theme.textSecondary.color)
-                                            .frame(maxWidth: .infinity, minHeight: Metric.headerButton, alignment: .leading)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(SoftPress())
                                 }
                             }
                         }

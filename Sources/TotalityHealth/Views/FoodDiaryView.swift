@@ -76,6 +76,7 @@ struct FoodDiaryView: View {
         return VStack(alignment: .leading, spacing: Space.s2) {
             SideBySide(alignment: .center, spacing: Space.s2) {
                 SectionLabel(entries.isEmpty ? meal.name : "\(meal.name) · \(model.units.energyText(energy))")
+                // The buttons keep their words on one line; the heading beside them gives way.
                 HStack(spacing: Space.s4) {
                     if !model.yesterdayEntries(meal, before: model.foodDate).isEmpty {
                         action("Same as yesterday") {
@@ -86,6 +87,8 @@ struct FoodDiaryView: View {
                     action("Add") { onAdd(meal) }
                         .accessibilityLabel("Add to \(meal.name)")
                 }
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
             }
             if !entries.isEmpty {
                 GlassGroup {
