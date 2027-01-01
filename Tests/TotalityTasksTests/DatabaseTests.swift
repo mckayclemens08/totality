@@ -485,14 +485,14 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
     }
 }
 
-@MainActor @Suite struct DatabaseAutomationTests {
+@MainActor @Suite(ScratchFolder()) struct DatabaseAutomationTests {
     func setup() throws -> (DBSchema, DBProperty, DBProperty, DBAutomation, DatabaseAutomations) {
         let schema = DBSchema.starter(title: "Launch tracker")
         let title = try #require(schema.titleProperty)
         let status = try #require(schema.properties.first { $0.kind == .select })
         let rule = DBAutomation(name: "Announce", docID: UUID(), property: status.id, value: status.options.last!,
                                 channelRoom: "!c:usetotality.com", channelName: "general", template: "{\(title.name)} is done.")
-        let store = DatabaseAutomations(folder: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        let store = DatabaseAutomations(folder: ScratchFolder.root.appending(path: UUID().uuidString))
         store.open(owner: "owner-1")
         return (schema, title, status, rule, store)
     }
@@ -642,7 +642,7 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
     }
 }
 
-@MainActor @Suite struct DatabaseReviewFixTests {
+@MainActor @Suite(ScratchFolder()) struct DatabaseReviewFixTests {
     @Test func aSnapshotWithTwoSpellingsOfOneRowDoesNotCrash() throws {
         let schema = DBSchema.starter(title: "T")
         let id = UUID()
@@ -685,7 +685,7 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         let status = try #require(schema.properties.first { $0.kind == .select })
         let rule = DBAutomation(name: "x", docID: UUID(), property: status.id, value: status.options.last!,
                                 channelRoom: "!c", channelName: "c", template: "{\(title.name)} done")
-        let store = DatabaseAutomations(folder: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        let store = DatabaseAutomations(folder: ScratchFolder.root.appending(path: UUID().uuidString))
         store.open(owner: "o")
         let row = DBRow(order: 1, values: [title.id.uuidString: "Kit", status.id.uuidString: status.options.first!])
         store.save(rule, rows: [row])

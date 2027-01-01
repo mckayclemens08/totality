@@ -57,7 +57,7 @@ final class MailMemorySyncState: SyncStateStore, @unchecked Sendable {
     func save(_ state: [UUID: String]) throws { lock.withLock { self.state = state } }
 }
 
-@Suite struct MailVaultTests {
+@Suite(ScratchFolder()) struct MailVaultTests {
     private let alice = "8d3f6a1e-2b4c-4e5f-9a7b-0c1d2e3f4a5b"
     private let bruno = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
     private let invoice = UUID(uuidString: "6f1c2a7e-93d4-4b8e-a1f0-2c5d8e9b7a31")!
@@ -91,7 +91,7 @@ final class MailMemorySyncState: SyncStateStore, @unchecked Sendable {
 
     @Test("Nothing readable reaches the disk: not the subject, the sender, a folder name, or a blocked address")
     func nothingReadableOnDisk() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("mail-vault-\(UUID().uuidString)", isDirectory: true)
+        let folder = ScratchFolder.root.appendingPathComponent("mail-vault-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let vault = MailVault(store: try FileBlobStore(directory: folder), rootKey: try .generate(), account: alice)
         try await vault.keep(invoiceMessage)

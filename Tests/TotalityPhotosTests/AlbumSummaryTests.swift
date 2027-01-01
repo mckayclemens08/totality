@@ -3,7 +3,7 @@ import Testing
 import TotalityCore
 @testable import TotalityPhotos
 
-@Suite struct AlbumSummaryTests {
+@Suite(ScratchFolder()) struct AlbumSummaryTests {
     @Test func summariesMatchTheVisibleCollections() {
         let album = UUID()
         let items = (0..<100).map { index in

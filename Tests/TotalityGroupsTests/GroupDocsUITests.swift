@@ -5,7 +5,7 @@ import TotalityCore
 @testable import TotalityGroups
 
 @MainActor
-@Suite("Group docs UI & uploads")
+@Suite("Group docs UI & uploads", ScratchFolder())
 struct GroupDocsUITests {
 
     @Test func membersDontSeeNewAndCannotCreateHostedDocs() async throws {
@@ -226,7 +226,7 @@ struct GroupDocsUITests {
         let refilled = await owner.topUpDocPool(in: groupForRefill)
         #expect(refilled)
 
-        let tempFile = FileManager.default.temporaryDirectory.appendingPathComponent(uploadName)
+        let tempFile = ScratchFolder.root.appendingPathComponent(uploadName)
         try Data("Encrypted attachment content".utf8).write(to: tempFile, options: .atomic)
         defer { try? FileManager.default.removeItem(at: tempFile) }
 
@@ -274,7 +274,7 @@ struct GroupDocsUITests {
         let initialPoolCount = owner.group(groupRoom)?.docPool.count ?? 0
         #expect(initialPoolCount == 2)
 
-        let tempFile = FileManager.default.temporaryDirectory
+        let tempFile = ScratchFolder.root
             .appendingPathComponent("cancel-\(UUID().uuidString.lowercased()).txt")
         try Data("Local file to cancel".utf8).write(to: tempFile, options: .atomic)
         defer { try? FileManager.default.removeItem(at: tempFile) }
@@ -331,7 +331,7 @@ struct GroupDocsUITests {
         let room = try #require(await owner.create(name: "Receipts", template: .empty, showStatus: false))
         #expect(await owner.topUpDocPool(in: try #require(owner.group(room))))
         let group = try #require(owner.group(room))
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).txt")
+        let file = ScratchFolder.root.appendingPathComponent("\(UUID()).txt")
         try Data("Receipt".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         let calls = UploadCounter()
@@ -367,7 +367,7 @@ struct GroupDocsUITests {
 
         let originalText = "Top secret invoice payload 12345"
         let originalData = Data(originalText.utf8)
-        let tempFile = FileManager.default.temporaryDirectory
+        let tempFile = ScratchFolder.root
             .appendingPathComponent("receipt-\(UUID().uuidString.lowercased()).txt")
         try originalData.write(to: tempFile, options: .atomic)
         defer { try? FileManager.default.removeItem(at: tempFile) }
@@ -499,7 +499,7 @@ struct GroupDocsUITests {
         #expect(attachment.caption == "Parking receipt")
         #expect(attachment.location == uploadedLocation)
 
-        let openedFile = FileManager.default.temporaryDirectory
+        let openedFile = ScratchFolder.root
             .appendingPathComponent("opened-\(UUID().uuidString.lowercased()).txt")
         defer { try? FileManager.default.removeItem(at: openedFile) }
         let sealed = try await GroupDocAttachmentCrypto.fetch(attachment) { _ in ciphertext }
@@ -689,7 +689,7 @@ struct GroupDocsUITests {
         let groupRoomOpt = await owner.create(name: "Contracts", template: .empty, showStatus: false)
         let groupRoom = try #require(groupRoomOpt)
 
-        let tempFile = FileManager.default.temporaryDirectory
+        let tempFile = ScratchFolder.root
             .appendingPathComponent("contract-\(UUID().uuidString.lowercased()).pdf")
         try Data("Signed PDF bytes".utf8).write(to: tempFile, options: .atomic)
         defer { try? FileManager.default.removeItem(at: tempFile) }
@@ -782,7 +782,7 @@ struct GroupDocsUITests {
         await owner.load()
         #expect(await owner.topUpDocPool(in: try #require(owner.group(room))))
 
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf")
+        let file = ScratchFolder.root.appendingPathComponent("\(UUID().uuidString).pdf")
         try Data("Signed PDF bytes".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         let ready = try #require(owner.group(room))

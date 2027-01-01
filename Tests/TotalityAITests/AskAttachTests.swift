@@ -28,7 +28,7 @@ private final class AttachBridge: AISourceBridge {
 }
 
 @MainActor
-@Suite("What's attached to a question", .serialized)
+@Suite("What's attached to a question", .serialized, ScratchFolder())
 struct AskAttachTests {
     private final class Prompts: @unchecked Sendable {
         private let lock = NSLock()
@@ -59,7 +59,7 @@ struct AskAttachTests {
 
     @Test("Attached words can't do, send or read anything, turn access on, or stay after the thread is gone")
     func attachedIsOnlyMaterial() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ask-attach-\(UUID().uuidString)")
+        let folder = ScratchFolder.root.appendingPathComponent("ask-attach-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let bridge = AttachBridge(), seen = Prompts(), store = AIMemoryStore(), key = try ContentRootKey.generate()
         bridge.items[.calendar] = [AIContextItem(id: "e", module: .calendar, title: "Dentist", body: "Floor 3")]
@@ -87,7 +87,7 @@ struct AskAttachTests {
 
     @Test("Picking from Calendar gives that one thing and leaves Calendar off")
     func pickingGrantsNothing() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ask-pick-\(UUID().uuidString)")
+        let folder = ScratchFolder.root.appendingPathComponent("ask-pick-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let bridge = AttachBridge()
         bridge.items[.calendar] = [AIContextItem(id: "e", module: .calendar, title: "Dentist", body: "Floor 3")]
@@ -103,7 +103,7 @@ struct AskAttachTests {
 
     @Test("A large file is cut and says so; a kind Ask can't read says that before asking")
     func filesAreCutOrRefused() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ask-file-\(UUID().uuidString)")
+        let folder = ScratchFolder.root.appendingPathComponent("ask-file-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let long = folder.appendingPathComponent("long.txt"), archive = folder.appendingPathComponent("a.zip")

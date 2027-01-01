@@ -25,7 +25,7 @@ private func openModel(_ vault: HealthVault, _ defaults: UserDefaults, _ clock: 
     return model
 }
 
-@Suite @MainActor struct HealthTrainingTests {
+@Suite(ScratchFolder()) @MainActor struct HealthTrainingTests {
     @Test func aWorkoutAndItsRestSurviveTheAppClosing() async throws {
         let vault = HealthVault(store: MemoryBlobStore(), rootKey: try .generate())
         let defaults = scratchDefaults(), clock = Ticking(), rings = Rings()
@@ -106,7 +106,7 @@ private func openModel(_ vault: HealthVault, _ defaults: UserDefaults, _ clock: 
         }
         let defaults = scratchDefaults()
         let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: nil, clearDelivered: {})
-        hub.activity = ActivityLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("activity-" + UUID().uuidString))
+        hub.activity = ActivityLog(directory: ScratchFolder.root.appendingPathComponent("activity-" + UUID().uuidString))
         hub.activate(owner: "account-a")
         let center = Center(), now = Date()
         for seconds in [90.0, 105] {

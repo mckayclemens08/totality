@@ -4,7 +4,7 @@ import Testing
 import TotalityCore
 @testable import TotalityPhotos
 
-@MainActor @Suite struct PhotoPreviewTests {
+@MainActor @Suite(ScratchFolder()) struct PhotoPreviewTests {
     @Test func onlySealedDetailsCarryThePreviewAcrossDevices() async throws {
         let account = UUID().uuidString.lowercased(), key = try ContentRootKey.generate()
         let store = FakeStore(), rows = FakeRows()

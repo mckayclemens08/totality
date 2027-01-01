@@ -82,14 +82,14 @@ func askModel(_ gate: AskGate, answer: String, store: AIMemoryStore = AIMemorySt
     return model
 }
 
-@Suite("Ask streams into the chat")
+@Suite("Ask streams into the chat", ScratchFolder())
 @MainActor
 struct AskStreamModelTests {
     private let answer = "Water boils at a hundred degrees. It freezes at zero, as you would expect of water. "
         + "Salt lowers the freezing point, which is why roads get salted in winter."
 
     private func folder() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("ask-stream-\(UUID().uuidString)")
+        ScratchFolder.root.appendingPathComponent("ask-stream-\(UUID().uuidString)")
     }
 
     private func wait(_ condition: () -> Bool) async throws {

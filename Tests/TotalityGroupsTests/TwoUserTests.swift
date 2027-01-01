@@ -52,7 +52,7 @@ import TotalityCore
 }
 
 @MainActor
-@Suite struct RemovalTwoUserTests {
+@Suite(ScratchFolder()) struct RemovalTwoUserTests {
     @Test func homeDismissesOnlyTheDisplayedRemoval() async throws {
         let rooms = FakeRooms()
         let owner = GroupsModel(rooms: rooms)
@@ -64,7 +64,7 @@ import TotalityCore
         }
         rooms.me = "ana"
         for id in ids { try await rooms.accept(id) }
-        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = ScratchFolder.root.appending(path: UUID().uuidString)
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer {
@@ -98,7 +98,7 @@ import TotalityCore
         rooms.me = "ana"
         try await rooms.accept(room)
         let account = UUID(), other = UUID()
-        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = ScratchFolder.root.appending(path: UUID().uuidString)
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer {
@@ -156,7 +156,7 @@ import TotalityCore
 
     @Test func closeClearsNamesAndCardsBeforeSwitchingAccounts() async throws {
         let rooms = FakeRooms()
-        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = ScratchFolder.root.appending(path: UUID().uuidString)
         let account = UUID()
         let file = root.appending(path: "Totality/Accounts/\(account.uuidString.lowercased())/group-names.json")
         let legacy = root.appending(path: "group-names-\(account.uuidString).json")
@@ -182,7 +182,7 @@ import TotalityCore
     }
 
     @Test func accountSwitchWithoutAnOpenModelOnlyClearsPreviousAccount() throws {
-        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = ScratchFolder.root.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let previous = UUID(), next = UUID()
         for account in [previous, next] {
@@ -197,7 +197,7 @@ import TotalityCore
 
     @Test func failedDismissalRetriesTheSameSave() async throws {
         let rooms = FakeRooms()
-        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = ScratchFolder.root.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let account = UUID()
         let file = GroupsModel.namesURL(for: account, in: root)
@@ -289,10 +289,10 @@ import TotalityCore
     }
 }
 
-@MainActor @Suite struct DocAccessTwoUserTests {
+@MainActor @Suite(ScratchFolder()) struct DocAccessTwoUserTests {
     @Test func offlinePermissionsAreForTheManagerOnlyAndDisappearOnRemoval() async throws {
         let rooms = FakeRooms()
-        let account = UUID(), directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let account = UUID(), directory = ScratchFolder.root.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let key = try ContentRootKey.generate()
         let store = SavedSnapshotStore.encrypted(rootKey: key, account: account.uuidString, baseDirectory: directory)
@@ -821,7 +821,7 @@ private struct ExportTwoUserMissing: Error {}
 }
 
 @MainActor
-@Suite struct OfflineDocsTwoUserTests {
+@Suite(ScratchFolder()) struct OfflineDocsTwoUserTests {
     @Test func replayRejectsForgedCommentChangesEvenFromOwnerAndRevokedAuthor() throws {
         let add = try GroupDocCommentPost(text: "Bring the permit").encoded()
         let replace = try GroupCommentChange(.edit, event: "comment", text: "Forged").encoded()
@@ -862,7 +862,7 @@ private struct ExportTwoUserMissing: Error {}
     @Test func trailNotesAreInMemoryAndNeverOpenARoom() async throws {
         let rooms = FakeRooms()
         let model = GroupsModel(rooms: rooms)
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let directory = ScratchFolder.root.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         model.snapshotStore = .encrypted(rootKey: try ContentRootKey.generate(), account: "test", baseDirectory: directory)
         model.savedIsRead = true

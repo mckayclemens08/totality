@@ -3,6 +3,7 @@ import Testing
 import TotalityCore
 @testable import TotalityNews
 
+@Suite(ScratchFolder())
 struct NewsTests {
     @Test func aNewsShareIncludesOnlyTheHeadlineAndPublisherURL() throws {
         let url = try #require(URL(string: "https://www.nasa.gov/mission/artemis-ii/"))
@@ -42,9 +43,10 @@ struct NewsTests {
     }
 }
 
+@Suite(ScratchFolder())
 struct NewsTwoUserTests {
     @Test func readingListStaysSealedAndAccountScoped() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let firstStore = try FileBlobStore(directory: directory.appendingPathComponent("first"))
         let secondStore = try FileBlobStore(directory: directory.appendingPathComponent("second"))
@@ -107,7 +109,7 @@ private final class NewsTestClock: @unchecked Sendable {
 extension NewsTests {
     @MainActor
     @Test func askLooksUpTheExactCachedHeadlineAndDropsItOnClose() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let model = NewsModel(library: NewsLibrary(store: try FileBlobStore(directory: directory), rootKey: try .generate()),
                               network: TestNewsNetwork())
@@ -125,7 +127,7 @@ extension NewsTests {
 
     @MainActor
     @Test func homeLeadHasItsOwnCadenceAndSurvivesDiscoveryFailure() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try FileBlobStore(directory: directory)
         let network = TestNewsNetwork()
@@ -154,7 +156,7 @@ extension NewsTests {
     }
     @MainActor
     @Test func followsAndUnfollowsAPublisherByName() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try FileBlobStore(directory: directory)
         let key = try ContentRootKey.generate()
@@ -171,7 +173,7 @@ extension NewsTests {
 
     @MainActor
     @Test func websiteLookupSupportsPublishersOutsideTheCatalog() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let library = NewsLibrary(store: try FileBlobStore(directory: directory), rootKey: try ContentRootKey.generate())
         let model = NewsModel(library: library, network: TestNewsNetwork())
@@ -190,7 +192,7 @@ extension NewsTests {
 
     @MainActor
     @Test func todayShowsDifferentPublishersBeforeRepeats() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let library = NewsLibrary(store: try FileBlobStore(directory: directory), rootKey: try ContentRootKey.generate())
         let model = NewsModel(library: library, network: TestNewsNetwork())
@@ -207,7 +209,7 @@ extension NewsTests {
 
     @MainActor
     @Test func topStoriesStaySeparateFromTopicSearch() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try FileBlobStore(directory: directory)
         let key = try ContentRootKey.generate()
@@ -234,7 +236,7 @@ extension NewsTests {
 
     @MainActor
     @Test func refreshKeepsUsableHeadlinesAndRoutesSearchResults() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try FileBlobStore(directory: directory)
         let key = try ContentRootKey.generate()
@@ -286,7 +288,7 @@ extension NewsTests {
 extension NewsTests {
     @MainActor
     @Test func discoveryHitRetainsItsPublisherThroughFeedChangesAndExpiresOnClose() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let library = NewsLibrary(store: try FileBlobStore(directory: directory), rootKey: try .generate())
         let model = NewsModel(library: library, network: TestNewsNetwork())
@@ -305,7 +307,7 @@ extension NewsTests {
 
     @MainActor
     @Test func headlineTileShowsRefreshedTopStoriesWithoutFollowedPublishers() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let library = NewsLibrary(store: try FileBlobStore(directory: directory), rootKey: try .generate())
         _ = try await library.update { $0.sources = [] }
@@ -323,7 +325,7 @@ extension NewsTests {
 
     @MainActor
     @Test func homePhotoAndHeadlineKeepTheSameDestination() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let library = NewsLibrary(store: try FileBlobStore(directory: directory), rootKey: try .generate())
         let model = NewsModel(library: library, network: TestNewsNetwork())
@@ -347,7 +349,7 @@ extension NewsTests {
 
     @MainActor
     @Test func headlineTileUsesItsDisplayedArticlesAtAllSizes() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let library = NewsLibrary(store: try FileBlobStore(directory: directory), rootKey: try .generate())
         let model = NewsModel(library: library, network: TestNewsNetwork())
@@ -371,7 +373,7 @@ extension NewsTests {
 
     @MainActor
     @Test func listenSummaryRequiresNonEmptySummaryAndUsesReferenceAndAttribution() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let library = NewsLibrary(store: try FileBlobStore(directory: directory), rootKey: try .generate())
         let model = NewsModel(library: library, network: TestNewsNetwork())

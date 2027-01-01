@@ -94,7 +94,7 @@ private func recordedHike(points: Int = 100, step: Double = 10, rise: Double = 0
 
 // MARK: Reading
 
-@Suite struct GPXReaderTests {
+@Suite(ScratchFolder()) struct GPXReaderTests {
     @Test func readsAGarminFile() throws {
         let file = try GPXReader.read(data(garminGPX))
         #expect(file.name == "Mount Olympus via Wasatch Trail")
@@ -157,7 +157,7 @@ private func recordedHike(points: Int = 100, step: Double = 10, rise: Double = 0
     }
 
     @Test func readsAFileFromDiskAndRefusesOneTooBigBeforeReadingIt() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let folder = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let small = folder.appendingPathComponent("Small.gpx")
@@ -452,7 +452,7 @@ private func recordedHike(points: Int = 100, step: Double = 10, rise: Double = 0
 // MARK: Groups and sealing
 
 @MainActor
-@Suite struct HikeGroupTests {
+@Suite(ScratchFolder()) struct HikeGroupTests {
     private func makeModel(_ store: MemoryBlobStore = MemoryBlobStore(), key: ContentRootKey? = nil) throws -> (HikingModel, HikeLog) {
         let log = HikeLog(store: store, rootKey: try key ?? ContentRootKey.generate())
         return (HikingModel(log: log, location: nil, units: HikeUnits(metric: true)), log)
@@ -537,7 +537,7 @@ private func recordedHike(points: Int = 100, step: Double = 10, rise: Double = 0
     @Test func importingDoesNotSaveUntilSaved() async throws {
         let (model, log) = try makeModel()
         await model.load()
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let folder = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appendingPathComponent("Olympus Loop.gpx")
@@ -550,7 +550,7 @@ private func recordedHike(points: Int = 100, step: Double = 10, rise: Double = 0
     }
 
     @Test func anExternalFileCanOnlyBeTakenByTheSessionThatSelectedIt() throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("Wasatch.gpx")
+        let file = ScratchFolder.root.appendingPathComponent("Wasatch.gpx")
         let revision = UUID()
         let maya = ContentSession(owner: "maya", revision: revision)
         #expect(PendingGPXImport(file: file, session: nil) == nil)
@@ -566,7 +566,7 @@ private func recordedHike(points: Int = 100, step: Double = 10, rise: Double = 0
         let (nextAccount, nextLog) = try makeModel()
         await model.load()
         let preview = try GPXImport.trail(from: data(garminGPX), fallbackName: "Wasatch", now: Date())
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Wasatch.gpx")
+        let url = ScratchFolder.root.appendingPathComponent("Wasatch.gpx")
         model.pendingImport = url
         model.cancelImports()
         #expect(model.pendingImport == nil)
@@ -579,7 +579,7 @@ private func recordedHike(points: Int = 100, step: Double = 10, rise: Double = 0
 
     @Test func missingGPXFileDoesNotCreateATrail() async throws {
         let (model, log) = try makeModel()
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".gpx")
+        let url = ScratchFolder.root.appendingPathComponent(UUID().uuidString + ".gpx")
         await #expect(throws: (any Error).self) { try await model.prepareImport(from: url) }
         #expect(await log.savedTrails().isEmpty)
     }

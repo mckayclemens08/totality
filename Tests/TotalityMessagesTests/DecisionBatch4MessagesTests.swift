@@ -4,7 +4,7 @@ import TotalityCore
 @testable import TotalityMessages
 
 @MainActor
-@Suite("Slash commands (A5) and outbox cancel cutoff (A8)")
+@Suite("Slash commands (A5) and outbox cancel cutoff (A8)", ScratchFolder())
 struct DecisionBatch4MessagesTests {
     @Test func slashCommandsMatchOnlyApprovedExistingCommands() {
         #expect(ComposerSlashCommand.allCases.map(\.rawValue) == ["/event", "/task", "/doc", "/ask"])
@@ -28,7 +28,7 @@ struct DecisionBatch4MessagesTests {
     }
 
     @Test func offlineSendCanBeCancelledAfterClosingTheChat() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let service = FakeService(account: "crew", user: "priya", chats: [])
         service.initialConnection = .offline
@@ -50,7 +50,7 @@ struct DecisionBatch4MessagesTests {
     }
 
     @Test func queuedTextSurvivesRestartAndHandsOffOnlyOnce() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerStore(directory: directory, storeKey: Data(UUID().uuidString.utf8))
         let first = FakeService(account: "crew", user: "priya", chats: [])

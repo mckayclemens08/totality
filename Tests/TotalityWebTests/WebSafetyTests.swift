@@ -5,14 +5,14 @@ import WebKit
 @testable import TotalityWeb
 
 @MainActor
-@Suite struct WebBlockingTests {
+@Suite(ScratchFolder()) struct WebBlockingTests {
     private func listFile() throws -> URL {
         try #require(Bundle.module(named: "blocklist"))
     }
 
     /// Each test gets its own compiled-list folder and takes it away again, whether it passes or not.
     private func withStore(_ run: (WKContentRuleListStore, URL) async throws -> Void) async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("web-blocking-test-\(UUID().uuidString)", isDirectory: true)
+        let folder = ScratchFolder.root.appendingPathComponent("web-blocking-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = try #require(WKContentRuleListStore(url: folder.appendingPathComponent("compiled", isDirectory: true)))
         try await run(store, folder)
@@ -208,7 +208,7 @@ import WebKit
 }
 
 @MainActor
-@Suite struct WebDownloadTests {
+@Suite(ScratchFolder()) struct WebDownloadTests {
     @Test("A site can't pick a name that reaches out of the folder", arguments: [
         ("../../secrets.txt", "secrets.txt"),
         ("..\\..\\boot.ini", "boot.ini"),
@@ -232,7 +232,7 @@ import WebKit
 
     @Test("A second file with the same name doesn't overwrite the first")
     func uniqueNames() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let folder = WebDownloadFolder(directory: directory)
         let first = try folder.destination(for: "tram.pdf")
@@ -243,7 +243,7 @@ import WebKit
 
     @Test("Each account has its own downloads")
     func perAccount() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = MemoryBlobStore()
         let key = try ContentRootKey.generate()
@@ -264,7 +264,7 @@ import WebKit
 
     @Test("Downloads stay out of the device's backups")
     func outOfBackups() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         _ = try WebDownloadFolder(directory: directory).destination(for: "tram.pdf")
         #expect(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
@@ -272,7 +272,7 @@ import WebKit
 
     @Test("Removing a download removes the file")
     func removal() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let vault = WebVault(store: MemoryBlobStore(), rootKey: try .generate())
         let mine = root.appendingPathComponent(WebVault.siteID(for: "user-1").uuidString, isDirectory: true)
@@ -480,12 +480,12 @@ private actor FakeReader: ContentReceiver {
 
 /// Through a real page and a real server, because a rule that looks applied can still load too late.
 @MainActor
-@Suite(.serialized) final class WebLiveTests {
+@Suite(.serialized, ScratchFolder()) final class WebLiveTests {
     private let folder: URL
     private let store: WKContentRuleListStore
 
     init() {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("web-blocking-test-\(UUID().uuidString)", isDirectory: true)
+        folder = ScratchFolder.root.appendingPathComponent("web-blocking-test-\(UUID().uuidString)", isDirectory: true)
         store = WKContentRuleListStore(url: folder)!
     }
 
@@ -608,7 +608,7 @@ private actor FakeReader: ContentReceiver {
 
     @Test("A download asks first, then lands in the folder under a safe name")
     func download() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let site = try LocalSite(pages: ["/file": file])
         let model = try await downloadModel(root)
@@ -629,7 +629,7 @@ private actor FakeReader: ContentReceiver {
 
     @Test("Saying no to a download writes nothing")
     func refusedDownload() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let site = try LocalSite(pages: ["/file": file])
         let model = try await downloadModel(root)
@@ -715,7 +715,7 @@ private actor FakeReader: ContentReceiver {
 
     @Test("Open in Reader opens the document, and opening it again doesn't add a copy")
     func opensInReader() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let reader = FakeReader()
         let (model, download) = try await downloaded(root, receiver: reader)
@@ -737,7 +737,7 @@ private actor FakeReader: ContentReceiver {
 
     @Test("A file the Reader refuses says so and goes nowhere")
     func readerRefuses() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let reader = FakeReader()
         await reader.refuse()
@@ -751,7 +751,7 @@ private actor FakeReader: ContentReceiver {
 
     @Test("The marker shows while a file comes in, and stays until its ending has been seen")
     func downloadMarker() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let half: (type: String, extra: String, body: String) = ("application/octet-stream", "Content-Disposition: attachment; filename=\"tram.bin\"\r\n", String(repeating: "t", count: 4_000_000))
         let site = try LocalSite(pages: ["/half": half], partial: ["/half"])
@@ -781,7 +781,7 @@ private actor FakeReader: ContentReceiver {
 
     @Test("Cancelling a running download takes the marker away")
     func cancelledDownload() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let half: (type: String, extra: String, body: String) = ("application/octet-stream", "Content-Disposition: attachment; filename=\"tram.bin\"\r\n", String(repeating: "t", count: 4_000_000))
         let site = try LocalSite(pages: ["/half": half], partial: ["/half"])
@@ -798,7 +798,7 @@ private actor FakeReader: ContentReceiver {
 
     @Test("Downloads from an earlier launch don't raise the marker")
     func oldDownloadsAreQuiet() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let mine = root.appendingPathComponent(WebVault.siteID(for: "user-1").uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: mine, withIntermediateDirectories: true)
@@ -812,7 +812,7 @@ private actor FakeReader: ContentReceiver {
     func popups() async throws {
         let html = #"<html><head><title>Popup</title><script>window.open('/other')</script></head><body>Hi</body></html>"#
         let site = try LocalSite(pages: ["/": ("text/html", "", html)])
-        let model = try await downloadModel(FileManager.default.temporaryDirectory)
+        let model = try await downloadModel(ScratchFolder.root)
         model.open(try await site.url("/"))
         let page = try #require(model.current.page)
         try await until { !page.isLoading && page.title == "Popup" }

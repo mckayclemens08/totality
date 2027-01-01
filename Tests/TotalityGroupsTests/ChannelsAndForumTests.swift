@@ -45,7 +45,7 @@ import TotalityCore
 }
 
 @MainActor
-@Suite struct ChannelsAndForumTwoUserTests {
+@Suite(ScratchFolder()) struct ChannelsAndForumTwoUserTests {
     @Test("Someone without access can't read or post in a channel, and once removed keeps only the notice")
     func lockedOutThenRemoved() async throws {
         let rooms = FakeRooms()
@@ -84,7 +84,7 @@ import TotalityCore
 
     @Test("A channel closed to someone shows them nothing of it, and losing it takes the copies on their phone")
     func restrictedChannel() async throws {
-        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = ScratchFolder.root.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let rooms = FakeRooms()
         let owner = GroupsModel(rooms: rooms)
@@ -154,7 +154,7 @@ import TotalityCore
 
     @Test("Declines and opened dates live in the sealed copy, move out of plain settings and go at sign-out")
     func docNotesAreSealed() async throws {
-        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = ScratchFolder.root.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let suite = "notes.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

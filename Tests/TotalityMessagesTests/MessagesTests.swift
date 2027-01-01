@@ -498,8 +498,8 @@ private final class RecordingPhotoSaver: PhotoCopySaver {
 
 // MARK: Stores on the device
 
-@Test func storesLiveInAFolderPerAccount() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+@Test(ScratchFolder()) func storesLiveInAFolderPerAccount() throws {
+    let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let one = try MessagesStorePaths(account: mckay, support: root.appendingPathComponent("support"), caches: root.appendingPathComponent("caches"))
     let two = try MessagesStorePaths(account: test, support: root.appendingPathComponent("support"), caches: root.appendingPathComponent("caches"))
@@ -510,8 +510,8 @@ private final class RecordingPhotoSaver: PhotoCopySaver {
     }
 }
 
-@Test func aStoreWithoutItsKeyStartsAgain() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+@Test(ScratchFolder()) func aStoreWithoutItsKeyStartsAgain() throws {
+    let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let paths = try MessagesStorePaths(account: mckay, support: root.appendingPathComponent("s"), caches: root.appendingPathComponent("c"))
     let keys = MemoryKeys()
@@ -531,8 +531,8 @@ private final class RecordingPhotoSaver: PhotoCopySaver {
     #expect(try keys.load(secrets.sessionName) == nil)
 }
 
-@Test func aReinstallDropsTheOldSession() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+@Test(ScratchFolder()) func aReinstallDropsTheOldSession() throws {
+    let root = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let paths = try MessagesStorePaths(account: mckay, support: root.appendingPathComponent("s"), caches: root.appendingPathComponent("c"))
     let keys = MemoryKeys()
@@ -1556,8 +1556,8 @@ private let ana = PublicProfile(username: "ana_ruiz", displayName: "Ana Ruiz", b
 }
 
 @MainActor
-@Test func savedProfilesComeBackForTheSameAccountOnly() async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+@Test(ScratchFolder()) func savedProfilesComeBackForTheSameAccountOnly() async throws {
+    let folder = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
     let file = folder.appendingPathComponent("people.json")
@@ -1577,8 +1577,8 @@ private let ana = PublicProfile(username: "ana_ruiz", displayName: "Ana Ruiz", b
 }
 
 @MainActor
-@Test func aTamperedSaveDropsItsBadPhotoAndBadHandles() async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+@Test(ScratchFolder()) func aTamperedSaveDropsItsBadPhotoAndBadHandles() async throws {
+    let folder = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
     let file = folder.appendingPathComponent("people.json")

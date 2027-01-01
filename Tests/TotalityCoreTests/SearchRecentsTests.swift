@@ -3,8 +3,9 @@ import Testing
 @testable import TotalityCore
 
 @MainActor
+@Suite(ScratchFolder())
 struct SearchRecentsTests {
-    let folder = FileManager.default.temporaryDirectory.appending(path: "recents-\(UUID().uuidString)")
+    let folder = ScratchFolder.root.appending(path: "recents-\(UUID().uuidString)")
 
     private func hit(_ id: String, _ module: ModuleID = .tasks) -> SearchHit {
         SearchHit(module: module, itemID: id, title: "Item " + id, snippet: "private words", date: nil)

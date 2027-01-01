@@ -3,6 +3,7 @@ import Testing
 @testable import TotalityGroups
 
 @MainActor
+@Suite(ScratchFolder())
 struct HomeTests {
     #if DEBUG
     @Test func homeDismissMenuLeavesInvitationAvailableInGroups() throws {
@@ -62,7 +63,7 @@ struct HomeTests {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let root = FileManager.default.temporaryDirectory.appending(path: suite)
+        let root = ScratchFolder.root.appending(path: suite)
         defer { try? FileManager.default.removeItem(at: root) }
         let rooms = FakeRooms()
         let account = UUID()

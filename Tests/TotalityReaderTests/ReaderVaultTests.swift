@@ -28,7 +28,7 @@ func makePDF(_ text: String, password: String? = nil) throws -> Data {
     return data as Data
 }
 
-@Suite struct ReaderVaultTests {
+@Suite(ScratchFolder()) struct ReaderVaultTests {
     @Test func overBudgetReaderFilesAreRejectedBeforeTheirBodiesAreOpened() async throws {
         let store = MemoryBlobStore()
         let vault = try newVault(store: store)
@@ -77,7 +77,7 @@ func makePDF(_ text: String, password: String? = nil) throws -> Data {
         ReaderCopies.remove(copy)
         #expect(!FileManager.default.fileExists(atPath: copy.path))
         // Only its own copies: a file of the person's is never touched.
-        let mine = FileManager.default.temporaryDirectory.appendingPathComponent("mine-\(UUID().uuidString).txt")
+        let mine = ScratchFolder.root.appendingPathComponent("mine-\(UUID().uuidString).txt")
         try Data("x".utf8).write(to: mine)
         ReaderCopies.remove(mine)
         #expect(FileManager.default.fileExists(atPath: mine.path))
@@ -131,7 +131,7 @@ func makePDF(_ text: String, password: String? = nil) throws -> Data {
     @Test func aFileFarPastWhatMemoryCanHoldIsRefusedWhereItCantBeSealedInPieces() async throws {
         // A store with no real files can only keep a body whole.
         let vault = try newVault()
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("big-\(UUID().uuidString).pdf")
+        let url = ScratchFolder.root.appendingPathComponent("big-\(UUID().uuidString).pdf")
         FileManager.default.createFile(atPath: url.path, contents: nil)
         let handle = try FileHandle(forWritingTo: url)
         try handle.truncate(atOffset: UInt64(ReaderFile.wholeLimit + 1))
@@ -185,7 +185,7 @@ func makePDF(_ text: String, password: String? = nil) throws -> Data {
     }
 
     @Test func fileStoreRefusesNamesThatLeaveItsDirectory() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try FileBlobStore(directory: directory)
         for name in ["../escape", "a/b", "", "..", ".hidden", "/etc/hosts", "a\\b"] {
@@ -218,11 +218,11 @@ func makePDF(_ text: String, password: String? = nil) throws -> Data {
     }
 }
 
-@Suite struct ReaderSyncTests {
+@Suite(ScratchFolder()) struct ReaderSyncTests {
     private func pair() throws -> (first: ReaderVault, second: ReaderVault, key: ContentRootKey) {
         let key = try ContentRootKey.generate()
         func vault() throws -> ReaderVault {
-            ReaderVault(store: try FileBlobStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)), rootKey: key)
+            ReaderVault(store: try FileBlobStore(directory: ScratchFolder.root.appendingPathComponent(UUID().uuidString)), rootKey: key)
         }
         return (try vault(), try vault(), key)
     }
@@ -240,7 +240,7 @@ func makePDF(_ text: String, password: String? = nil) throws -> Data {
     @Test("Content sealed under another key is refused, and what's here stays")
     func refusesOtherKeys() async throws {
         let (first, _, _) = try pair()
-        let stranger = ReaderVault(store: try FileBlobStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)), rootKey: try ContentRootKey.generate())
+        let stranger = ReaderVault(store: try FileBlobStore(directory: ScratchFolder.root.appendingPathComponent(UUID().uuidString)), rootKey: try ContentRootKey.generate())
         let note = try await stranger.createNote(title: "Forged")
         await #expect(throws: (any Error).self) { try await first.store(try #require(try await stranger.sealedObject(note.id)), ifLocalHash: nil) }
         #expect(try await first.list().items.isEmpty)
@@ -261,7 +261,7 @@ func makePDF(_ text: String, password: String? = nil) throws -> Data {
     @Test("Forged details on a real body are refused")
     func refusesForgedDetails() async throws {
         let (first, second, _) = try pair()
-        let stranger = ReaderVault(store: try FileBlobStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)), rootKey: try ContentRootKey.generate())
+        let stranger = ReaderVault(store: try FileBlobStore(directory: ScratchFolder.root.appendingPathComponent(UUID().uuidString)), rootKey: try ContentRootKey.generate())
         let note = try await first.createNote(title: "Real")
         let forged = try await stranger.createNote(title: "Forged")
         let real = try #require(try await first.sealedObject(note.id))
@@ -498,10 +498,10 @@ func makePDF(_ text: String, password: String? = nil) throws -> Data {
     }
 }
 
-@Suite struct ReaderVaultClosingTests {
+@Suite(ScratchFolder()) struct ReaderVaultClosingTests {
     @Test("A closed vault refuses writes, so a running import can't land under an old key")
     func closedVaultRefusesWrites() async throws {
-        let vault = ReaderVault(store: try FileBlobStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)), rootKey: try ContentRootKey.generate())
+        let vault = ReaderVault(store: try FileBlobStore(directory: ScratchFolder.root.appendingPathComponent(UUID().uuidString)), rootKey: try ContentRootKey.generate())
         let note = try await vault.createNote(title: "Before")
         try await vault.saveNote(note.id, title: "Before", body: "original text")
         await vault.close()

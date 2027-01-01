@@ -10,9 +10,9 @@ private final class Keys: KeyStore, @unchecked Sendable {
     func delete(_ name: String) throws { _ = lock.withLock { items.removeValue(forKey: name) } }
 }
 
-@Suite struct ShareHandoffTests {
+@Suite(ScratchFolder()) struct ShareHandoffTests {
     func handoff() -> (ShareHandoff, URL) {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("share-\(UUID().uuidString)")
+        let folder = ScratchFolder.root.appendingPathComponent("share-\(UUID().uuidString)")
         return (ShareHandoff(folder: folder, keys: Keys()), folder)
     }
 

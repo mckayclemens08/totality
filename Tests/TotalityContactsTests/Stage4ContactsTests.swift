@@ -5,7 +5,7 @@ import TotalityUI
 import TotalityCore
 @testable import TotalityContacts
 
-@Suite("Stage 4 — People")
+@Suite("Stage 4 — People", ScratchFolder())
 struct Stage4ContactsTests {
 
     #if DEBUG
@@ -124,7 +124,7 @@ extension Stage4ContactsTests {
 
 extension Stage4ContactsTests {
     private func file(_ text: String) throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).vcf")
+        let url = ScratchFolder.root.appendingPathComponent("\(UUID().uuidString).vcf")
         try Data(text.utf8).write(to: url)
         return url
     }

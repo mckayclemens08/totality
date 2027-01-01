@@ -15,10 +15,10 @@ private struct NoNetwork: NewsFetching {
 }
 
 private func temporaryStore() -> FileBlobStore {
-    try! FileBlobStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("news-" + UUID().uuidString))
+    try! FileBlobStore(directory: ScratchFolder.root.appendingPathComponent("news-" + UUID().uuidString))
 }
 
-@Suite("Saved stories keep their text")
+@Suite("Saved stories keep their text", ScratchFolder())
 @MainActor
 struct NewsKeptStoryTests {
     private let story = NewsArticle(title: "Snow", summary: "Short.", source: "Post",

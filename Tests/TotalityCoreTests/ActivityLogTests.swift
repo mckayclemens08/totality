@@ -3,7 +3,7 @@ import Testing
 @testable import TotalityCore
 
 @MainActor
-@Suite struct ActivityLogTests {
+@Suite(ScratchFolder()) struct ActivityLogTests {
     private let like = NotificationKind(module: .social, key: "like", name: "Likes", detail: "")
     private let chat = NotificationKind(module: .messages, key: "message", name: "Messages", detail: "")
 
@@ -16,7 +16,7 @@ import Testing
     }
 
     private func folder() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("activity-\(UUID().uuidString)", isDirectory: true)
+        ScratchFolder.root.appendingPathComponent("activity-\(UUID().uuidString)", isDirectory: true)
     }
 
     @Test func recordsOnceAndCountsUnread() {

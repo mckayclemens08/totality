@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import TotalityCore
 
-@Suite struct BlurCodeTests {
+@Suite(ScratchFolder()) struct BlurCodeTests {
     /// Red on the left, blue on the right.
     private func twoColours() throws -> CGImage {
         let context = try #require(CGContext(data: nil, width: 60, height: 40, bitsPerComponent: 8, bytesPerRow: 0,
@@ -45,8 +45,8 @@ import Testing
 
     @Test("A code made on the phone is still there next time, sealed on disk and gone at sign-out")
     func shelf() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let readable = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
+        let readable = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         try Data("old readable codes".utf8).write(to: readable)
         func store() -> SavedSnapshotStore {

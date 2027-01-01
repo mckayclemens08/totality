@@ -4,13 +4,13 @@ import TotalityCore
 @testable import TotalityClock
 
 @MainActor
-@Suite("Clock front page")
+@Suite("Clock front page", ScratchFolder())
 struct ClockFrontTests {
     private func make(_ time: TestClock, blobs: MemoryBlobs = MemoryBlobs(), alarms: FakeAlarms = FakeAlarms()) async -> ClockModel {
         let key = try! ContentRootKey.generate()
         let model = ClockModel(
             book: ClockBook(store: blobs, rootKey: key), scheduler: alarms,
-            sounds: ClockSounds(folder: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)), calendar: denver,
+            sounds: ClockSounds(folder: ScratchFolder.root.appendingPathComponent(UUID().uuidString)), calendar: denver,
             defaults: UserDefaults(suiteName: UUID().uuidString)!, now: { time.date }
         )
         await model.load()

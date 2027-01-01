@@ -103,6 +103,7 @@ private final class StalledSource: NotificationSource {
 }
 
 @MainActor
+@Suite(ScratchFolder())
 struct NotificationHubTests {
     private func hub(clearDelivered: @escaping @MainActor () -> Void = {}) -> (NotificationHub, FakePoster, FakeSource) {
         let defaults = UserDefaults(suiteName: "hub." + UUID().uuidString)!
@@ -112,7 +113,7 @@ struct NotificationHubTests {
             poster: poster, alertRouter: AlertRouter(), clearDelivered: clearDelivered
         )
         let source = FakeSource()
-        hub.activity = ActivityLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("activity-" + UUID().uuidString))
+        hub.activity = ActivityLog(directory: ScratchFolder.root.appendingPathComponent("activity-" + UUID().uuidString))
         hub.activate(owner: "account-a")
         hub.register(source)
         return (hub, poster, source)
@@ -328,7 +329,7 @@ struct NotificationHubTests {
         let defaults = UserDefaults(suiteName: "hub.race." + UUID().uuidString)!
         let poster = FakePoster()
         let gatedHub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: poster, clearDelivered: {})
-        gatedHub.activity = ActivityLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("activity-" + UUID().uuidString))
+        gatedHub.activity = ActivityLog(directory: ScratchFolder.root.appendingPathComponent("activity-" + UUID().uuidString))
         gatedHub.activate(owner: "account-a")
         gatedHub.roundLimit = .seconds(2)
 
@@ -380,7 +381,7 @@ struct NotificationHubTests {
         let spy = SpyPoster()
         let midDefaults = UserDefaults(suiteName: "hub.mid." + UUID().uuidString)!
         let midHub = NotificationHub(store: NotificationSettingsStore(defaults: midDefaults), seen: SeenAlerts(defaults: midDefaults), poster: spy, clearDelivered: {})
-        midHub.activity = ActivityLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("activity-" + UUID().uuidString))
+        midHub.activity = ActivityLog(directory: ScratchFolder.root.appendingPathComponent("activity-" + UUID().uuidString))
         midHub.activate(owner: "account-a")
         let batchSource = FakeSource(module: .social)
         let early = AppNotification(
@@ -474,7 +475,7 @@ struct NotificationHubTests {
 
         let defaults = UserDefaults(suiteName: "sysrem.race." + UUID().uuidString)!
         let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: FakePoster(), clearDelivered: {})
-        hub.activity = ActivityLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("activity-" + UUID().uuidString))
+        hub.activity = ActivityLog(directory: ScratchFolder.root.appendingPathComponent("activity-" + UUID().uuidString))
         let now = Date(timeIntervalSince1970: 1_800_000_000)
 
         let reminders = [

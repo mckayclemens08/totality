@@ -130,9 +130,9 @@ import WebKit
 #if os(macOS)
 /// The real page in a real web view: the doc goes in, a command runs, and the text comes back.
 @MainActor
-@Suite(.serialized) struct WritingPageWebTests {
+@Suite(.serialized, ScratchFolder()) struct WritingPageWebTests {
     private func readyEditor(_ text: String) async throws -> WritingEditorController {
-        let rules = WritingRules(directory: FileManager.default.temporaryDirectory.appendingPathComponent("WritingRulesTests-\(UUID())"))
+        let rules = WritingRules(directory: ScratchFolder.root.appendingPathComponent("WritingRulesTests-\(UUID())"))
         let editor = WritingEditorController(rules: rules)
         await editor.start()
         let webView = try #require(editor.webView)

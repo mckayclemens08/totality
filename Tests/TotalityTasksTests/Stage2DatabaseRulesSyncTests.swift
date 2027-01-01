@@ -33,7 +33,7 @@ private final class Stage2RulesState: SyncStateStore, @unchecked Sendable {
     func save(_ state: [UUID: String]) throws { lock.withLock { map = state } }
 }
 
-@Suite("Stage 2 Database rules sync")
+@Suite("Stage 2 Database rules sync", ScratchFolder())
 struct Stage2DatabaseRulesSyncTests {
     @Test func rulesSyncSealedAndPreserveExecutionDevice() async throws {
         let key = try ContentRootKey.generate()
@@ -74,8 +74,8 @@ struct Stage2DatabaseRulesSyncTests {
             name: "Notify ready", docID: docID, property: prop.id, value: "Ready",
             channelRoom: "!room:usetotality.com", channelName: "general", template: "{Title} ready"
         )
-        let dir1 = FileManager.default.temporaryDirectory.appendingPathComponent("db-rules-1-\(UUID().uuidString)")
-        let dir2 = FileManager.default.temporaryDirectory.appendingPathComponent("db-rules-2-\(UUID().uuidString)")
+        let dir1 = ScratchFolder.root.appendingPathComponent("db-rules-1-\(UUID().uuidString)")
+        let dir2 = ScratchFolder.root.appendingPathComponent("db-rules-2-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir1); try? FileManager.default.removeItem(at: dir2) }
 
         let auto1 = DatabaseAutomations(folder: dir1, deviceID: "device-one")
@@ -136,7 +136,7 @@ struct Stage2DatabaseRulesSyncTests {
         #expect(restored != "kept-id")
         #expect(DatabaseAutomations.stableDeviceID(defaults: defaults, hardware: "two") == restored)
 
-        let store = DatabaseAutomations(folder: URL.temporaryDirectory.appending(path: UUID().uuidString), deviceID: restored)
+        let store = DatabaseAutomations(folder: ScratchFolder.root.appending(path: UUID().uuidString), deviceID: restored)
         var rule = DBAutomation(name: "Announce", docID: UUID(), property: UUID(), value: "Done", channelRoom: "!c", channelName: "c", template: "x")
         rule.executionDeviceID = "kept-id"
         rule.executionDevice = "this iPhone"
@@ -147,7 +147,7 @@ struct Stage2DatabaseRulesSyncTests {
     }
 
     @Test @MainActor func aDeletedRuleAndItsHistoryWaitOutTheUndo() async {
-        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let folder = ScratchFolder.root.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let automations = DatabaseAutomations(folder: folder, deviceID: "device")
         automations.use(HeldDeletions("test.rule.\(UUID())", wait: .seconds(60)))

@@ -14,7 +14,7 @@ private final class SpotifyAnswer: @unchecked Sendable {
 
 /// Spotify's limit of five people is said only when Spotify itself refuses (EXT-03).
 @MainActor
-@Suite struct SpotifyRefusalTests {
+@Suite(ScratchFolder()) struct SpotifyRefusalTests {
     @Test func aRefusalIsSaidInFullKeepsTheLibraryAndARetryWorks() async throws {
         let answer = SpotifyAnswer()
         let keyStore = MusicMemoryKeyStore()
@@ -29,7 +29,7 @@ private final class SpotifyAnswer: @unchecked Sendable {
         }
         try provider.saveToken(OAuthTokenBundle(accessToken: "fixture-token", expiresAt: Date().addingTimeInterval(600),
                                                 scopes: "user-library-read"), to: keyStore, name: "spotify.oauth")
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let model = MusicModel(vault: MusicVault(store: MusicMemoryStore(), rootKey: try .generate(), cacheDirectory: directory),
                                providers: provider)

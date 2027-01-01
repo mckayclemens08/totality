@@ -161,7 +161,7 @@ func newLibrary(
     account: String, key: ContentRootKey, store: FakeStore, rows: FakeRows, cache: FileBlobStore? = nil, clock: Clock = Clock(),
     labeler: @escaping @Sendable (Data) -> [String]? = { _ in [] }
 ) throws -> (PhotoLibrary, FileBlobStore) {
-    let cache = try cache ?? FileBlobStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("photos-\(UUID().uuidString)"))
+    let cache = try cache ?? FileBlobStore(directory: ScratchFolder.root.appendingPathComponent("photos-\(UUID().uuidString)"))
     return (PhotoLibrary(account: account, rootKey: key, cache: cache, rows: RowsClient(fake: rows, account: account),
                          store: StoreClient(fake: store, account: account), clock: { clock.now }, labeler: labeler), cache)
 }
@@ -195,7 +195,7 @@ final class Clock: @unchecked Sendable {
     }
 }
 
-@Suite struct PhotoLibraryTests {
+@Suite(ScratchFolder()) struct PhotoLibraryTests {
     let key = try! ContentRootKey.generate()
     let mckay = UUID().uuidString.lowercased()
 
@@ -597,7 +597,7 @@ final class Clock: @unchecked Sendable {
     }
 }
 
-@Suite struct PhotosModelTests {
+@Suite(ScratchFolder()) struct PhotosModelTests {
     @MainActor
     @Test func aSharedPhotoCopyIsDurableAndSanitizedBeforeAnyUpload() async throws {
         let store = FakeStore()
@@ -829,7 +829,7 @@ final class FakeSender: PersonSender {
     }
 }
 
-@Suite struct PhotoSharingTests {
+@Suite(ScratchFolder()) struct PhotoSharingTests {
     @MainActor private func loaded(_ count: Int) async throws -> (PhotosModel, [Data]) {
         let (library, _) = try newLibrary(account: UUID().uuidString.lowercased(), key: try ContentRootKey.generate(), store: FakeStore(), rows: FakeRows())
         var originals: [Data] = []
@@ -922,7 +922,7 @@ final class FakeSource: SyncSource, @unchecked Sendable {
     }
 }
 
-@Suite struct LibrarySyncTests {
+@Suite(ScratchFolder()) struct LibrarySyncTests {
     let key = try! ContentRootKey.generate()
     let mckay = UUID().uuidString.lowercased()
     let start = Date(timeIntervalSince1970: 1_793_000_000)
@@ -1176,7 +1176,7 @@ final class FakeGoogle: GoogleHTTP, GoogleDownloader, @unchecked Sendable {
     }
 }
 
-@Suite struct GooglePhotosImportTests {
+@Suite(ScratchFolder()) struct GooglePhotosImportTests {
     let key = try! ContentRootKey.generate()
     let mckay = UUID().uuidString.lowercased()
 
@@ -1321,7 +1321,7 @@ final class FakeGoogle: GoogleHTTP, GoogleDownloader, @unchecked Sendable {
     }
 }
 
-@Suite struct PhotosHomeSearchTests {
+@Suite(ScratchFolder()) struct PhotosHomeSearchTests {
     @Test @MainActor func findsCaptionsAndAlbumNames() async throws {
         let key = try ContentRootKey.generate()
         let (library, _) = try newLibrary(account: UUID().uuidString.lowercased(), key: key, store: FakeStore(), rows: FakeRows())

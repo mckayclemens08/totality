@@ -3,7 +3,7 @@ import Testing
 import TotalityCore
 @testable import TotalityReader
 
-@Suite struct ReaderSearchModuleTests {
+@Suite(ScratchFolder()) struct ReaderSearchModuleTests {
     @Test("The Reader answers search with the title, the words around the match, and how to open it")
     func answers() async throws {
         let vault = try newVault()
@@ -96,7 +96,7 @@ import TotalityCore
 
     @Test("A thousand items, read from sealed files with nothing in memory, search within the bound")
     func speed() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = try FileBlobStore(directory: folder)
         let root = try ContentRootKey.generate()

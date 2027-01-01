@@ -7,7 +7,7 @@ import TotalityCore
 
 /// A real H.264 movie, drawn here rather than shipped as a file: a square that changes colour each frame.
 func sampleVideo(seconds: Double = 1, side: Int = 64) async throws -> URL {
-    let file = FileManager.default.temporaryDirectory.appendingPathComponent("video-\(UUID().uuidString).mov")
+    let file = ScratchFolder.root.appendingPathComponent("video-\(UUID().uuidString).mov")
     let writer = try AVAssetWriter(outputURL: file, fileType: .mov)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
         AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: side, AVVideoHeightKey: side,
@@ -36,12 +36,12 @@ func sampleVideo(seconds: Double = 1, side: Int = 64) async throws -> URL {
     return file
 }
 
-@Suite struct VideoTests {
+@Suite(ScratchFolder()) struct VideoTests {
     let key = try! ContentRootKey.generate()
     let mckay = UUID().uuidString.lowercased()
 
     private func library(store: FakeStore, rows: FakeRows) throws -> (PhotoLibrary, FileBlobStore) {
-        let cache = try FileBlobStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("photos-\(UUID().uuidString)"))
+        let cache = try FileBlobStore(directory: ScratchFolder.root.appendingPathComponent("photos-\(UUID().uuidString)"))
         return (PhotoLibrary(account: mckay, rootKey: key, cache: cache, rows: RowsClient(fake: rows, account: mckay),
                              store: StoreClient(fake: store, account: mckay)), cache)
     }
@@ -52,7 +52,7 @@ func sampleVideo(seconds: Double = 1, side: Int = 64) async throws -> URL {
         #expect(prepared.width == 64 && prepared.height == 64)
         #expect(!prepared.thumbnail.isEmpty)
         await #expect(throws: PhotoError.tooLong) { _ = try await VideoImport.prepare(try await sampleVideo(seconds: 2), maxDuration: 1) }
-        let notAVideo = FileManager.default.temporaryDirectory.appendingPathComponent("not-\(UUID().uuidString).mov")
+        let notAVideo = ScratchFolder.root.appendingPathComponent("not-\(UUID().uuidString).mov")
         try Data("Moab trip notes".utf8).write(to: notAVideo)
         await #expect(throws: PhotoError.notAPhoto) { _ = try await VideoImport.prepare(notAVideo) }
     }
@@ -162,7 +162,7 @@ func sampleVideo(seconds: Double = 1, side: Int = 64) async throws -> URL {
     }
 
     @Test func plainCopiesLeftFromAStoppedLaunchAreRemoved() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tmp-\(UUID().uuidString)")
+        let folder = ScratchFolder.root.appendingPathComponent("tmp-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("plain".utf8).write(to: folder.appendingPathComponent("totality-\(UUID().uuidString).mov"))
         try Data("someone else's".utf8).write(to: folder.appendingPathComponent("other.txt"))

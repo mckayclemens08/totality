@@ -138,7 +138,7 @@ actor RecordingAIEngine: AIInferenceEngine {
 }
 
 @MainActor
-@Suite("Ask Totality AI")
+@Suite("Ask Totality AI", ScratchFolder())
 struct AITests {
     private func makeModel(
         store: AIMemoryStore = AIMemoryStore(),
@@ -381,7 +381,7 @@ struct AITests {
         #expect((try await model.activityPage().entries).count == 1)
         #expect((try await model.activityPage().entries).first?.module == .reader)
 
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ai-model-\(UUID().uuidString)")
+        let tempDir = ScratchFolder.root.appendingPathComponent("ai-model-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let weights = Data("GGUF model test".utf8)
         let localStore = LocalOpenModelStore(directory: tempDir,
@@ -399,7 +399,7 @@ struct AITests {
     }
 
     @Test func theModelDownloadShowsInTheProgressBoxAndCarriesOnAfterAPause() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ai-model-\(UUID().uuidString)")
+        let tempDir = ScratchFolder.root.appendingPathComponent("ai-model-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let weights = Data("GGUF model test".utf8)
         let store = LocalOpenModelStore(directory: tempDir,
@@ -982,7 +982,7 @@ struct AITests {
             #expect(sealed.range(of: Data("Read document".utf8)) == nil)
         }
 
-        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let output = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: output) }
         try await reopened.exportActivity(to: output)
         let lines = try String(contentsOf: output, encoding: .utf8).split(separator: "\n")
@@ -1157,11 +1157,11 @@ struct AITests {
     }
 }
 
-@Suite("Local model download")
+@Suite("Local model download", ScratchFolder())
 struct ModelDownloadHashTests {
     @Test("A downloaded file's hash is read in pieces and matches SHA-256")
     func hashMatches() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
         // Bigger than one 4 MB piece, so the loop runs more than once.
         try Data(repeating: 0x61, count: 5 * 1024 * 1024).write(to: url)
@@ -1181,7 +1181,7 @@ struct ModelDownloadHashTests {
     }
 
     @Test func theTrainedModelReplacesTheLargerOneOnceItIsReady() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let larger = directory.appendingPathComponent(LocalOpenModel.qwen3B.filename)
@@ -1211,7 +1211,7 @@ struct ModelDownloadHashTests {
     }
 
     @Test func inferenceUsesOnlyVerifiedWeightsAndPrefersTheTrainedModel() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let small = Data("GGUF authentic 1.5B".utf8)
@@ -1264,11 +1264,11 @@ private func sealFixture<T: Encodable>(_ value: T, label: String, suffix: String
     return name
 }
 
-@Suite("Model check across launches")
+@Suite("Model check across launches", ScratchFolder())
 struct RememberedModelCheckTests {
     @Test("A passed model check is remembered on disk, and any write to the file makes it check again")
     func rememberedUntilWritten() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let weights = Data("GGUF remembered fixture".utf8)
@@ -1755,7 +1755,7 @@ private actor ReminderRecorder: AIReminderScheduling {
 }
 
 @MainActor
-@Suite("Ask scheduled reviews and follow-ups")
+@Suite("Ask scheduled reviews and follow-ups", ScratchFolder())
 struct AIScheduleTests {
     static let schedule = AIProposedAction(
         kind: .scheduleReview, module: .messages, title: "Schedule weekly review?", recipientOrTarget: "Jules Reyes",
@@ -2089,7 +2089,7 @@ struct AIScheduleTests {
         let prefix = AIReminderPlanner.prefix
         let defaults = UserDefaults(suiteName: "ai.rem.race." + UUID().uuidString)!
         let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: nil, clearDelivered: {})
-        hub.activity = ActivityLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("activity-" + UUID().uuidString))
+        hub.activity = ActivityLog(directory: ScratchFolder.root.appendingPathComponent("activity-" + UUID().uuidString))
 
         let b1 = FakeBackend()
         b1.seed(prefix + "b", owner: "account-b", session: "s-b")

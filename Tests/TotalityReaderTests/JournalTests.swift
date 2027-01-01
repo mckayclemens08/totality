@@ -398,10 +398,10 @@ private final class JournalKeys: KeyStore, @unchecked Sendable {
     func delete(_ name: String) throws { _ = lock.withLock { secrets.removeValue(forKey: name) } }
 }
 
-@Suite struct JournalKeyMoveTests {
+@Suite(ScratchFolder()) struct JournalKeyMoveTests {
     @Test("After a change of key, every day is still in the journal, and today's entry is the one already there")
     func keyMove() async throws {
-        let files = try FileBlobStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("journal-\(UUID().uuidString)"))
+        let files = try FileBlobStore(directory: ScratchFolder.root.appendingPathComponent("journal-\(UUID().uuidString)"))
         let ring = ContentKeyRing(keys: JournalKeys(), areas: [
             SealedArea(files: files, purposes: ReaderVault.sealedPurposes, chunked: ReaderVault.chunkedPurposes),
         ])

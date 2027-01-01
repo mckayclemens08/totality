@@ -45,7 +45,7 @@ private final class Stage2ReaderState: SyncStateStore, @unchecked Sendable {
     func save(_ state: [UUID: String]) throws { lock.withLock { map = state } }
 }
 
-@Suite("Stage 2 Doc versions sync")
+@Suite("Stage 2 Doc versions sync", ScratchFolder())
 struct Stage2VersionsSyncTests {
     @Test func docVersionsSyncSealedAndRestoreOnSecondDevice() async throws {
         let key = try ContentRootKey.generate()
@@ -146,7 +146,7 @@ struct Stage2VersionsSyncTests {
         let listObj = try #require(try await vaultA.sealedObject(listID))
 
         // Write the sealed version body to a file simulating SupabaseSyncRemote streaming > 16 MB to disk.
-        let tmpFile = FileManager.default.temporaryDirectory.appendingPathComponent("stage2-big-version-\(UUID().uuidString).incoming")
+        let tmpFile = ScratchFolder.root.appendingPathComponent("stage2-big-version-\(UUID().uuidString).incoming")
         defer { try? FileManager.default.removeItem(at: tmpFile) }
         try #require(versionObj.body).write(to: tmpFile, options: .atomic)
         let fileBacked = SealedObject(id: versionObj.id, kind: .docVersion, meta: versionObj.meta, bodyFile: try SealedFile(reading: tmpFile))

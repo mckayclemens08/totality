@@ -140,7 +140,7 @@ struct DocBlocksTests {
 }
 
 @MainActor
-@Suite("Shared docs: two users")
+@Suite("Shared docs: two users", ScratchFolder())
 struct SharedDocTwoUserTests {
     let server = FakeServer()
 
@@ -428,7 +428,7 @@ struct SharedDocTwoUserTests {
 
 extension SharedDocTwoUserTests {
     @Test func offlineGroupParagraphKeepsBothEditsAfterSealedReplay() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let directory = ScratchFolder.root.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let key = try ContentRootKey.generate()
         let store = SavedSnapshotStore.encrypted(rootKey: key, account: "dana", baseDirectory: directory)

@@ -7,7 +7,7 @@ import TotalityUI
 @testable import TotalityMessages
 
 @MainActor
-@Suite struct MessagesScreenTests {
+@Suite(ScratchFolder()) struct MessagesScreenTests {
     private func sample(page: String? = nil) -> MessagesModel {
         let model = MessagesModel(account: { nil }, connector: nil)
         model.applyDebugSample(page: page)
@@ -116,7 +116,7 @@ import TotalityUI
     }
 
     @Test func eventSelectionStagesOnlyASafeCalendarCopy() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         let store = ComposerStore(directory: directory, storeKey: Data(UUID().uuidString.utf8))
         defer { try? store.revoke() }
         let delivery = ComposerDelivery(store: store)
@@ -134,7 +134,7 @@ import TotalityUI
     }
 
     @Test func uploadShowsProgressAndRetryWithoutDuplicateFailure() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         let store = ComposerStore(directory: directory, storeKey: Data(UUID().uuidString.utf8))
         defer { try? store.revoke() }
         let delivery = ComposerDelivery(store: store)
@@ -179,7 +179,7 @@ import TotalityUI
         #expect(thumbnail != nil)
         let bytes = try await library.photo(first.id)
         #expect(!bytes.isEmpty)
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         let store = ComposerStore(directory: directory, storeKey: Data(UUID().uuidString.utf8))
         defer { try? store.revoke() }
         let chat = ChatModel(channel: FakeChannel(), delivery: ComposerDelivery(store: store))

@@ -30,7 +30,7 @@ private func sampleJPEG(width: Int = 80, height: Int = 80) throws -> Data {
 
 /// Generates a minimal valid MP4 of the requested duration (in seconds) for testing video prep limits.
 private func makeSilentMP4(seconds: Double) async throws -> URL {
-    let url = FileManager.default.temporaryDirectory
+    let url = ScratchFolder.root
         .appendingPathComponent(UUID().uuidString)
         .appendingPathExtension("mp4")
     try? FileManager.default.removeItem(at: url)
@@ -318,7 +318,7 @@ private func waitSync() async {
 
 // MARK: - Open-once unit tests
 
-@Suite struct OnceTests {
+@Suite(ScratchFolder()) struct OnceTests {
     @Test func filenameEncodesMediaKindAndDurationInsideEncryptedMetadata() {
         #expect(ViewOnce.defaultDurationSeconds == 10)
         #expect(VideoPrep.longest == 60)
@@ -336,7 +336,7 @@ private func waitSync() async {
 
     @Test func openOnceVideosAreCutAt15SecondsWhileRegularVideosKeep60sLimit() async throws {
         // Its own folder: other suites reset the shared video folder when Messages connects.
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let longVideo = try await makeSilentMP4(seconds: 20)

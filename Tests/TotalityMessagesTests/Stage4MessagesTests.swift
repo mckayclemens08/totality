@@ -3,7 +3,7 @@ import Testing
 import TotalityCore
 @testable import TotalityMessages
 
-@Suite("Stage 4 — Messages, Voice, Search & Trickle ICE")
+@Suite("Stage 4 — Messages, Voice, Search & Trickle ICE", ScratchFolder())
 struct Stage4MessagesTests {
     #if DEBUG
     @MainActor @Test func populatedChatListKeepsDraftOutOfSnapshots() async {
@@ -279,7 +279,7 @@ extension Stage4MessagesTests {
     @MainActor @Test func laterSearchPagesReplaceRedactionsAndFilterExpiredHits() async throws {
         let room = ChatSummary(id: "!camp", title: "Camp")
         let service = FakeService(account: "test_account1", user: "test_account1", chats: [room])
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerStore(directory: directory, storeKey: Data(repeating: 7, count: 32))
         service.composerStore = store
@@ -410,7 +410,7 @@ extension Stage4MessagesTests {
     }
 
     @MainActor @Test func voiceSendStagesOnlyTheRecordingAndCleansUp() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let channel = FakeChannel()

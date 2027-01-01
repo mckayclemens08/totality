@@ -179,7 +179,7 @@ private struct Device {
     }
 }
 
-@Suite struct SyncEngineTests {
+@Suite(ScratchFolder()) struct SyncEngineTests {
     private let server = Server()
 
     @Test func aNewItemUploads() async throws {
@@ -690,7 +690,7 @@ private struct Device {
 
     @Test("State survives being saved to a real file")
     func fileStateRoundTrips() throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         let state = FileSyncState(file: file)
         #expect(try state.load().isEmpty)
         let id = UUID()

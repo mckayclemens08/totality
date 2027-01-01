@@ -39,8 +39,9 @@ private actor Network: NewsFetching {
 }
 
 @MainActor
+@Suite(ScratchFolder())
 struct NewsStage8Tests {
-    private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
 
     private func model(_ network: Network, _ key: ContentRootKey) throws -> NewsModel {
         NewsModel(library: NewsLibrary(store: try FileBlobStore(directory: directory), rootKey: key), network: network)

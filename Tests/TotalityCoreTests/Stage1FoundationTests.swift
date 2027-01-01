@@ -3,7 +3,7 @@ import Testing
 import UserNotifications
 @testable import TotalityCore
 
-@Suite("Stage 1 foundation")
+@Suite("Stage 1 foundation", ScratchFolder())
 struct Stage1FoundationTests {
     @Test("AppTiming measures exact intervals deterministically and checks real snapshot-open speed against 333ms (A2)")
     func timingMeasuresAndChecksBudget() async throws {
@@ -33,7 +33,7 @@ struct Stage1FoundationTests {
         #expect(timing.latest(module: .mail) == nil)
 
         // Real measurement: encrypted snapshot round-trip + decode for a populated Home must beat 333 ms.
-        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("timing-snap-\(UUID().uuidString)")
+        let temp = ScratchFolder.root.appendingPathComponent("timing-snap-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temp) }
         let key = try ContentRootKey.generate()
         let store = SavedSnapshotStore.encrypted(rootKey: key, account: "acct-timing", baseDirectory: temp)
@@ -50,7 +50,7 @@ struct Stage1FoundationTests {
 
     @Test("SavedSnapshotStore encrypts at rest, isolates accounts, and wipes cleanly (A1)")
     func savedSnapshotEncryptedAndIsolated() async throws {
-        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("snap-\(UUID().uuidString)")
+        let temp = ScratchFolder.root.appendingPathComponent("snap-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temp) }
 
         struct Sample: Codable, Equatable, Sendable {
@@ -137,7 +137,7 @@ struct Stage1FoundationTests {
     @Test("ActivityLog markAllRead supports Undo and activateAsync loads off main thread (ACT-03)")
     @MainActor
     func activityLogUndo() async {
-        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("act-\(UUID().uuidString)")
+        let temp = ScratchFolder.root.appendingPathComponent("act-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temp) }
         let log = ActivityLog(directory: temp)
         await log.activateAsync(owner: "u1")
@@ -155,7 +155,7 @@ struct Stage1FoundationTests {
     @Test("SearchRecents supports Undo on remove and clear (FIND-03)")
     @MainActor
     func searchRecentsUndo() async {
-        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("sr-\(UUID().uuidString)")
+        let temp = ScratchFolder.root.appendingPathComponent("sr-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temp) }
         let recents = SearchRecents(folder: temp)
         await recents.openAsync(owner: "u1")
@@ -289,7 +289,7 @@ struct Stage1FoundationTests {
     @Test("RemindMe preserves all exact target fields when stamping owner (Codex #6)")
     @MainActor
     func remindMePreservesExactTarget() throws {
-        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("rm-\(UUID().uuidString)")
+        let temp = ScratchFolder.root.appendingPathComponent("rm-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temp) }
         final class NoopAlerts: RemindMeAlerts {
             func replace(with items: [RemindMeItem], owner: String?) async {}

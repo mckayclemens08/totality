@@ -2,11 +2,11 @@ import Foundation
 import Testing
 @testable import TotalityCore
 
-@Suite struct ChunkedCipherTests {
+@Suite(ScratchFolder()) struct ChunkedCipherTests {
     let key = try! ContentRootKey.generate().objectKey(for: UUID(), purpose: .photoVideo)
     let id = UUID()
     let folder: URL = {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chunked-\(UUID().uuidString)")
+        let folder = ScratchFolder.root.appendingPathComponent("chunked-\(UUID().uuidString)")
         try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }()

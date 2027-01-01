@@ -5,7 +5,7 @@ import Testing
 import TotalityCore
 @testable import TotalityPhotos
 
-@Suite struct PictureLabelTests {
+@Suite(ScratchFolder()) struct PictureLabelTests {
     @MainActor @Test func wordsAreSealedSearchableAndGoWithThePhoto() async throws {
         let account = UUID().uuidString.lowercased()
         let store = FakeStore(), rows = FakeRows()

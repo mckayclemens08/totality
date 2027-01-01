@@ -5,7 +5,7 @@ import UserNotifications
 @testable import TotalityTasks
 
 /// Step 3: reminders, nagging within iOS's limit, and snooze.
-@Suite struct ReminderTests {
+@Suite(ScratchFolder()) struct ReminderTests {
     private let wed = day(2026, 11, 18)
 
     private func task(_ title: String = "Submit the Hegel paper", reminders: [TaskReminder.Kind], nagging: Nagging? = nil) -> TaskItem {
@@ -128,7 +128,7 @@ import UserNotifications
     @MainActor
     @Test("Complete and Snooze from a notification apply once Tasks opens")
     func queuedActions() async throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
         let writer = ReminderActionQueue(file: file)
         let vault = TaskVault(store: MemoryBlobs(), rootKey: try .generate())
@@ -156,7 +156,7 @@ import UserNotifications
 
     @MainActor
     @Test func queuedActionStaysOnDiskWhenTheTaskSaveFails() async throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
         let queue = ReminderActionQueue(file: file)
         let vault = TaskVault(store: MemoryBlobs(), rootKey: try .generate())
@@ -262,7 +262,7 @@ extension ReminderTests {
     @MainActor private func hub() -> NotificationHub {
         let defaults = UserDefaults(suiteName: "tasks.reminders." + UUID().uuidString)!
         let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), clearDelivered: {})
-        hub.activity = ActivityLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("activity-" + UUID().uuidString))
+        hub.activity = ActivityLog(directory: ScratchFolder.root.appendingPathComponent("activity-" + UUID().uuidString))
         return hub
     }
 

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import TotalityPhotos
 
-@Suite struct PhotoSelectionTests {
+@Suite(ScratchFolder()) struct PhotoSelectionTests {
     @Test func selectingStopsAtOneHundred() {
         var selection = PhotoSelection()
         let ids = (0..<PhotoSelection.limit).map { _ in UUID() }
@@ -36,7 +36,7 @@ import Testing
     }
 }
 
-@Suite struct PhotoAddStopTests {
+@Suite(ScratchFolder()) struct PhotoAddStopTests {
     @MainActor @Test func stoppingKeepsWhatIsInAndStartsNoMore() async throws {
         let (library, _) = try newLibrary(account: UUID().uuidString.lowercased(), key: .generate(), store: FakeStore(), rows: FakeRows())
         let model = PhotosModel(library: library)
@@ -54,7 +54,7 @@ import Testing
     }
 }
 
-@Suite struct PhotoSearchMatchTests {
+@Suite(ScratchFolder()) struct PhotoSearchMatchTests {
     @MainActor @Test func captionsAndAlbumNamesMatchAndDeletedPhotosDoNot() async throws {
         let (library, _) = try newLibrary(account: UUID().uuidString.lowercased(), key: .generate(), store: FakeStore(), rows: FakeRows())
         _ = try await library.add(samplePhoto(width: 300, height: 200))

@@ -284,9 +284,9 @@ private final class Tripwire: @unchecked Sendable {
 }
 
 @MainActor
-@Suite(.serialized) struct BookPageWebTests {
+@Suite(.serialized, ScratchFolder()) struct BookPageWebTests {
     private func open(_ data: Data, mime: String, text: String?) async throws -> BookPageController {
-        let rules = WritingRules(directory: FileManager.default.temporaryDirectory.appendingPathComponent("BookRules-\(UUID())"), identifier: "book", rules: BookPage.rules)
+        let rules = WritingRules(directory: ScratchFolder.root.appendingPathComponent("BookRules-\(UUID())"), identifier: "book", rules: BookPage.rules)
         let controller = BookPageController(rules: rules)
         let source = try #require(BookSource(data: data, mime: mime, text: text))
         await controller.start(source)

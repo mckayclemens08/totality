@@ -365,10 +365,10 @@ func pngImage() throws -> Data {
 #if os(macOS)
 /// The writing page reads a doc for export.
 @MainActor
-@Suite(.serialized) struct ExportWebTests {
+@Suite(.serialized, ScratchFolder()) struct ExportWebTests {
     @Test("The page sends a doc with its citations, notes and figures worked out")
     func exportDoc() async throws {
-        let rules = WritingRules(directory: FileManager.default.temporaryDirectory.appendingPathComponent("ExportWebTests-\(UUID())"))
+        let rules = WritingRules(directory: ScratchFolder.root.appendingPathComponent("ExportWebTests-\(UUID())"))
         let editor = WritingEditorController(rules: rules)
         await editor.start()
         try #require(editor.webView).frame = CGRect(x: 0, y: 0, width: 600, height: 900)

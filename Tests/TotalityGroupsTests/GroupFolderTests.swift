@@ -62,7 +62,7 @@ private actor Counter {
 }
 
 @MainActor
-@Suite("Folders in a group's Docs")
+@Suite("Folders in a group's Docs", ScratchFolder())
 struct GroupFolderTests {
     private let trip = ReaderPlace(id: UUID(), title: "Uintas trip")
     /// As one in Google Drive, which the Reader finds by where it is.
@@ -166,7 +166,7 @@ struct GroupFolderTests {
         let row = try #require(listed.first { $0.title == "Permit.pdf" })
         let place = try #require(row.file), group = try #require(owner.group(room))
         let old = try #require(await owner.currentFile(place, in: row.doc, group: group)).attachment
-        let source = FileManager.default.temporaryDirectory.appendingPathComponent("Permit-\(UUID().uuidString).pdf")
+        let source = ScratchFolder.root.appendingPathComponent("Permit-\(UUID().uuidString).pdf")
         try Data("newer words".utf8).write(to: source)
         defer { try? FileManager.default.removeItem(at: source) }
 
@@ -681,7 +681,7 @@ struct GroupFolderTests {
 
     /// The chat server refuses anything over about 24 MB.
     @Test func aBigFileGoesUpInPiecesAndComesBackWhole() async throws {
-        let place = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf")
+        let place = ScratchFolder.root.appendingPathComponent("\(UUID().uuidString).pdf")
         let opened = place.appendingPathExtension("opened")
         let bytes = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
         try bytes.write(to: place)
@@ -802,7 +802,7 @@ struct GroupFolderTests {
 
     /// From the Files app: hidden files and links to somewhere else are never read.
     @Test func aFolderFromThisPhoneIsReadWithItsFolders() async throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let home = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
         let folder = home.appendingPathComponent("Studio"), inner = folder.appendingPathComponent("Glazes")
         try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
@@ -842,7 +842,7 @@ extension GroupFolderTests {
         let rooms = FakeRooms(me: "mckay")
         let (owner, room) = try await start(rooms)
         let group = try #require(owner.group(room))
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let directory = ScratchFolder.root.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let key = try ContentRootKey.generate()
         let store = SavedSnapshotStore.encrypted(rootKey: key, account: "owner", baseDirectory: directory)
@@ -897,7 +897,7 @@ extension GroupFolderTests {
     @Test func retryAfterRelaunchReadsOnlyTheFailedSource() async throws {
         let rooms = FakeRooms(me: "mckay")
         let (first, room) = try await start(rooms)
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let directory = ScratchFolder.root.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let key = try ContentRootKey.generate()
         first.snapshotStore = .encrypted(rootKey: key, account: "owner", baseDirectory: directory)

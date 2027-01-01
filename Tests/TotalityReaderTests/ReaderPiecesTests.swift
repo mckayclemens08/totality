@@ -6,26 +6,26 @@ import Testing
 import TotalityCore
 @testable import TotalityReader
 
-/// Gives each test a folder of its own, removed when that test ends however it ends, so big test files never
-/// pile up on the Mac and tests running side by side never share one.
-struct ScratchFolder: SuiteTrait, TestTrait, TestScoping {
-    @TaskLocal static var current: URL?
-    var isRecursive: Bool { true }
-
-    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
-        try await Self.with(function)
-    }
-
-    static func with(_ work: @Sendable () async throws -> Void) async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("reader-pieces-tests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        try await $current.withValue(folder) { try await work() }
-    }
-}
-
 @Suite struct ScratchFolderTests {
     private struct Stop: Error {}
+
+    @Test("A nested folder is removed and the test keeps its own folder", ScratchFolder())
+    func nestedCleanup() async throws {
+        let outer = ScratchFolder.root
+        let place = Place()
+        try await ScratchFolder.with {
+            let inner = ScratchFolder.root
+            #expect(inner != outer)
+            place.set(inner)
+            let child = inner.appendingPathComponent("cache", isDirectory: true)
+            try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+            try Data(count: 1).write(to: child.appendingPathComponent("item"))
+        }
+        let removed = try #require(place.url)
+        #expect(!FileManager.default.fileExists(atPath: removed.path))
+        #expect(ScratchFolder.root == outer)
+        #expect(FileManager.default.fileExists(atPath: outer.path))
+    }
 
     @Test("Each test's folder goes when it ends, thrown or not, with others running beside it")
     func cleansUp() async throws {

@@ -1519,7 +1519,7 @@ struct GroupDocsTests {
 }
 
 @MainActor
-@Suite("Group docs: two users")
+@Suite("Group docs: two users", ScratchFolder())
 struct GroupDocsTwoUserTests {
     @Test("Owner creates inherited and restricted docs; member access enforces view, comment, edit, and removal")
     func twoUserAccessProgression() async throws {
@@ -1642,7 +1642,7 @@ struct GroupDocsTwoUserTests {
         await member.load()
         let access = try await member.openDocState(doc, in: try current(member, room))
         #expect(access.accessLevel >= 50)
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let directory = ScratchFolder.root.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = SavedSnapshotStore.encrypted(rootKey: try ContentRootKey.generate(), account: "priya", baseDirectory: directory)
         member.snapshotStore = store
