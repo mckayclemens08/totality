@@ -43,13 +43,36 @@ import Testing
         #expect(BlurCode.make(data: Data("not a picture".utf8)) == nil)
     }
 
-    @Test("A code made on the phone is still there next time")
-    func shelf() throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: file) }
+    @Test("A code made on the phone is still there next time, sealed on disk and gone at sign-out")
+    func shelf() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let readable = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data("old readable codes".utf8).write(to: readable)
+        func store() -> SavedSnapshotStore {
+            let id = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+            return SavedSnapshotStore(directory: folder, sealer: { plain, _ in Data(plain.map { $0 ^ 0x5a }) },
+                                      opener: { sealed, _ in Data(sealed.map { $0 ^ 0x5a }) }, idForKey: { _ in id })
+        }
         let code = try #require(BlurCode.make(try twoColours()))
-        BlurShelf(file: file).keep(code, for: "a")
-        #expect(BlurShelf(file: file).code(for: "a") == code)
-        #expect(BlurShelf(file: file).code(for: "b") == nil)
+        let shelf = BlurShelf(old: readable, pause: .milliseconds(20))
+        #expect(!FileManager.default.fileExists(atPath: readable.path), "the readable file of an earlier build goes")
+        await shelf.open(store())
+        shelf.keep(code, for: "a")
+        try await Task.sleep(for: .milliseconds(300))
+        let next = BlurShelf()
+        await next.open(store())
+        #expect(next.code(for: "a") == code)
+        #expect(next.code(for: "b") == nil)
+        next.forget()
+        #expect(next.code(for: "a") == nil)
+
+        // Without a sealed store, nothing is written anywhere.
+        let loose = BlurShelf(pause: .milliseconds(1))
+        loose.keep(code, for: "c")
+        try await Task.sleep(for: .milliseconds(50))
+        let after = BlurShelf()
+        await after.open(store())
+        #expect(after.code(for: "c") == nil)
     }
 }

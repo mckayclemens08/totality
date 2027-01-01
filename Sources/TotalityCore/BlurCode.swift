@@ -82,43 +82,84 @@ public enum BlurCode {
     }
 }
 
-/// Codes made on this phone for photos posted before they carried one. Kept in Caches, which is never
-/// backed up, under one fixed file name, and never sent anywhere.
+/// Codes made on this phone for photos posted before they carried one. Held in memory, and kept between
+/// runs only inside the account's sealed store, so a code from a sealed picture is never readable on disk.
 public final class BlurShelf: @unchecked Sendable {
-    public static let shared = BlurShelf(file: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+    public static let shared = BlurShelf(old: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
         .appendingPathComponent("blur-shelf"))
 
     private static let most = 1500
-    private let file: URL?
+    private static let name = "blur-shelf"
+    private let pause: Duration
     private let lock = NSLock()
-    private var codes: [String: Data]?
+    private var codes: [String: Data] = [:]
+    private var store: SavedSnapshotStore?
+    private var turn = 0
+    private var writing = false
 
-    public init(file: URL?) { self.file = file }
-
-    private func loaded() -> [String: Data] {
-        if let codes { return codes }
-        let read = file.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode([String: Data].self, from: $0) }
-        codes = read ?? [:]
-        return read ?? [:]
+    /// `old` is the readable file an earlier build wrote, which is removed. `pause` is how long new codes
+    /// are gathered before they're written together.
+    public init(old: URL? = nil, pause: Duration = .seconds(5)) {
+        self.pause = pause
+        if let old { try? FileManager.default.removeItem(at: old) }
     }
 
     public func code(for key: String) -> Data? {
-        lock.withLock { loaded()[key] }
+        lock.withLock { codes[key] }
     }
 
     public func keep(_ code: Data, for key: String) {
+        let waits: Int? = lock.withLock {
+            guard codes[key] != code else { return nil }
+            if codes.count >= Self.most, let old = codes.keys.first { codes[old] = nil }
+            codes[key] = code
+            guard store != nil, !writing else { return nil }
+            writing = true
+            return turn
+        }
+        guard let waits else { return }
+        Task.detached(priority: .utility) { [self] in
+            try? await Task.sleep(for: pause)
+            await write(turn: waits)
+        }
+    }
+
+    private func write(turn waited: Int) async {
+        let now: (SavedSnapshotStore, [String: Data])? = lock.withLock {
+            guard waited == turn, let store else { return nil }
+            writing = false
+            return (store, codes)
+        }
+        if let (store, codes) = now { try? await store.save(codes, key: Self.name) }
+    }
+
+    /// Reads back what the account's sealed store kept, and keeps new codes there from now on. Another
+    /// store is another account, so nothing carries over.
+    public func open(_ new: SavedSnapshotStore?) async {
+        guard let new else { return }
+        let waited: Int? = lock.withLock {
+            guard store !== new else { return nil }
+            if store != nil { codes = [:] }
+            store = new
+            turn += 1
+            writing = false
+            return turn
+        }
+        guard let waited else { return }
+        let kept = await new.load([String: Data].self, key: Self.name) ?? [:]
         lock.withLock {
-            var all = loaded()
-            guard all[key] != code else { return }
-            if all.count >= Self.most, let old = all.keys.first { all[old] = nil }
-            all[key] = code
-            codes = all
-            guard let file, let bytes = try? JSONEncoder().encode(all) else { return }
-            #if os(iOS)
-            try? bytes.write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen])
-            #else
-            try? bytes.write(to: file, options: .atomic)
-            #endif
+            guard waited == turn else { return }
+            codes.merge(kept) { mine, _ in mine }
+        }
+    }
+
+    /// Signing out or changing account: nothing stays in memory, and nothing waiting is written.
+    public func forget() {
+        lock.withLock {
+            codes = [:]
+            store = nil
+            turn += 1
+            writing = false
         }
     }
 }

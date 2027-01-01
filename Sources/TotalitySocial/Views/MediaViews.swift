@@ -137,6 +137,7 @@ struct PostPhoto: View {
         .task(id: "\(item.path)-\(side)-\(load.state != .loading)") { await decode() }
         .clipped()
         .task(id: "\(item.path)-\(load.state == .loading)") {
+            await BlurShelf.shared.open(model.snapshotStore)
             if load.loadedPath != item.path || load.state == .loading {
                 await load.load(item, from: model)
             }
