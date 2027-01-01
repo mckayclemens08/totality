@@ -22,10 +22,13 @@ function pass(handle) {
   return `${header}.${claims}.${b64(signer.sign({ key: privateKey, dsaEncoding: 'ieee-p1363' }))}`
 }
 
+// Cloudflare adds this to everything a person sends. The deletion worker's own calls go without it, as they do live.
+const viaCloudflare = { 'cf-connecting-ip': '127.0.0.1' }
+
 async function call(token, method, path, body) {
   const response = await fetch(`${base}/_matrix/client/v3${path}`, {
     method,
-    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    headers: { ...viaCloudflare, 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const text = await response.text()
@@ -182,13 +185,13 @@ describe('Messages two-user test', () => {
   test('media needs a signed-in person', async () => {
     const upload = await fetch(`${base}/_matrix/media/v3/upload`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${one.token}`, 'content-type': 'application/octet-stream' },
+      headers: { ...viaCloudflare, authorization: `Bearer ${one.token}`, 'content-type': 'application/octet-stream' },
       body: Buffer.from('ciphertext-only'),
     })
     assert.equal(upload.status, 200)
     const { content_uri: uri } = await upload.json()
     const [, mediaServer, id] = uri.match(/^mxc:\/\/([^/]+)\/(.+)$/)
-    const anonymous = await fetch(`${base}/_matrix/client/v1/media/download/${mediaServer}/${id}`)
+    const anonymous = await fetch(`${base}/_matrix/client/v1/media/download/${mediaServer}/${id}`, { headers: viaCloudflare })
     assert.equal(anonymous.status, 401)
   })
 })

@@ -14,9 +14,8 @@ writeFileSync(`${out}/jwt-private.pem`, privateKey.export({ type: 'pkcs8', forma
 const production = readFileSync(new URL('../tuwunel.toml', import.meta.url), 'utf8')
 const config = production
   .replace(/key = """[\s\S]*?"""/, `key = """\n${pub}\n"""`)
-  // Requests come straight from the test, not through Cloudflare.
-  .replace(/^ip_source = .*$/m, '')
-if (config === production || !config.includes(pub)) throw new Error('the production config changed shape')
+// The tests send the address header Cloudflare adds, so `ip_source` stays as it is on the live server.
+if (config === production || !config.includes(pub) || !config.includes('ip_source = "cf_connecting_ip"')) throw new Error('the production config changed shape')
 writeFileSync(`${out}/tuwunel.toml`, config)
 // For the administrator the server makes as it starts (server/make-matrix-admin.sh does the same on the real one).
 writeFileSync(`${out}/admin-password`, randomBytes(24).toString('hex'))

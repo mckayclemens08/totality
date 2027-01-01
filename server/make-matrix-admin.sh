@@ -11,10 +11,11 @@ settings() {
   echo "TUWUNEL_ADMIN_EXECUTE=[\"users create-user totality-admin $1\", \"users reset-password totality-admin $1\", \"users make-user-admin totality-admin\"]"
 }
 ready() { for _ in $(seq 1 60); do curl -fs "$1/_matrix/client/versions" > /dev/null && return 0; sleep 1; done; echo "The chat server didn't come back." >&2; return 1; }
-# The password goes in on standard input, so it's never in the list of running programs.
+# The password goes in on standard input, so it's never in the list of running programs. Chat refuses a
+# sign-in with no address, which Cloudflare adds to everyone else's.
 token() {
   printf '{"type":"m.login.password","identifier":{"type":"m.id.user","user":"totality-admin"},"password":"%s"}' "$2" \
-    | curl -fsS "$1/_matrix/client/v3/login" -H 'Content-Type: application/json' --data-binary @- \
+    | curl -fsS "$1/_matrix/client/v3/login" -H 'Content-Type: application/json' -H 'CF-Connecting-IP: 127.0.0.1' --data-binary @- \
     | sed -n 's/.*"access_token" *: *"\([^"]*\)".*/\1/p'
 }
 if [ "${1:-}" = settings ]; then settings "$2"; exit; fi
