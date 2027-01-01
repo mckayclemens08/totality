@@ -351,9 +351,9 @@ export function constantTimeEqual(a: string, b: string): boolean {
   const enc = new TextEncoder();
   const left = enc.encode(a);
   const right = enc.encode(b);
-  if (left.length !== right.length) return false;
-  let diff = 0;
-  for (let i = 0; i < left.length; i++) diff |= left[i] ^ right[i];
+  // No early return: a wrong length takes as long to refuse as a wrong letter.
+  let diff = left.length ^ right.length;
+  for (let i = 0; i < left.length; i++) diff |= left[i] ^ (right[i] ?? 0);
   return diff === 0;
 }
 
@@ -363,6 +363,8 @@ export interface DeleteAccountHandlerDeps {
   resolveCallerOwner: (authHeader: string) => Promise<string | null>;
   checkOwnership: (ownerId: string) => Promise<OwnedGroupRoom[]>;
   runDue: () => Promise<DueWorkerSummary>;
+  /** How many deletions are more than a day past due. */
+  overdue: () => Promise<number>;
 }
 
 function jsonResponse(body: unknown, status = 200) {
@@ -390,8 +392,15 @@ export function createDeleteAccountHandler(deps: DeleteAccountHandlerDeps) {
         if (body.action === "run_due") {
           const allowed = deps.workerSecrets.some((s) => s.length > 0 && constantTimeEqual(token, s));
           if (!allowed) return jsonResponse({ error: "unauthorized" }, 401);
-          const summary = await deps.runDue();
-          return jsonResponse(summary);
+          const { processed, deleted, blocked, failed } = await deps.runDue();
+          // Counts only: whoever calls this has no use for who.
+          return jsonResponse({
+            processed,
+            deleted: deleted.length,
+            blocked: blocked.length,
+            failed: failed.length,
+            overdue: await deps.overdue(),
+          });
         }
         if (body.action === "request") {
           if (!body.username) return jsonResponse({ error: "username required" }, 400);
