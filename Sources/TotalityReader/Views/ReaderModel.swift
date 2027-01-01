@@ -680,6 +680,11 @@ public final class ReaderModel {
         return item.id
     }
 
+    func retitleArticle(_ id: UUID, to title: String) async {
+        try? await vault.rename(id, to: title)
+        await load()
+    }
+
     public func saveArticleDraft(_ id: UUID, draft: ArticleDraft?) async throws {
         try await vault.updateArticle(id, draft: draft)
         await load()

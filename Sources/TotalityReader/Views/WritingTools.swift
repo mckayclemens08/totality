@@ -372,6 +372,9 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
     case photo
     case codeBlock
     case divider
+    case table
+    case synced
+    case footnote
 
     var id: String { rawValue }
 
@@ -382,15 +385,18 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
         case .h1: "Heading 1"
         case .h2: "Heading 2"
         case .h3: "Heading 3"
-        case .bullet: "Bullet list"
+        case .bullet: "Bulleted list"
         case .numbered: "Numbered list"
-        case .task: "Task checkbox"
-        case .quote: "Blockquote"
+        case .task: "Checklist"
+        case .quote: "Quote"
         case .callout: "Callout"
         case .wikilink: "Wikilink"
         case .photo: "Photo"
-        case .codeBlock: "Code block"
+        case .codeBlock: "Code"
         case .divider: "Divider"
+        case .table: "Table"
+        case .synced: "Synced block"
+        case .footnote: "Footnote"
         }
     }
 
@@ -408,6 +414,9 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
         case .photo: "Choose from Totality Photos"
         case .codeBlock: "Fenced code block (```)"
         case .divider: "Horizontal rule (---)"
+        case .table: "Rows and columns"
+        case .synced: "The same words in several docs"
+        case .footnote: "Numbered note at the end"
         }
     }
 
@@ -425,6 +434,9 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
         case .photo: "/photo"
         case .codeBlock: "/code"
         case .divider: "/divider"
+        case .table: "/table"
+        case .synced: "/synced"
+        case .footnote: "/footnote"
         }
     }
 
@@ -440,6 +452,9 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
         case .photo: "photo"
         case .codeBlock: "chevron.left.forwardslash.chevron.right"
         case .divider: "minus"
+        case .table: "tablecells"
+        case .synced: "arrow.triangle.2.circlepath"
+        case .footnote: "textformat.superscript"
         }
     }
 
@@ -457,6 +472,9 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
         case .photo: ["photo", "photos", "image", "picture"]
         case .codeBlock: ["code", "codeblock", "fence", "pre"]
         case .divider: ["divider", "hr", "rule", "line", "---"]
+        case .table: ["table", "grid", "columns"]
+        case .synced: ["synced", "block", "sync"]
+        case .footnote: ["footnote", "footnotes"]
         }
     }
 
@@ -472,16 +490,49 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Where the writing is, which decides what can be kept there.
+enum WritingPlace {
+    /// A doc of your own.
+    case note
+    /// A group's doc.
+    case group
+    /// A shared doc, the journal, a doc inside another page, or a Markdown file in Drive.
+    case doc
+    /// A plain text file in Drive, which keeps only what reads as plain text.
+    case plainFile
+
+    /// The Insert list, the same from + and from "/".
+    func insert(synced: Bool) -> [WritingSlashCommand] {
+        if self == .plainFile { return [] }
+        var all: [WritingSlashCommand] = [.photo, .task, .callout, .quote, .codeBlock, .table, .synced, .footnote, .divider]
+        if self != .note { all.removeAll { $0 == .photo } }
+        if !synced { all.removeAll { $0 == .synced } }
+        return all
+    }
+
+    func slash(_ query: String, synced: Bool) -> [WritingSlashCommand] {
+        let insert = insert(synced: synced)
+        let words = query.trimmingCharacters(in: .whitespaces).drop { $0 == "/" }
+        if words.isEmpty, self != .plainFile { return insert }
+        var all = self == .plainFile ? [.bullet, .numbered] : self == .note ? WritingSlashCommand.allCases : WritingBar.commands
+        if synced, self != .note { all.append(.synced) }
+        if self == .note { all.removeAll { $0 == .synced } }
+        return WritingSlashCommand.matching(query, in: all)
+    }
+}
+
 /// Compact inline `/` slash-command picker shown above the bottom bar while typing `/` in the doc.
 struct WritingSlashBar: View {
     let query: String
-    var commands = WritingSlashCommand.allCases
+    var place = WritingPlace.doc
+    var synced = false
     let onSelect: (WritingSlashCommand) -> Void
     let onDismiss: () -> Void
 
     var body: some View {
         let theme = Theme.current
-        let matches = WritingSlashCommand.matching(query, in: commands)
+        // A bare "/" is the same list as +. Typed words find headings and lists too.
+        let matches = place.slash(query, synced: synced)
         VStack(alignment: .leading, spacing: Space.s2) {
             HStack(spacing: Space.s2) {
                 Text(query.isEmpty ? "Insert block" : "Matching /\(query)")
@@ -534,69 +585,5 @@ struct WritingSlashBar: View {
         .background(theme.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
         .padding(.horizontal, Space.s3)
-    }
-}
-
-/// Compact command sheet so all block types, callouts, and links are reachable without horizontal scrolling.
-struct WritingCommandSheet: View {
-    var commands = WritingSlashCommand.allCases
-    let onSelect: (WritingSlashCommand) -> Void
-
-    @State private var query = ""
-    @Environment(\.dismiss) private var dismiss
-
-    private var matches: [WritingSlashCommand] {
-        WritingSlashCommand.matching(query, in: commands)
-    }
-
-    var body: some View {
-        let theme = Theme.current
-        NavigationStack {
-            VStack(spacing: 0) {
-                SearchBox("Filter commands", text: $query)
-                    .padding([.horizontal, .top], Space.s4)
-                if matches.isEmpty {
-                    ReaderMessage(systemImage: "magnifyingglass", title: "No matching commands")
-                } else {
-                    List(matches) { command in
-                        Button {
-                            dismiss()
-                            onSelect(command)
-                        } label: {
-                            HStack(spacing: Space.s3) {
-                                Image(systemName: command.systemImage)
-                                    .font(Typeface.callout.weight(.semibold))
-                                    .foregroundStyle(theme.accent.color)
-                                    .fixedIcon()
-                                    .frame(width: Space.s6, height: Space.s6)
-                                    .background(theme.highlight.color, in: RoundedRectangle(cornerRadius: Radius.sm))
-                                VStack(alignment: .leading, spacing: Space.s1) {
-                                    Text(command.title)
-                                        .font(Typeface.callout.weight(.medium))
-                                        .foregroundStyle(theme.textPrimary.color)
-                                    Text(command.subtitle)
-                                        .font(Typeface.caption)
-                                        .foregroundStyle(theme.textSecondary.color)
-                                }
-                                Spacer(minLength: 0)
-                                Text(command.slashToken)
-                                    .font(Typeface.micro)
-                                    .foregroundStyle(theme.textSecondary.color)
-                                    .padding(.horizontal, Space.s2)
-                                    .padding(.vertical, Space.s1)
-                                    .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
-                            }
-                        }
-                        .glassGroupRow(GlassGroupPosition(command, in: matches))
-                    }
-                    .contentMargins(.top, Space.s4, for: .scrollContent)
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                }
-            }
-            .background(Backdrop())
-            .sheetHeader("Insert", close: "Cancel", onClose: { dismiss() })
-        }
-        .halfSheet()
     }
 }

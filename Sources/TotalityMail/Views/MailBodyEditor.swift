@@ -6,6 +6,10 @@ import TotalityUI
 enum MailStyle: String, CaseIterable {
     case bold, italic, bullets, checklist, link, quote
 
+    var name: String {
+        self == .bullets ? "Bulleted list" : rawValue.capitalized
+    }
+
     var symbol: String {
         switch self {
         case .bold: "bold"
@@ -99,26 +103,28 @@ struct MailBodyEditor: View {
 struct MailFormatBar<Extras: View>: View {
     let editor: MailTextCoordinator
     @Binding var preview: Bool
-    let extras: () -> Extras
+    /// The attachments and draft options, under Insert.
+    @ViewBuilder let extras: () -> Extras
     @State private var pending: MailStyle?
     @State private var words = ""
     @State private var address = ""
     @State private var asking = false
 
     var body: some View {
-        HStack(spacing: 0) {
-            extras().frame(maxWidth: .infinity)
-
-            tool(preview ? "Edit message" : "Preview formatting", "textformat") {
+        WritingRow(tools: MailStyle.allCases.map { style in
+            WritingRowTool(style.name, style.symbol) { start(style) }
+        }) {
+            extras()
+        } formatting: {
+            Button(preview ? "Edit message" : "Preview formatting", systemImage: "textformat") {
                 if preview { editor.view?.becomeFirstResponder() }
                 else { editor.view?.resignFirstResponder() }
                 preview.toggle()
             }
-            editingTools
+            Button("Undo", systemImage: "arrow.uturn.backward") { preview = false; editor.view?.undoManager?.undo() }
+            Button("Redo", systemImage: "arrow.uturn.forward") { preview = false; editor.view?.undoManager?.redo() }
         }
-        .padding(.horizontal, Space.s2)
-        .neumorphic(.raised, in: Capsule())
-        .alert(pending?.rawValue.capitalized ?? "Format", isPresented: $asking) {
+        .alert(pending?.name ?? "Format", isPresented: $asking) {
             TextField("Text", text: $words)
             if pending == .link {
                 TextField("Web address", text: $address)
@@ -132,26 +138,13 @@ struct MailFormatBar<Extras: View>: View {
         }
     }
 
-    @ViewBuilder private var editingTools: some View {
-        ForEach(MailStyle.allCases, id: \.rawValue) { style in
-            tool(style.rawValue.capitalized, style.symbol) {
-                preview = false
-                words = editor.selection
-                address = ""
-                pending = style
-                if words.isEmpty || style == .link { asking = true }
-                else { editor.apply(style, words: words) }
-            }
-        }
-    }
-
-    private func tool(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(Typeface.body)
-                .frame(maxWidth: .infinity, minHeight: Space.s7)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(SoftPress()).accessibilityLabel(title)
+    private func start(_ style: MailStyle) {
+        preview = false
+        words = editor.selection
+        address = ""
+        pending = style
+        if words.isEmpty || style == .link { asking = true }
+        else { editor.apply(style, words: words) }
     }
 }
 

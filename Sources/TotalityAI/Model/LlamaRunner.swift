@@ -148,6 +148,8 @@ public actor LlamaRunner {
         let loadedModel = try await ensureModel(for: file)
         try Task.checkCancellation()
         let cancelFlag = LlamaCancellation()
+        // A plan is read only once it's whole.
+        let onText = grammar == nil ? AskStream.raw : nil
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -164,6 +166,7 @@ public actor LlamaRunner {
                                 maxTokens: maxTokens,
                                 preservePlayback: preservePlayback,
                                 grammar: grammar,
+                                onText: onText,
                                 cancellation: cancelFlag
                             )
                         }
@@ -223,6 +226,7 @@ public actor LlamaRunner {
         maxTokens: Int,
         preservePlayback: Bool,
         grammar: String?,
+        onText: (@Sendable (String) -> Void)?,
         cancellation: LlamaCancellation
     ) throws -> String {
         if cancellation.isCancelled { throw CancellationError() }
@@ -340,6 +344,8 @@ public actor LlamaRunner {
                stopMarkers.contains(where: { text.hasSuffix($0) }) {
                 break
             }
+            // Half a letter waits for its other half.
+            if let onText, let text = String(bytes: outputBytes, encoding: .utf8) { onText(text) }
 
             let status = withUnsafeMutablePointer(to: &token) { ptr in
                 let batch = llama_batch_get_one(ptr, 1)

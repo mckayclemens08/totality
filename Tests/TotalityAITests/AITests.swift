@@ -27,7 +27,7 @@ final class AIMemoryStore: BlobStore, @unchecked Sendable {
 }
 
 @MainActor
-private final class FakeAIBridge: AISourceBridge {
+final class FakeAIBridge: AISourceBridge {
     var itemsByModule: [ModuleID: [AIContextItem]] = [:]
     var sensitiveSourceByItem: [String: AISensitiveSource] = [:]
     var mailOriginsByTask: [String: Set<TaskMailOrigin>] = [:]
@@ -1298,7 +1298,8 @@ struct AIPlanTests {
     func failedReversalNamesOnlyTheRemainingChange(_ rollback: Bool) async throws {
         let (model, bridge) = try await makeModel([Self.move, Self.task])
         bridge.failedUndo = Self.move.id
-        if rollback { bridge.failingKind = .createTask }
+        // Taken back by access going part way through, or by Undo.
+        if rollback { bridge.beforeExecution = { await model.setAccessMode(.tasks, to: .off) } }
         await model.ask("Move my 3pm to tomorrow and add a task to send the slides")
         let card = try #require(model.messages.last)
         await model.approvePlan(messageID: card.id)
@@ -1429,17 +1430,118 @@ struct AIPlanTests {
         #expect(model.messages.first { $0.id == id }?.plan?.status == .applied)
     }
 
-    @Test func aFailingStepPutsTheOthersBack() async throws {
+    @Test func aFailingStepLeavesTheOthersDoneAndCanBeTriedAgain() async throws {
         let (model, bridge) = try await makeModel([Self.task, Self.move, Self.send])
         bridge.failingKind = .moveCalendarEvent
         await model.ask("Add a task, move my 3pm and tell Jules")
         let id = try #require(model.messages.last?.id)
         await model.approvePlan(messageID: id)
+        var plan = try #require(model.messages.first { $0.id == id }?.plan)
+        #expect(plan.status == .applied)
+        #expect(plan.failed?.map(\.stepID) == [Self.move.id])
+        #expect(plan.receipt?.contains("1 change applied.") == true)
+        #expect(plan.receipt?.contains(Self.move.body) == true)
+        #expect(bridge.undoneActions.isEmpty)
+        let entries = try await model.activityPage().entries
+        #expect(entries.first { $0.id == Self.move.id }?.result == "Not applied")
+
+        bridge.failingKind = nil
+        await model.approvePlan(messageID: id)
+        await model.approvePlan(messageID: id)
+        // Only the failed one ran again, and once.
+        #expect(bridge.executedActions.map(\.0.kind) == [.createTask, .moveCalendarEvent])
+        plan = try #require(model.messages.first { $0.id == id }?.plan)
+        #expect(plan.failed == nil && plan.applied.count == 2)
+        await model.undoPlan(messageID: id)
+        #expect(bridge.undoneActions.map(\.kind) == [.moveCalendarEvent, .createTask])
+    }
+
+    @Test func nothingDoneSaysSoAndATryAfterAccessIsGoneDoesNothing() async throws {
+        let (model, bridge) = try await makeModel([Self.task, Self.move])
+        bridge.executionError = .unreadable
+        await model.ask("Add a task and move my 3pm")
+        let id = try #require(model.messages.last?.id)
+        await model.approvePlan(messageID: id)
         let plan = try #require(model.messages.first { $0.id == id }?.plan)
-        #expect(plan.status == .failed)
+        #expect(plan.status == .failed && plan.failed?.count == 2)
         #expect(plan.receipt?.hasPrefix("Nothing was changed.") == true)
-        #expect(plan.followUps.isEmpty)
-        #expect(bridge.undoneActions.map(\.kind) == [.createTask])
+        bridge.executionError = nil
+        await model.setAccessMode(.tasks, to: .off)
+        await model.approvePlan(messageID: id)
+        // The two that failed, and nothing after access went.
+        #expect(bridge.executedActions.count == 2)
+    }
+
+    @Test func tryAgainAfterUndoRanOutLeavesTheEarlierChange() async throws {
+        let clock = TestClock()
+        let (model, bridge) = try await makeModel([Self.task, Self.move], clock: clock)
+        bridge.failingKind = .moveCalendarEvent
+        await model.ask("Add a task and move my 3pm")
+        let id = try #require(model.messages.last?.id)
+        await model.approvePlan(messageID: id)
+        clock.advance(AIPlan.undoWindow + 2)
+        await model.finishUndoWindow(messageID: id)
+        bridge.failingKind = nil
+        await model.approvePlan(messageID: id)
+        await model.undoPlan(messageID: id)
+        #expect(bridge.undoneActions.map(\.kind) == [.moveCalendarEvent])
+        #expect(model.messages.first { $0.id == id }?.plan?.receipt == "Undone. Earlier changes stay.")
+    }
+
+    @Test func aSendThatFailedSaysSoOnItsCardAndSentOnlyAfterTheModuleTookIt() async throws {
+        let (model, bridge) = try await makeModel([Self.send])
+        bridge.executionError = .failed("Messages couldn’t send it.")
+        await model.ask("Tell Jules")
+        let id = try #require(model.messages.last?.id)
+        await model.approve(messageID: id)
+        var card = try #require(model.messages.last?.proposal)
+        #expect(card.failure == "Messages couldn’t send it." && card.outcome == nil)
+        #expect(card.status == .pending && bridge.executedActions.count == 1)
+        bridge.executionError = nil
+        async let first: Void = model.approve(messageID: id)
+        async let second: Void = model.approve(messageID: id)
+        _ = await (first, second)
+        #expect(bridge.executedActions.count == 2)
+        card = try #require(model.messages.last?.proposal)
+        #expect(card.failure == nil && card.outcome != nil)
+    }
+
+    @Test(arguments: AIProposedActionKind.allCases)
+    func whatReachesOthersIsNeverPartOfDoAll(_ kind: AIProposedActionKind) {
+        let reaches: Set<AIProposedActionKind> = [.replyEmail, .newEmail, .sendMessage, .draftPost, .replyPost, .deleteCalendarEvent,
+                                                  .shareDoc, .sendPhotos, .callPerson]
+        if reaches.contains(kind) { #expect(!kind.isReversible && kind.isOutward && !kind.approveLabel.isEmpty) }
+        let action = AIProposedAction(kind: kind, module: kind.module, title: "Do it?", body: "Body")
+        if !kind.isReversible { #expect(!AIPlan(steps: [action], followUps: []).isValid) }
+    }
+
+    @Test func aCardNamesWhoItReachesAndSaysWhenGuestsWontBeTold() {
+        #expect(Self.send.heading == "Message to Jules Reyes")
+        let delete = AIProposedAction(kind: .deleteCalendarEvent, module: .calendar, title: "Delete this event?", body: "Dinner",
+                                      metadata: ["itemID": "a", "guests": "1"])
+        #expect(delete.heading == "Delete this event")
+        #expect(delete.consequence?.hasPrefix("Guests won't be told.") == true)
+        var alone = delete
+        alone.metadata["guests"] = nil
+        #expect(alone.consequence?.contains("Guests") == false)
+    }
+
+    /// Ask's activity and memory can hold what it read from Apple Health, so they stay on the phone.
+    @Test func noAIRecordEntersSync() throws {
+        let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let folder = root.appending(path: "Sources/TotalityAI")
+        let files = try #require(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil))
+        var checked = 0
+        for case let file as URL in files where file.pathExtension == "swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            #expect(!text.contains("import Supabase") && !text.contains("BlobSync") && !text.contains("SyncSource"), "\(file.lastPathComponent)")
+            checked += 1
+        }
+        #expect(checked > 10)
+        // The app hands Ask's store to the key area and to Ask, and to nothing that uploads.
+        let setup = try String(contentsOf: root.appending(path: "App/Totality/ContentSetup.swift"), encoding: .utf8)
+        let uses = setup.split(separator: "\n").filter { $0.contains("stores.ai") }
+        #expect(uses.count == 2 && uses.allSatisfy { $0.contains("SealedArea(") || $0.contains("AIVault(") })
     }
 
     @Test func stepsWithoutActAccessAreLeftOut() async throws {

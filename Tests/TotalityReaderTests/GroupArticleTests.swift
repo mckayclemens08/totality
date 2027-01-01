@@ -32,6 +32,17 @@ struct GroupArticleTests {
         #expect(item.article == published)
     }
 
+    @Test func aTitleEditedInPreviewIsTheDrafts() async throws {
+        let reader = try await reader()
+        let article = DocArticle(title: "Old name", body: "Words.", group: group)
+        let copy = DocArticleCopy()
+        await copy.retitle("New name", in: reader)
+        try await copy.save(article.draft, of: article, in: reader)
+        #expect(reader.items.map(\.title) == ["New name"])
+        await copy.retitle("Newer name", in: reader)
+        #expect(reader.items.map(\.title) == ["Newer name"])
+    }
+
     @Test func whatIsAboutToHappenIsSaidInFull() {
         let words = ArticlePublishingView.consequence(as: "Trail Crew")
         #expect(words.contains("isn’t encrypted") && words.contains("your username") && words.contains("Trail Crew"))

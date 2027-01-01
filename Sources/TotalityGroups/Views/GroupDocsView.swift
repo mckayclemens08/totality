@@ -262,7 +262,7 @@ struct GroupDocsView: View {
         }) {
             if let source = model.readerAttachments {
                 // It carries on in the Docs page, where its progress shows.
-                ReaderFileSheet("Add from Reader", action: "Add", source: source, onPickFolder: { place in
+                ReaderFileSheet("From Reader", action: "Add", source: source, onPickFolder: { place in
                     await choose({ try await GroupFolder.reading(place, from: source) }, then: { folderToAsk = $0 })
                 }, asksAboutWriting: true) { item in
                     // Your own writing asks first: a doc to edit together, or a PDF.
@@ -519,15 +519,26 @@ struct GroupDocsView: View {
             return
         }
         // Asked for from one file, so only that one.
-        let place = place(of: row)
-        plan.changed = plan.changed.filter { $0.place == place }
-        plan.gone = plan.gone.filter { $0.place == place }
-        plan.new = []
+        plan = plan.only(place(of: row))
         if plan.isUpToDate {
             updates.notice = "Up to date"
         } else {
             present(.init(doc: row.doc, title: GroupDocLook.row(row).title, kind: .update(plan)), fromOpen: fromOpen)
         }
+    }
+
+    /// What's newer in the original of the file that's open, for the person who added it and nobody else.
+    private func newerFile(_ opened: OpenedGroupDoc) -> (row: GroupDocRowItem, plan: GroupRefresh)? {
+        guard let row = listedRows.first(where: { $0.id == opened.id }), row.accessLevel >= 50,
+              let plan = updates.plans[opened.doc.room]?.only(place(of: row)), !plan.changed.isEmpty else { return nil }
+        return (row, plan)
+    }
+
+    /// A single file is looked at when its page opens. A folder's files were looked at with the folder.
+    private func lookQuietly(_ opened: OpenedGroupDoc) async {
+        guard opened.doc.docKind == .reader, opened.file == nil, updates.remembered.contains(opened.doc.room),
+              opened.accessLevel >= 50 else { return }
+        updates.plans[opened.doc.room] = await model.originalChanges(opened.doc.room, in: group)
     }
 
     /// Which docs have an original kept, and what's newer in the folder that's open.
@@ -932,6 +943,13 @@ struct GroupDocsView: View {
                     }
                 }
             }
+            .safeAreaInset(edge: .top) {
+                if removedBy == nil, let newer = newerFile(opened) {
+                    GroupNewerCard(plan: newer.plan) { Task { await check(newer.row, fromOpen: true) } }
+                        .padding(.horizontal, Space.s4)
+                }
+            }
+            .task(id: opened.id) { await lookQuietly(opened) }
             .safeAreaInset(edge: .bottom) {
                 // A database keeps "Who can open it" in More, clear of its comment field.
                 if (fills || opened.doc.docKind != .reader), opened.doc.docKind != .database, removedBy == nil, model.canManageAccess(of: opened.doc, in: model.group(group.room) ?? group, accessLevel: opened.accessLevel) {

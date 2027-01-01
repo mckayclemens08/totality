@@ -131,6 +131,14 @@ public enum AIAnswerCleaner {
     private static let narration = try! NSRegularExpression(pattern:
         #"(?i)^\s*[-•]?\s*(the user (is asking|has asked|has requested|has provided|wants|requested|asked)[^.:\n]*[.:]\s*|sure,? here(’|')s (a|the) summary[^:\n]*:\s*|the summary would (typically )?be[^.:\n]*[.:]\s*|a summary would be:?\s*)"#)
 
+    private static let narrationStart = try! NSRegularExpression(pattern:
+        #"(?i)^\s*[-•]?\s*(the user |sure,? here|the summary would|a summary would)"#)
+
+    /// Whether a line starting like this may still be cut once it's finished.
+    static func mayNarrate(_ line: String) -> Bool {
+        narrationStart.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)) != nil
+    }
+
     private static func stripNarration(_ line: String) -> String? {
         var current = line
         // Strip repeated narration openers at the start of the line.

@@ -18,6 +18,9 @@ public struct AIHomeView: View {
     @State private var conversation = UUID()
     @FocusState private var isTyping: Bool
     @State private var prompt = ""
+    /// Send empties the field, which isn't the person changing their mind.
+    @State private var justSent = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showingAccess = false
     @State private var grantingRead = false
     @State private var showingActivity = false
@@ -58,6 +61,13 @@ public struct AIHomeView: View {
         return model.messages.filter { $0.conversationID == scopedConversation }
     }
 
+    /// The answer being written in this conversation.
+    private var writing: AIMessage? {
+        guard let partial = model.partial,
+              scopedConversation == nil || partial.conversationID == scopedConversation else { return nil }
+        return partial
+    }
+
     public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -85,7 +95,7 @@ public struct AIHomeView: View {
                                             emptyGrantState
                                         }
                                     }
-                                    ForEach(visibleMessages) { message in
+                                    ForEach(visibleMessages + (writing.map { [$0] } ?? [])) { message in
                                         messageRow(message)
                                             .id(message.id)
                                     }
@@ -173,6 +183,20 @@ public struct AIHomeView: View {
                                 proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
                             }
                         }
+                        // Words arrive a sentence at a time with no motion, and only someone at the end follows them.
+                        .onChange(of: writing?.text) {
+                            if atBottom, startedAtBottom, writing != nil {
+                                proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
+                            }
+                        }
+                        // VoiceOver hears each new sentence once, the last ones when the answer is in.
+                        .onChange(of: writing) { old, new in
+                            let finished = old.flatMap { old in visibleMessages.last { $0.id == old.id } }
+                            guard let text = (new ?? finished)?.text else { return }
+                            let heard = old?.text ?? ""
+                            guard text.hasPrefix(heard), text.count > heard.count else { return }
+                            AccessibilityNotification.Announcement(String(text.dropFirst(heard.count))).post()
+                        }
                         .onChange(of: model.phase) {
                             if !startedAtBottom, model.phase == .ready, !visibleMessages.isEmpty {
                                 startedAtBottom = true
@@ -208,7 +232,19 @@ public struct AIHomeView: View {
             .sheet(isPresented: Binding(get: { reviewingSearch != nil }, set: { if !$0 { reviewingSearch = nil } })) {
                 if let id = reviewingSearch { searchSheet(messageID: id) }
             }
-            .onDisappear { dictation.stop() }
+            .onDisappear {
+                dictation.stop()
+                model.dropDraft()
+            }
+            // About one item nothing is started early: reading it may use up one-time access.
+            .onChange(of: prompt) { _, words in
+                defer { justSent = false }
+                if justSent, words.isEmpty { return }
+                if initialAbout == nil, scenePhase == .active { model.draftChanged(words) }
+            }
+            .onChange(of: scenePhase) { _, scene in
+                if scene != .active { model.dropDraft() }
+            }
             .onChange(of: model.requestedReminder, initial: true) {
                 // A reply alert lands where everything planned is listed: Tasks' Upcoming.
                 if scopedConversation == nil, let id = model.requestedFollowUp, let showUpcoming = model.onShowUpcoming {
@@ -431,29 +467,34 @@ public struct AIHomeView: View {
         let theme = Theme.current
         let isEditing = editingProposalID == messageID
         let moduleName = model.grants[proposal.module]?.name ?? proposal.module.rawValue.capitalized
-        let label = Text("Proposed · \(moduleName)")
+        let label = Text(proposal.heading)
             .font(Typeface.tileLabel)
-            .tracking(Typeface.tileLabelTracking)
-            .textCase(.uppercase)
             .foregroundStyle(theme.textSecondary.color)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
         return VStack(alignment: .leading, spacing: Space.s2) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Space.s2) {
-                    label.fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 0)
-                    GlassChip(statusBadge(proposal.status))
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    label
-                    GlassChip(statusBadge(proposal.status), wraps: true)
+            if proposal.status == .pending {
+                label
+            } else {
+                let badge = proposal.outcome ?? statusBadge(proposal.status)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.s2) {
+                        label.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 0)
+                        GlassChip(badge)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        label
+                        GlassChip(badge, wraps: true)
+                    }
                 }
             }
             if isEditing {
                 WritingBox("Edit proposal", text: $editedBody, height: Space.s8 + Space.s6)
                 PlainEditorBar(text: $editedBody, mentions: false)
-            } else {
-                Text(proposal.kind == .callPerson ? "Call \(proposal.recipientOrTarget ?? "")" : proposal.body)
+            } else if proposal.kind != .callPerson, proposal.kind != .sendPhotos {
+                Text(proposal.body)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -472,42 +513,31 @@ public struct AIHomeView: View {
             if proposal.kind == .sendPhotos, model.grantedReadModules.contains(.photos) {
                 photoPicks(messageID: messageID, proposal: proposal)
             }
-            HStack(spacing: Space.s2) {
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    if proposal.kind != .callPerson { Text(proposal.title) }
-                    if proposal.kind == .replyPost { Text("Not a new post") }
-                    if let mailbox = proposal.metadata["mailbox"] {
-                        Text("From \(mailbox)")
-                    }
-                    if proposal.kind == .scheduleReview, let subject = proposal.metadata["subject"] {
-                        Text(subject)
-                    }
-                    if proposal.kind == .replyEmail || proposal.kind == .newEmail {
-                        let subject = proposal.metadata["subject"] ?? proposal.subtitle ?? "Reply"
-                        Text("To \(proposal.recipientEmail) · \(subject)")
-                    } else if proposal.kind == .callPerson {
-                        Text([proposal.body, proposal.subtitle].compactMap { $0 }.joined(separator: " · "))
-                    } else if let recipient = proposal.recipientOrTarget, recipient != moduleName {
-                        Text("To \(recipient)" + (proposal.subtitle.map { " · \($0)" } ?? ""))
-                    } else if let subtitle = proposal.subtitle {
-                        Text(subtitle)
-                    }
+            VStack(alignment: .leading, spacing: Space.s1) {
+                if proposal.kind == .replyPost { Text("Not a new post") }
+                if let mailbox = proposal.metadata["mailbox"] {
+                    Text("From \(mailbox)")
                 }
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if proposal.status == .pending, proposal.kind.isEditable {
-                    HeaderPill(isEditing ? "Cancel edit" : "Edit") {
-                        if isEditing {
-                            editingProposalID = nil
-                        } else {
-                            editedBody = proposal.body
-                            editingProposalID = messageID
-                        }
-                    }
+                if proposal.kind == .scheduleReview, let subject = proposal.metadata["subject"] {
+                    Text(subject)
                 }
+                if proposal.kind == .replyEmail || proposal.kind == .newEmail {
+                    let subject = proposal.metadata["subject"] ?? proposal.subtitle ?? "Reply"
+                    Text("To \(proposal.recipientEmail) · \(subject)")
+                } else if proposal.kind == .callPerson {
+                    Text([proposal.body, proposal.subtitle].compactMap { $0 }.joined(separator: " · "))
+                } else if [.sendMessage, .sendPhotos, .replyPost, .shareDoc].contains(proposal.kind) {
+                    if let subtitle = proposal.subtitle { Text(subtitle) }
+                } else if let recipient = proposal.recipientOrTarget, recipient != moduleName {
+                    Text("To \(recipient)" + (proposal.subtitle.map { " · \($0)" } ?? ""))
+                } else if let subtitle = proposal.subtitle {
+                    Text(subtitle)
+                }
+                if let overlap = model.overlapNote(for: proposal) { Text(overlap) }
             }
+            .font(Typeface.caption)
+            .foregroundStyle(theme.textSecondary.color)
+            .fixedSize(horizontal: false, vertical: true)
             if let reason = proposal.reason {
                 Text(reason)
                     .font(Typeface.caption)
@@ -520,12 +550,18 @@ public struct AIHomeView: View {
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let failure = proposal.failure {
+                Label(failure, systemImage: "exclamationmark.triangle")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if proposal.status == .pending {
-                let actions = dynamicTypeSize.isAccessibilitySize || proposal.kind.requiresExplicitSendWarning
+                let actions = dynamicTypeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(spacing: Space.s2))
                     : AnyLayout(HStackLayout(spacing: Space.s2))
                 actions {
-                    HeaderPill(proposal.kind.approveLabel, isProminent: true, expands: true) {
+                    HeaderPill(proposal.failure == nil ? proposal.kind.approveLabel : "Try again", isProminent: true, expands: true) {
                         let overrideBody = isEditing ? editedBody : nil
                         editingProposalID = nil
                         Task {
@@ -533,10 +569,22 @@ public struct AIHomeView: View {
                             await model.approve(messageID: messageID, editedBody: overrideBody)
                         }
                     }
-                    HeaderPill("Decline", expands: true) {
+                    if proposal.kind.isEditable {
+                        HeaderPill(isEditing ? "Cancel" : "Edit", expands: true) {
+                            if isEditing {
+                                editingProposalID = nil
+                            } else {
+                                editedBody = proposal.body
+                                editingProposalID = messageID
+                            }
+                        }
+                        .accessibilityLabel(isEditing ? "Cancel edit" : "Edit")
+                    }
+                    HeaderPill("No", expands: true) {
                         editingProposalID = nil
                         Task { await model.decline(messageID: messageID) }
                     }
+                    .accessibilityLabel("No, don’t do it")
                 }
             }
         }
@@ -576,14 +624,15 @@ public struct AIHomeView: View {
                     .textCase(.uppercase)
                     .foregroundStyle(theme.textSecondary.color)
                 Spacer(minLength: 0)
-                GlassChip(planBadge(plan.status))
+                GlassChip(plan.status == .applied && plan.failed?.isEmpty == false ? "Partly done" : planBadge(plan.status))
             }
             ForEach(plan.steps) { step in
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text("\(model.grants[step.module]?.name ?? step.module.rawValue.capitalized) · \(step.body)")
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
-                    if let detail = step.subtitle {
+                    ForEach([step.subtitle, plan.status == .pending ? model.overlapNote(for: step) : nil,
+                             plan.status == .pending ? step.consequence : nil].compactMap { $0 }, id: \.self) { detail in
                         Text(detail)
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
@@ -615,16 +664,16 @@ public struct AIHomeView: View {
                 let actions = dynamicTypeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(spacing: Space.s2)) : AnyLayout(HStackLayout(spacing: Space.s2))
                 actions {
-                    HeaderPill("Approve reversible steps", isProminent: true, expands: true) {
+                    HeaderPill(plan.steps.count == 1 ? "Do it" : "Do all \(plan.steps.count)", isProminent: true, expands: true) {
                         Task {
                             guard canUse() else { return }
                             await model.approvePlan(messageID: messageID)
                         }
                     }
-                    HeaderPill("Decline", expands: true) { Task { await model.declinePlan(messageID: messageID) } }
+                    HeaderPill("No", expands: true) { Task { await model.declinePlan(messageID: messageID) } }
                 }
             case .applied:
-                if let until = plan.undoUntil {
+                if let until = plan.undoUntil, plan.canUndo {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         let left = Int(until.timeIntervalSince(context.date).rounded(.up))
                         if left > 0 {
@@ -636,6 +685,14 @@ public struct AIHomeView: View {
                 }
             default:
                 EmptyView()
+            }
+            if plan.failed?.isEmpty == false, plan.status == .applied || plan.status == .failed {
+                HeaderPill("Try again", systemImage: "arrow.clockwise", expands: true) {
+                    Task {
+                        guard canUse() else { return }
+                        await model.approvePlan(messageID: messageID)
+                    }
+                }
             }
         }
         .padding(Space.s4)
@@ -1004,6 +1061,7 @@ public struct AIHomeView: View {
         let text = prompt
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if dictation.isListening { dictation.stop() }
+        justSent = true
         prompt = ""
         // The answer and its buttons need the room the keyboard takes.
         isTyping = false
