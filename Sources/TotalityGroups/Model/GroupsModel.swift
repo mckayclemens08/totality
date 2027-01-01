@@ -362,11 +362,25 @@ public final class GroupsModel {
         // Only over groups that have been read, or a failed load offline would empty the saved copy.
         didSet { if phase == .ready { updateSaved() } }
     }
-    public var docUploadState: [String: GroupDocUploadState] = [:]
+    public var docUploadState: [String: GroupDocUploadState] = [:] {
+        didSet { reportFileUploads() }
+    }
     /// A folder on its way into each group's Docs, by the group's room.
     var folderUploads: [String: GroupFolderUpload] = [:] {
-        didSet { Self.staysAwake(folderUploads.values.contains(where: \.isRunning)) }
+        // Not `oldValue`: holding it would copy every list of files each time one moves on.
+        didSet {
+            Self.staysAwake(folderUploads.values.contains(where: \.isRunning))
+            reportFolderUploads()
+        }
     }
+    /// Where an upload shows once its group is left.
+    @ObservationIgnored var jobs = ProgressJobs.shared
+    /// What the progress box was last told, by group room.
+    @ObservationIgnored var folderReports: [String: FolderReport] = [:]
+    @ObservationIgnored var fileReports: [String: FileReport] = [:]
+    /// Set at sign-out, so nothing late reaches the next account's progress box.
+    @ObservationIgnored var reportsStopped = false
+    @ObservationIgnored var cancellingFromBox = false
     /// Rows read so far while a group's docs load for the first time. Only for show: the rest may still come.
     var docsArriving: [String: [GroupDocRowItem]] = [:]
     /// What `docChanges` was when the row shown for each doc was read. Nil when it isn't shown or must be read again.

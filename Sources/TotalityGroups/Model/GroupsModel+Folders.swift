@@ -43,7 +43,8 @@ struct GroupFolder: Identifiable, Sendable {
     var source: ReaderPlace?
 
     /// Everything in a folder of the Reader or Google Drive, folders inside it included.
-    static func reading(_ place: ReaderPlace, from source: any ReaderAttachmentSource) async throws -> GroupFolder {
+    static func reading(_ place: ReaderPlace, from source: any ReaderAttachmentSource,
+                        found: (@MainActor (Int) -> Void)? = nil) async throws -> GroupFolder {
         let chosen = place
         var files: [File] = [], left = [(place, [place.title])], seen = Set<String>(), taken = Set<UUID>()
         while !left.isEmpty {
@@ -57,6 +58,7 @@ struct GroupFolder: Identifiable, Sendable {
                 File(item: item, name: item.filename, folder: path) { try await source.copy(item) }
             }
             left += page.folders.map { ($0, path + [$0.title]) }
+            if !left.isEmpty { await found?(files.count) }
         }
         guard !files.isEmpty else { throw Problem.empty }
         return GroupFolder(name: place.title, files: files, source: chosen)
@@ -308,12 +310,15 @@ extension GroupsModel {
             notice = "Another file is still uploading. Try again when it’s done."
             return
         }
-        folderUploads[group.room]?.left.append(contentsOf: now.unreadFiles)
-        folderUploads[group.room]?.unreadFiles = []
-        folderUploads[group.room]?.unread = []
-        folderUploads[group.room]?.problem = nil
-        folderUploads[group.room]?.isPaused = false
-        folderUploads[group.room]?.isActive = true
+        // Set in one go, so nothing sees it half changed.
+        var next = now
+        next.left.append(contentsOf: now.unreadFiles)
+        next.unreadFiles = []
+        next.unread = []
+        next.problem = nil
+        next.isPaused = false
+        next.isActive = true
+        folderUploads[group.room] = next
         #if DEBUG
         if debugDocs { return }
         #endif

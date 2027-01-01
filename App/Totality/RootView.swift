@@ -1486,6 +1486,8 @@ struct RootView: View {
 
     private func openFinished(_ job: ProgressJob) {
         if job.module == .messages, let room = job.item { messages.requestedChat = room }
+        // The group's folder, or the group when there's no doc to go to.
+        if job.module == .groups, let room = job.item { return openRoom(room, .group) }
         openFromMiniPlayer(job.module)
     }
 

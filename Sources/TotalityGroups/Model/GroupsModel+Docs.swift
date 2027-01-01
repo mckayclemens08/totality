@@ -1985,6 +1985,7 @@ extension GroupsModel {
                 return nil
             }
             if case .uploading(let currentID, _, _) = docUploadState[shown.room], currentID == uploadID {
+                finishFileReport(shown.room, doc: room)
                 docUploadState[shown.room] = nil
             }
             docUploadTasks[shown.room] = nil

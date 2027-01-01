@@ -11,6 +11,7 @@ public struct ReaderFileSheet: View {
     private let fits: @MainActor (ReaderAttachment) -> Bool
     private let onPick: @MainActor (ReaderAttachment) async throws -> Void
     private let onPickFolder: (@MainActor (ReaderPlace) async -> String?)?
+    private let foundSoFar: Int?
     /// Your own writing opens a question of how to add it, so its row leads on instead of adding.
     private let asksAboutWriting: Bool
     @Environment(\.dismiss) private var dismiss
@@ -23,7 +24,7 @@ public struct ReaderFileSheet: View {
     public init(
         _ title: String, action: String, source: (any ReaderAttachmentSource)?, tooLarge: String = "",
         fits: @escaping @MainActor (ReaderAttachment) -> Bool = { _ in true },
-        onPickFolder: (@MainActor (ReaderPlace) async -> String?)? = nil, asksAboutWriting: Bool = false,
+        onPickFolder: (@MainActor (ReaderPlace) async -> String?)? = nil, asksAboutWriting: Bool = false, foundSoFar: Int? = nil,
         onPick: @escaping @MainActor (ReaderAttachment) async throws -> Void
     ) {
         self.title = title
@@ -33,6 +34,7 @@ public struct ReaderFileSheet: View {
         self.fits = fits
         self.onPick = onPick
         self.onPickFolder = onPickFolder
+        self.foundSoFar = foundSoFar
         self.asksAboutWriting = asksAboutWriting
     }
 
@@ -104,7 +106,15 @@ public struct ReaderFileSheet: View {
 
     @ViewBuilder private func folderButton(_ place: ReaderPlace) -> some View {
         if picking.folder == place {
-            ProgressView().accessibilityLabel("Reading the folder")
+            HStack(spacing: Space.s2) {
+                // Only what's been found: how many there are isn't known until it's all read.
+                if let foundSoFar {
+                    Text("Found \(foundSoFar.formatted()) so far")
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                }
+                ProgressView().accessibilityLabel("Reading the folder")
+            }
         } else if onPickFolder != nil {
             HeaderPill("Add folder", isProminent: true) {
                 picking.problem = nil

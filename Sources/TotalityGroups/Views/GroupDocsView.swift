@@ -46,6 +46,8 @@ struct GroupDocsView: View {
     @State private var writingToAsk: ReaderAttachment?
     @State private var chosenWriting: ReaderAttachment?
     @State private var readingFolder = false
+    /// Files turned up in the folder being looked through.
+    @State private var foundSoFar: Int?
     @State private var pickingFromReader = false
     @State private var openedDoc: OpenedGroupDoc?
     @State private var openError: String?
@@ -263,8 +265,11 @@ struct GroupDocsView: View {
             if let source = model.readerAttachments {
                 // It carries on in the Docs page, where its progress shows.
                 ReaderFileSheet("From Reader", action: "Add", source: source, onPickFolder: { place in
-                    await choose({ try await GroupFolder.reading(place, from: source) }, then: { folderToAsk = $0 })
-                }, asksAboutWriting: true) { item in
+                    foundSoFar = nil
+                    defer { foundSoFar = nil }
+                    return await choose({ try await GroupFolder.reading(place, from: source) { foundSoFar = $0 } },
+                                        then: { folderToAsk = $0 })
+                }, asksAboutWriting: true, foundSoFar: foundSoFar) { item in
                     // Your own writing asks first: a doc to edit together, or a PDF.
                     if item.makesPDF { writingToAsk = item } else { model.startReaderUpload(item, source: source, in: group) }
                 }
