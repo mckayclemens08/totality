@@ -198,6 +198,17 @@ public struct HikeUnits: Sendable, Equatable {
         return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
     }
 
+    /// Hours and minutes for a big number whose label says "hours", like "6:33".
+    public static func hoursMinutes(_ seconds: TimeInterval) -> String {
+        let minutes = max(0, Int((seconds / 60).rounded()))
+        return String(format: "%d:%02d", minutes / 60, minutes % 60)
+    }
+
+    /// How far off a trail is, never "0.0 mi away": under a tenth of a mile it's nearby.
+    public func away(_ metres: Double) -> String {
+        metres < 160.9344 ? "Nearby" : distance(metres) + " away"
+    }
+
     /// A short length of time, like "1 h 58 min" or "42 min".
     public static func shortDuration(_ seconds: TimeInterval) -> String {
         let minutes = max(0, Int((seconds / 60).rounded()))

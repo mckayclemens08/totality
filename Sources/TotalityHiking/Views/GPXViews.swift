@@ -293,12 +293,12 @@ struct StatisticsView: View {
                     } else {
                         let t = stats.totals
                         SideBySide {
-                            StatBox(value: Self.figure(units.distance(t.metres)), label: units.metric ? "kilometers" : "miles")
+                            StatBox(value: Self.figure(units.monthlyDistance(t.metres, locale: .current)), label: units.metric ? "kilometers" : "miles")
                             StatBox(value: Self.figure(units.height(t.climb)), label: units.metric ? "meters up" : "feet up")
                         }
                         SideBySide {
                             StatBox(value: "\(t.hikes)", label: t.hikes == 1 ? "hike" : "hikes")
-                            StatBox(value: HikeUnits.shortDuration(t.seconds), label: "walking")
+                            StatBox(value: HikeUnits.hoursMinutes(t.seconds), label: "hours walking")
                         }
                         records(stats.bests)
                         Text("Average \(units.distance(t.averageMetres)) · \(units.height(t.averageClimb)) up · \(HikeUnits.shortDuration(t.averageSeconds))")

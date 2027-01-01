@@ -203,8 +203,8 @@ struct HikeDetailView: View {
                     HikeFacts(facts: [
                         .measure(units.distance(current.metres)),
                         .measure(units.climb(current.climb).replacingOccurrences(of: " climb", with: "")),
-                        HikeFacts.Fact(value: HikeUnits.shortDuration(current.seconds), label: "walking"),
-                        HikeFacts.Fact(value: units.pace(seconds: current.seconds, metres: current.metres), label: "pace"),
+                        HikeFacts.Fact(value: HikeUnits.hoursMinutes(current.seconds), label: "hours walking"),
+                        .measure(units.pace(seconds: current.seconds, metres: current.metres), label: units.metric ? "pace /km" : "pace /mi"),
                     ])
                     if model.onShare != nil || model.onHikesChanged != nil {
                         GlassGroup {

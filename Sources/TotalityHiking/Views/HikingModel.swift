@@ -386,6 +386,12 @@ public final class HikingModel {
         show(list, around: list.first?.lines.first?.first ?? GeoPoint(latitude: 40.63, longitude: -111.72), fetchedAt: date)
         recording = walk
     }
+
+    /// Where Nearby stands, for photographing: its list stays unless it's emptied.
+    func setDebugNearby(_ state: NearbyState, emptied: Bool = false) {
+        if emptied { nearby = [] }
+        nearbyState = state
+    }
     #endif
 
     public func discardRecoveredRecording() {

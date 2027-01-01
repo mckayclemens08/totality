@@ -64,5 +64,21 @@ extension HikingModel {
                                     records: ["dana": HikingRecord(onBoard: true, season: Season.current(now), miles: 146, feet: 52_300)],
                                     canAddEvents: true)]
     }
+
+    /// First time, loading, offline and couldn't load, over the sample.
+    public func applyDebugState(_ state: String) {
+        switch state {
+        case "empty":
+            saved = []
+            hikes = []
+            groups = []
+            hikingGroups = []
+            setDebugNearby(.idle, emptied: true)
+        case "offline": setDebugNearby(.offline)
+        case "failed": setDebugNearby(.failed)
+        case "loading": phase = .loading
+        default: break
+        }
+    }
 }
 #endif

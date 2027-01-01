@@ -458,7 +458,8 @@ struct TrailBoardView: View {
         return HStack(spacing: Space.s3) {
             Text("\(entry.rank)").font(Typeface.callout.monospacedDigit()).foregroundStyle(theme.textSecondary.color)
                 .frame(minWidth: Space.s5, alignment: .leading)
-            Text(entry.mine ? "\(entry.name) · You" : entry.name).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+            MemberFace(entry.handle, diameter: Space.s7, opens: false)
+            Text(entry.mine ? "You" : entry.name).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
             Spacer(minLength: Space.s2)
             Text(HikeUnits.clock(TimeInterval(entry.seconds))).font(Typeface.callout.monospacedDigit()).foregroundStyle(theme.textPrimary.color)
             if !entry.mine {

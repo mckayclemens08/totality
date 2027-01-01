@@ -177,7 +177,7 @@ struct TrailDetailView: View {
             HikeFacts(facts: [
                 .measure(units.distance(trail.metres)),
                 trail.climb.map { .measure(units.climb($0)) } ?? HikeFacts.Fact(value: "–", label: "climb"),
-                HikeFacts.Fact(value: HikeUnits.shortDuration(estimate.seconds), label: estimate.isLoop ? "the loop" : "there and back"),
+                HikeFacts.Fact(value: HikeUnits.hoursMinutes(estimate.seconds), label: estimate.isLoop ? "hours, the loop" : "hours there and back"),
                 HikeFacts.Fact(value: trail.difficulty.name, label: trail.surface?.replacingOccurrences(of: "_", with: " ") ?? trail.kind.lowercased()),
             ])
             HikingCard("Climb") {
@@ -227,7 +227,7 @@ struct TrailDetailView: View {
                 if let climb = TimedClimb.of(trail), TimedClimb.boardRef(trail) != nil {
                     Divider()
                     Button { showsBoard = true } label: {
-                        SettingsRow("Fastest up", detail: "Timed climb · \(units.distance(climb.metres)) · \(units.climb(climb.gain))",
+                        SettingsRow("Fastest up", detail: "Timed climb · Public · Not encrypted · \(units.distance(climb.metres)) · \(units.climb(climb.gain))",
                                     value: model.personalBest(on: trail).map(HikeUnits.clock), systemImage: "flag")
                     }
                 }
@@ -243,19 +243,27 @@ struct TrailRow: View {
     let trail: Trail
     var detail: String?
     var trailing: String?
+    /// Set for a trail with a timed climb: a flag after the name, and its board from the long press.
+    var board: (() -> Void)?
     let action: () -> Void
     @State private var weather: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let theme = Theme.current
         let units = model.units
-        let figures = detail ?? [units.distance(trail.metres), trail.climb.map(units.climb), trail.difficulty.name, weather]
+        let figures = detail ?? [units.distance(trail.metres), trail.climb.map(units.climb), weather, trail.difficulty.name]
             .compactMap { $0 }.joined(separator: " · ")
         Button(action: action) {
-            HStack(spacing: Space.s3) {
+            // At the largest sizes everything goes under the icon, so names never break inside a word.
+            let large = typeSize.isAccessibilitySize
+            let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2))
+                : AnyLayout(HStackLayout(spacing: Space.s3))
+            layout {
                 TileIconSquare("figure.hiking", color: theme.success.color, size: Metric.headerButton)
                 VStack(alignment: .leading, spacing: Space.s1) {
-                    Text(trail.name)
+                    (board == nil ? Text(trail.name)
+                        : Text("\(trail.name) \(Text(Image(systemName: "flag")).accessibilityLabel("Timed climb"))"))
                         .font(Typeface.tileRow)
                         .foregroundStyle(theme.textPrimary.color)
                     Text(figures)
@@ -263,7 +271,7 @@ struct TrailRow: View {
                         .foregroundStyle(theme.textSecondary.color)
                 }
                 .multilineTextAlignment(.leading)
-                Spacer(minLength: Space.s2)
+                if !large { Spacer(minLength: Space.s2) }
                 if let trailing {
                     Text(trailing)
                         .font(Typeface.caption)
@@ -271,16 +279,20 @@ struct TrailRow: View {
                         .foregroundStyle(theme.textSecondary.color)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, Space.s2)
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
         }
         .buttonStyle(SoftPress())
         .accessibilityHint("Shows the trail")
+        .contextMenu {
+            if let board { Button("Timed climb", systemImage: "flag", action: board) }
+        }
         .task(id: trail.id) {
             guard detail == nil, let provider = model.placeForecaster, let place = trail.forecastLocation else { return }
             if case .ready(let value) = await provider.cachedPlaceForecast(for: place, on: model.now(), in: .autoupdatingCurrent) {
-                weather = "\(value.temperature)° \(value.currentConditions.lowercased())"
+                weather = "\(value.temperature)° and \(value.currentConditions.lowercased())"
             }
         }
     }

@@ -39,7 +39,7 @@ struct StatBox: View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s1 / 2) {
             Text(value)
-                .font(Typeface.headline)
+                .font(Typeface.statNumber)
                 .monospacedDigit()
                 .foregroundStyle(theme.textPrimary.color)
                 .lineLimit(1)
