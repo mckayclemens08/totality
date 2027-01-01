@@ -148,13 +148,23 @@ struct LibraryImportStep: Equatable, Sendable {
 }
 
 extension ReaderModel {
-    /// Reports every file to the folder that initiated the batch, keeping outcomes out of global alerts.
+    /// Reports every file to the folder that initiated the batch, keeping outcomes out of global alerts, and the
+    /// whole batch to the progress box. `retried` hears of one that the box tried again.
     func importLibraryFiles(
         _ urls: [URL], into folder: UUID?,
         progress: @escaping @MainActor @Sendable (LibraryImportStep) -> Void,
-        completed: (LibraryImportOutcome) -> Void
+        retried: @escaping @MainActor (LibraryImportOutcome) -> Void = { _ in },
+        completed: @MainActor (LibraryImportOutcome) -> Void
     ) async {
+        // One already on its way isn't started a second time, from the page or from the box.
+        let urls = urls.filter { importingFiles.insert($0).inserted }
+        defer { importingFiles.subtract(urls) }
+        guard let first = urls.first else { return }
+        let box = ImportBox(jobs: jobs, names: first.lastPathComponent, count: urls.count)
+        var failed: [URL] = []
         for (index, url) in urls.enumerated() {
+            await box.waitWhilePaused()
+            if box.isStopped { break }
             let name = url.lastPathComponent
             let report: @Sendable (Double) -> LibraryImportStep = { fraction in
                 LibraryImportStep(index: index, total: urls.count, file: ImportProgress(name: name, fraction: fraction))
@@ -163,7 +173,10 @@ extension ReaderModel {
             let failure: String?
             do {
                 try await importLibraryFile(url, name: name, into: folder) { fraction in
-                    Task { @MainActor in progress(report(fraction)) }
+                    Task { @MainActor in
+                        progress(report(fraction))
+                        box.share(fraction)
+                    }
                 }
                 failure = nil
             } catch let error as ReaderError {
@@ -171,7 +184,15 @@ extension ReaderModel {
             } catch {
                 failure = "The file couldn't be read."
             }
+            if failure != nil { failed.append(url) }
+            box.went(failure == nil)
             completed(LibraryImportOutcome(id: index, url: url, name: name, failure: failure))
+        }
+        let again = failed
+        box.settle { [weak self] in
+            Task { [weak self] in
+                await self?.importLibraryFiles(again, into: folder, progress: { _ in }, retried: retried) { retried($0) }
+            }
         }
         await load()
         if isSearching { await search() }

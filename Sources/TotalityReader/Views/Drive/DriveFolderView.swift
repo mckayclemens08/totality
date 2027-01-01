@@ -123,7 +123,8 @@ struct DriveFolderView: View {
                 Task { await drive.refresh(location.folderID, account: location.account) }
             }
         } else {
-            ProgressView("Reading from Google Drive")
+            ProgressView(drive.foundSoFar[GoogleDrive.key(location.account, location.folderID)]
+                .map { "Reading from Google Drive · found \($0.formatted()) so far" } ?? "Reading from Google Drive")
                 .font(Typeface.callout)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

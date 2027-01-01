@@ -170,6 +170,40 @@ import UniformTypeIdentifiers
         #expect(imported.isArticle)
     }
 
+    @MainActor
+    @Test func aBatchOfImportsCountsWhatWentInAndOffersWhatDidnt() async throws {
+        let jobs = ProgressJobs(showsAfter: .zero, lingers: .seconds(60))
+        let box = ImportBox(jobs: jobs, names: "a.pdf", count: 3)
+        let job = try #require(jobs.jobs.first).id
+        for _ in 0..<400 where jobs.job(job)?.isDue != true { try await Task.sleep(for: .milliseconds(5)) }
+        box.went(true)
+        box.went(false)
+        box.went(true)
+        #expect(jobs.job(job)?.amount == .items(done: 2, total: 3))
+        var retried = 0
+        box.settle { retried += 1 }
+        #expect(jobs.job(job)?.state == .failed(title: "1 file wasn’t added", detail: "2 are in"))
+        jobs.retry(job)
+        #expect(retried == 1)
+        #expect(jobs.jobs.isEmpty)
+    }
+
+    @MainActor
+    @Test func cancellingAnImportSaysWhatIsInAndSigningOutStopsIt() async throws {
+        let jobs = ProgressJobs(showsAfter: .zero, lingers: .seconds(60))
+        let box = ImportBox(jobs: jobs, names: "a.pdf", count: 1_000)
+        let job = try #require(jobs.jobs.first).id
+        for _ in 0..<400 where jobs.job(job)?.isDue != true { try await Task.sleep(for: .milliseconds(5)) }
+        box.went(true)
+        jobs.cancel(job)
+        #expect(box.isStopped)
+        #expect(jobs.job(job)?.state == .cancelled("1 are in your library. The rest weren’t added."))
+
+        let other = ImportBox(jobs: jobs, names: "b.pdf", count: 2)
+        jobs.clear()
+        #expect(other.isStopped)
+    }
+
     @Test func typographyPersistsAndClampsInvalidValues() throws {
         let suite = "reader-typography-tests-\(UUID())"
         let store = try #require(UserDefaults(suiteName: suite))
