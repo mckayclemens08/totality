@@ -14,7 +14,10 @@ public struct AIHomeView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.askThumbnail) private var askThumbnail
 
-    @State private var detent: PresentationDetent = .medium
+    @AppStorage("ask.dismissedModelIntroduction") private var dismissedIntroduction = false
+    @State private var dismissedSample = false
+    private static let compactSheet = PresentationDetent.fraction(0.66)
+    @State private var detent: PresentationDetent
     @State private var didSummarize = false
     @State private var conversation = UUID()
     @FocusState private var isTyping: Bool
@@ -57,7 +60,7 @@ public struct AIHomeView: View {
         self.isSheet = isSheet
         // Words carried in from Search wait in the field; nothing is asked until the person sends them.
         _prompt = State(initialValue: String(prompt.prefix(2000)))
-        _detent = State(initialValue: about == nil ? .large : .medium)
+        _detent = State(initialValue: about == nil ? .large : Self.compactSheet)
         self.initialAbout = about
         self.onClose = onClose
         self.onOpenActivitySource = onOpenActivitySource
@@ -111,7 +114,7 @@ public struct AIHomeView: View {
                                 } else {
                                     if let about = initialAbout {
                                         aboutChip(about)
-                                        if visibleMessages.isEmpty {
+                                        if visibleMessages.isEmpty || visibleMessages.last?.webSearch?.status == .pending {
                                             quickPromptsRow(for: about)
                                         }
                                     } else if visibleMessages.isEmpty {
@@ -128,9 +131,7 @@ public struct AIHomeView: View {
                                     if model.phase == .thinking {
                                         thinkingCard
                                     }
-                                    if let missing = shownMissingGrant {
-                                        missingPermissionCard(for: missing)
-                                    }
+                                    permissionRequest
                                     // The end of the chat. The notice and tools sit under it, so following a
                                     // new answer never leaves the answer behind them.
                                     Color.clear
@@ -146,7 +147,8 @@ public struct AIHomeView: View {
                                 }
                                 conversationTools
                             }
-                            .padding(Space.s4)
+                            .padding(.horizontal, Space.s4)
+                            .padding(.vertical, initialAbout == nil ? Space.s4 : Space.s2)
                             .frame(minHeight: geo.size.height, alignment: visibleMessages.isEmpty ? .top : .bottom)
                         }
                         // A chat starts at its newest message; with no messages yet the page starts at the top,
@@ -294,7 +296,7 @@ public struct AIHomeView: View {
         }
         .modifier(AskAttach(model: model, isPresented: $attaching, attached: $attached))
         .onChange(of: attached) { model.dropDraft() }
-        .halfSheet(initialAbout != nil, selection: $detent)
+        .modifier(AskSheetHeight(scoped: initialAbout != nil, compact: Self.compactSheet, selection: $detent))
         .edgeSwipeBack(showsEntry || isScoped ? onClose : { leaveThread() })
         .task {
             guard canUse() else { return }
@@ -338,9 +340,15 @@ public struct AIHomeView: View {
                 }
             } else {
                 ModuleHeader("Ask", backTitle: isScoped ? (isSheet ? "Close" : "Home") : "Back to Ask",
-                             isSmall: true, onBack: isScoped ? onClose : { leaveThread() }) {
+                             isSmall: initialAbout == nil, onBack: isScoped ? onClose : { leaveThread() }) {
                     HStack(spacing: Space.s2) {
                         HeaderMenu("More", systemImage: "ellipsis") {
+                            if initialAbout != nil, detent != .large {
+                                Button("Expand", systemImage: "arrow.up.left.and.arrow.down.right") { detent = .large }
+                            }
+                            if let item = initialAbout, item.module == .reader {
+                                Button("Save a note", systemImage: "note.text") { askAbout(item, title: "Save a note") }
+                            }
                             Button("Activity log", systemImage: "clock") { showingActivity = true }
                             Button("Access settings", systemImage: "gearshape") { showingAccess = true }
                         }
@@ -363,12 +371,81 @@ public struct AIHomeView: View {
         return model.threads
     }
 
+    static func needsIntroduction(status: LocalModelStatus, dismissed: Bool, hasAccess: Bool, hasHistory: Bool) -> Bool {
+        guard case .notDownloaded = status else { return false }
+        return !dismissed && !hasAccess && !hasHistory
+    }
+
+    private var showIntroduction: Bool {
+        #if DEBUG
+        if let page = Self.samplePage { return page == "ask-new" && !dismissedSample }
+        #endif
+        return Self.needsIntroduction(status: model.localModelStatus, dismissed: dismissedIntroduction,
+                                      hasAccess: model.hasAnyAccess, hasHistory: !model.messages.isEmpty)
+    }
+
+    private func chooseModel(download: Bool) {
+        #if DEBUG
+        if Self.samplePage == "ask-new" { dismissedSample = true; return }
+        #endif
+        dismissedIntroduction = true
+        if download { Task { await model.downloadLocalModel() } }
+    }
+
+    private var introduction: some View {
+        let theme = Theme.current
+        return VStack(spacing: Space.s4) {
+            Image(systemName: "sparkles")
+                .font(Typeface.title)
+                .fixedIcon()
+                .frame(width: Space.s8, height: Space.s8)
+                .selectionWash(true, in: Circle())
+                .accessibilityHidden(true)
+            Text("Ask runs on this iPhone").font(Typeface.title)
+            Text("Nothing you ask leaves it. It can’t read anything until you say so.")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+            HeaderPill("Get it, \(model.preferredModel.sizeLabel)", isProminent: true) { chooseModel(download: true) }
+            HeaderPill("Use without it", primaryText: true) { chooseModel(download: false) }
+        }
+        .multilineTextAlignment(.center)
+        .foregroundStyle(theme.textPrimary.color)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, Space.s3)
+        .itemCard()
+    }
+
+    private var hasSampleSuggestions: Bool {
+        #if DEBUG
+        Self.sampleSuggestions != nil
+        #else
+        false
+        #endif
+    }
+
+    // Until access is given, offer editable starts without looking up any names or documents.
+    static let starters = ["What’s my day?", "Reply to…", "Find…"]
+
+    private var starterPills: some View {
+        AskFlow {
+            ForEach(Self.starters, id: \.self) { title in
+                HeaderPill(title, primaryText: true) {
+                    prompt = title.replacingOccurrences(of: "…", with: " ")
+                    isTyping = true
+                }
+            }
+        }
+    }
+
     /// Ready to type, with what was asked before under it.
     private var entryPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Metric.tileGap) {
+                if showIntroduction { introduction }
                 entryField
-                if model.hasAnyGrant, !offeringAccess {
+                if showIntroduction && !hasSampleSuggestions {
+                    starterPills
+                } else if hasSampleSuggestions || (model.hasAnyGrant && !offeringAccess) {
                     suggestionPills
                 } else {
                     emptyGrantState
@@ -376,7 +453,7 @@ public struct AIHomeView: View {
                 AskEarlierList(threads: entryThreads, onNew: newThread,
                                onOpen: { openThread($0.conversation) },
                                onDelete: { thread in Task { await model.deleteThread(thread.conversation) } })
-                if !model.localModelStatus.isReady {
+                if !showIntroduction && !model.localModelStatus.isReady {
                     modelNoticeCard
                 }
                 conversationTools
@@ -394,24 +471,37 @@ public struct AIHomeView: View {
         }
     }
 
+    static var entryPlaceholder: some View {
+        placeholder("Ask anything")
+            .font(Typeface.tileRow)
+            .fixedSize(horizontal: false, vertical: true)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
     private var entryField: some View {
         let theme = Theme.current
         return HStack(spacing: Space.s3) {
             Image(systemName: "sparkles")
+                .font(Typeface.tileRow)
+                .dynamicTypeSize(...DynamicTypeSize.large)
                 .foregroundStyle(theme.textSecondary.color)
                 .accessibilityHidden(true)
-            TextField("Ask Totality", text: $prompt, prompt: placeholder("Ask anything"), axis: .vertical)
-                .font(Typeface.tileRow)
-                .foregroundStyle(theme.textPrimary.color)
-                .focused($isTyping)
-                .submitLabel(.send)
-                .onSubmit { sendPrompt() }
-                // A field that wraps gets a new line from Return instead of a submit.
-                .onChange(of: prompt) { _, words in
-                    guard words.contains("\n") else { return }
-                    prompt = words.replacingOccurrences(of: "\n", with: "")
-                    sendPrompt()
-                }
+            ZStack(alignment: .leading) {
+                if prompt.isEmpty { Self.entryPlaceholder }
+                TextField("Ask anything", text: $prompt, prompt: Text(""), axis: .vertical)
+                    .focused($isTyping)
+                    .font(Typeface.tileRow)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .submitLabel(.send)
+                    .onSubmit { sendPrompt() }
+                    // A field that wraps gets a new line from Return instead of a submit.
+                    .onChange(of: prompt) { _, words in
+                        guard words.contains("\n") else { return }
+                        prompt = words.replacingOccurrences(of: "\n", with: "")
+                        sendPrompt()
+                    }
+            }
             composerButtons
         }
         .padding(.horizontal, Space.s4)
@@ -430,7 +520,14 @@ public struct AIHomeView: View {
         if !shown.isEmpty {
             AskFlow {
                 ForEach(shown) { suggestion in
-                    HeaderPill(suggestion.title) { send(suggestion.question) }
+                    HeaderPill(suggestion.title, primaryText: true) {
+                        if hasSampleSuggestions {
+                            prompt = suggestion.question
+                            isTyping = true
+                        } else {
+                            send(suggestion.question)
+                        }
+                    }
                 }
             }
         }
@@ -487,9 +584,6 @@ public struct AIHomeView: View {
 
     @ViewBuilder
     private func toolButtons(expands: Bool) -> some View {
-        if initialAbout != nil, detent == .medium {
-            HeaderPill("Expand", systemImage: "arrow.up.left.and.arrow.down.right", expands: expands) { detent = .large }
-        }
         if model.canRetryRead(in: conversationKey) {
             HeaderPill("Try again", systemImage: "arrow.clockwise", expands: expands) {
                 Task { if canUse() { await model.retryRead(in: conversationKey) } }
@@ -510,37 +604,49 @@ public struct AIHomeView: View {
     private func aboutChip(_ item: AIAskContext) -> some View {
         let theme = Theme.current
         var shown = aboutThing
-        #if DEBUG
-        if Self.samplePage == "ask-here" { shown = ("Backcountry permit", true) }
-        #endif
+        if isPermitSample { shown = ("Backcountry permit", true) }
         return AskRow(module: item.module,
                       title: shown?.title ?? model.grants[item.module]?.name ?? item.module.rawValue.capitalized,
                       detail: "What you were on", isPDF: shown?.isPDF == true)
-            .task(id: model.grants[item.module]?.read == true) { aboutThing = await model.thing(item) }
+            .task(id: model.grants[item.module]?.read == true) {
+                if !isPermitSample { aboutThing = await model.thing(item) }
+            }
             .foregroundStyle(theme.textPrimary.color)
-            .padding(Space.s4)
+            .padding(.horizontal, Space.s4)
+            .padding(.vertical, Space.s3)
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 
     private func quickPromptsRow(for item: AIAskContext) -> some View {
         AskFlow {
             ForEach(Self.quickPrompts(for: item.module), id: \.self) { text in
-                HeaderPill(text) {
-                    Task {
-                        guard canUse() else { return }
-                        await model.ask(text, about: item, conversationID: conversationKey)
-                    }
-                }
+                HeaderPill(text, primaryText: true) { askAbout(item, title: text) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private static func quickPrompts(for module: ModuleID) -> [String] {
+    private func askAbout(_ item: AIAskContext, title: String) {
+        Task {
+            guard canUse(), !isPermitSample else { return }
+            await model.ask(Self.question(for: title), about: item, conversationID: conversationKey)
+        }
+    }
+
+    static func question(for title: String) -> String {
+        switch title {
+        case "Sum it up": "Summarize this"
+        case "Make tasks": "Add task from this"
+        default: title
+        }
+    }
+
+    static func quickPrompts(for module: ModuleID) -> [String] {
         switch module {
         case .mail: ["Summarize this email", "Draft a reply", "Add task from this"]
         case .messages: ["Summarize this message", "Add task from this"]
-        case .reader, .web: ["Summarize this", "Save a note", "Add task from this"]
+        case .reader: ["Sum it up", "What do we need to bring?", "Make tasks"]
+        case .web: ["Summarize this", "Save a note", "Add task from this"]
         case .calendar: ["Check my schedule", "Move this to tomorrow", "Add task for this"]
         case .tasks: ["Mark this done", "Move this to tomorrow", "What else is due?"]
         case .social: ["Summarize this post", "Add task from this"]
@@ -610,7 +716,7 @@ public struct AIHomeView: View {
         } else {
             VStack(alignment: .leading, spacing: Metric.tileGap) {
                 // The day is its card alone, and a choice sits in the card that asks for it.
-                if message.brief == nil { replyCard(message) }
+                if message.brief == nil && !isPermitSample { replyCard(message) }
                 if let brief = message.brief {
                     AskDayCard(brief: brief) { module, hit in
                         guard canUse() else { return }
@@ -619,6 +725,7 @@ public struct AIHomeView: View {
                 }
                 if let search = message.webSearch {
                     searchCard(messageID: message.id, search: search)
+                        .allowsHitTesting(!isPermitSample)
                 }
                 if let plan = message.plan {
                     planCard(messageID: message.id, plan: plan)
@@ -626,7 +733,7 @@ public struct AIHomeView: View {
                     proposalCard(messageID: message.id, proposal: proposal)
                 }
             }
-            .padding(.trailing, dynamicTypeSize.isAccessibilitySize ? Space.s3 : Space.s6 + Space.s2)
+            .padding(.trailing, initialAbout != nil && message.webSearch != nil ? 0 : (dynamicTypeSize.isAccessibilitySize ? Space.s3 : Space.s6 + Space.s2))
         }
     }
 
@@ -1058,6 +1165,21 @@ public struct AIHomeView: View {
         }
     }
 
+    private var isPermitSample: Bool {
+        #if DEBUG
+        Self.samplePage == "ask-here"
+        #else
+        false
+        #endif
+    }
+
+    private var searchPrivacy: some View {
+        Text("Only these words leave your iPhone, to Totality Web Search (SearXNG).")
+            .font(Typeface.caption)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     /// The exact words, editable, before they leave the iPhone. Nothing is asked of the web until Search.
     private func searchCard(messageID: UUID, search: AIWebSearch) -> some View {
         let theme = Theme.current
@@ -1075,23 +1197,36 @@ public struct AIHomeView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if offered {
-                WritingBox("Words sent to web search", text: words, height: Space.s8)
-                Text("Only these words leave your iPhone, to Totality Web Search (SearXNG).")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
+                if initialAbout != nil && search.status == .pending {
+                    HStack(spacing: Space.s2) {
+                        Image(systemName: "globe").foregroundStyle(theme.textSecondary.color).accessibilityHidden(true)
+                        TextField("Words sent to web search", text: words, axis: .vertical)
+                            .font(Typeface.tileRow)
+                            .foregroundStyle(theme.textPrimary.color)
+                    }
+                    .raisedField()
+                    if !isPermitSample {
+                        searchPrivacy
+                    }
+                } else {
+                    WritingBox("Words sent to web search", text: words, height: Space.s8)
+                    searchPrivacy
+                }
                 HStack(spacing: Space.s2) {
                     HeaderPill(search.status == .failed ? "Try again" : "Search", isProminent: true, expands: true) {
                         let query = words.wrappedValue
                         Task {
-                            guard canUse() else { return }
+                            guard canUse(), !isPermitSample else { return }
                             await model.runWebSearch(messageID: messageID, query: query)
                         }
                     }
                     .disabled(trimmed.isEmpty || words.wrappedValue.count > 300)
                     if search.status == .pending {
-                        HeaderPill("No", expands: true) { Task { await model.cancelWebSearch(messageID: messageID) } }
-                            .accessibilityLabel("No, don’t search")
+                        HeaderPill("No", expands: true, primaryText: initialAbout != nil) {
+                            guard !isPermitSample else { return }
+                            Task { await model.cancelWebSearch(messageID: messageID) }
+                        }
+                        .accessibilityLabel("No, don’t search")
                     }
                 }
             } else {
@@ -1196,30 +1331,75 @@ public struct AIHomeView: View {
         .itemCard()
     }
 
-    private var shownMissingGrant: ModuleID? {
+    @ViewBuilder private var permissionRequest: some View {
         #if DEBUG
-        if Self.samplePage == "m-grant" { return .calendar }
+        if Self.samplePage == "m-grant" {
+            sampleAccessMenu
+        } else if let missing = model.missingGrant(in: conversationKey) {
+            missingPermissionCard(for: missing)
+        }
+        #else
+        if let missing = model.missingGrant(in: conversationKey) {
+            missingPermissionCard(for: missing)
+        }
         #endif
-        return model.missingGrant(in: conversationKey)
     }
 
-    /// Off, Read, or Read and suggest, for the one part the question needs.
+    enum GrantChoice: Hashable {
+        case mode(AIAccessMode)
+        case once
+
+        var title: String {
+            if case .mode(let mode) = self { return mode.title }
+            return "Just this once"
+        }
+
+        var icon: String {
+            if case .mode(let mode) = self { return mode.systemImage }
+            return "clock"
+        }
+    }
+
+    static func grantChoices(modes: [AIAccessMode], canAllowOnce: Bool) -> [GrantChoice] {
+        modes.map(GrantChoice.mode) + (canAllowOnce ? [.once] : [])
+    }
+
+    #if DEBUG
+    // A native Menu cannot start open. Draw its choices without a live grant or retry target.
+    private var sampleAccessMenu: some View {
+        let choices = Self.grantChoices(modes: AIAccessMode.allCases, canAllowOnce: true)
+        return VStack(spacing: 0) {
+            ForEach(choices, id: \.self) { choice in
+                if choice != choices.first { RowLine() }
+                HStack {
+                    Text(choice.title).font(Typeface.callout)
+                    Spacer()
+                    Image(systemName: choice.icon).accessibilityHidden(true)
+                }
+                .padding(.horizontal, Space.s4)
+                .frame(minHeight: Metric.headerButton)
+            }
+        }
+        .foregroundStyle(Theme.current.textPrimary.color)
+        .frame(maxWidth: Metric.formWidth * 0.6)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card))
+        .frame(maxWidth: .infinity)
+    }
+    #endif
+
     private func accessMenu(for module: ModuleID, name: String) -> some View {
         let grant = model.grants[module]
-        let modes = grant.map(AIAccessView.choices) ?? [.off, .read]
+        let choices = Self.grantChoices(modes: grant.map(AIAccessView.choices) ?? [.off, .read],
+                                        canAllowOnce: model.canAllowOnce(for: module, in: conversationKey))
         return PillMenu("\(name) access: \((grant?.mode ?? .off).title)") {
-            ForEach(modes, id: \.self) { mode in
-                Button(mode.title, systemImage: mode.systemImage) {
-                    #if DEBUG
-                    if Self.samplePage == "m-grant" { return }
-                    #endif
-                    // Reading is what the question waits for, so it's asked again.
-                    if mode == .read { retry(for: module, once: false) }
-                    else { Task { await model.setAccessMode(module, to: mode) } }
+            ForEach(choices, id: \.self) { choice in
+                Button(choice.title, systemImage: choice.icon) {
+                    switch choice {
+                    case .once: retry(for: module, once: true)
+                    case .mode(.read): retry(for: module, once: false)
+                    case .mode(let mode): Task { await model.setAccessMode(module, to: mode) }
+                    }
                 }
-            }
-            if model.canAllowOnce(for: module, in: conversationKey) {
-                Button("Just this once", systemImage: "clock") { retry(for: module, once: true) }
             }
         }
         .disabled(grantingRead || model.phase == .thinking)
@@ -1450,6 +1630,22 @@ public struct AIHomeView: View {
         }
     }
     #endif
+}
+
+private struct AskSheetHeight: ViewModifier {
+    let scoped: Bool
+    let compact: PresentationDetent
+    @Binding var selection: PresentationDetent
+
+    func body(content: Content) -> some View {
+        if scoped {
+            content.underGrabber()
+                .presentationDetents([compact, .large], selection: $selection)
+                .presentationDragIndicator(.visible)
+        } else {
+            content.presentationDetents([.large])
+        }
+    }
 }
 
 private struct ReviewKey: Equatable {

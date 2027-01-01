@@ -115,7 +115,8 @@ public struct AIAccessView: View {
                     parts
                     separateSources
                     if !model.groupSharing.isEmpty { sharingRows }
-                    HeaderPill("Turn everything off", expands: true) {
+                    HeaderPill("Turn everything off", expands: true, isDestructive: true) {
+                        guard !isSample else { return }
                         Task { await model.turnEverythingOff() }
                     }
                     .disabled(model.isSavingAccess || model.canRetryGrantChange || (!model.hasAnyAccess && !model.accessSaveFailed))
@@ -161,10 +162,6 @@ public struct AIAccessView: View {
     }
 
     private func partRow(_ row: Row) -> some View {
-        let theme = Theme.current
-        let mark = AIHomeView.mark(row.id)
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2)) : AnyLayout(HStackLayout(spacing: Space.s3))
         return Menu {
             Section(usedLabel(row.id)) {
                 ForEach(row.choices, id: \.self) { mode in
@@ -175,24 +172,32 @@ public struct AIAccessView: View {
                 }
             }
         } label: {
-            layout {
-                TileIconSquare(mark.icon, color: mark.color, size: Space.s7)
-                Text(row.name)
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text(row.value)
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-            .multilineTextAlignment(.leading)
-            .padding(.vertical, Space.s3)
-            .contentShape(Rectangle())
+            Self.partLabel(row, typeSize: typeSize)
         }
         .buttonStyle(SoftPress())
         .disabled(model.isSavingAccess || model.accessSaveFailed)
         .accessibilityLabel("\(row.name) access")
         .accessibilityValue(row.value)
+    }
+
+    static func partLabel(_ row: Row, typeSize: DynamicTypeSize) -> some View {
+        let theme = Theme.current
+        let mark = AIHomeView.mark(row.id)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2)) : AnyLayout(HStackLayout(spacing: Space.s3))
+        return layout {
+            TileIconSquare(mark.icon, color: mark.color, size: Metric.groupFace)
+            Text(row.name)
+                .font(Typeface.headline)
+                .foregroundStyle(theme.textPrimary.color)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(row.value)
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+        }
+        .multilineTextAlignment(.leading)
+        .padding(.vertical, Space.s2)
+        .contentShape(Rectangle())
     }
 
     @ViewBuilder private var separateSources: some View {
@@ -222,7 +227,7 @@ public struct AIAccessView: View {
                     }
                 }
                 .toggleStyle(GlassToggleStyle())
-                .padding(.vertical, Space.s3)
+                .padding(.vertical, Space.s2)
                 .disabled(!source.isAvailable || model.isSavingAccess || model.accessSaveFailed)
             }
         }

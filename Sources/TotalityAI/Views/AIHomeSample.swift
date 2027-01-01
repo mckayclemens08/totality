@@ -11,9 +11,9 @@ extension AIHomeView {
     @MainActor static var sampleSuggestions: [AskSuggestion]?
 
     @MainActor public static func useDebugSample(page: String?, state: String = "sample", now: Date = Date()) {
-        samplePage = page
+        samplePage = page == "ask" && state == "empty" ? "ask-new" : page
         AIAccessView.useSampleGrants(page == "askaccess")
-        let entry = page == "ask" || page == "dictate" || page == "askaccess"
+        let entry = page == "ask" || page == "ask-new" || page == "dictate" || page == "askaccess"
         sampleThreads = entry ? [
             AskThread(conversation: UUID(uuidString: "00000000-0000-0000-0000-000000000001"),
                       title: "Which layers for 18 degrees?", date: now.addingTimeInterval(-86_400)),
@@ -26,6 +26,10 @@ extension AIHomeView {
             AskSuggestion(title: "Find the permit", question: "Find the permit", module: .reader),
         ] : nil
         sampleThread = switch page {
+        case "ask-here": [
+            AIMessage(role: .assistant, text: "", webSearch: AIWebSearch(
+                query: "uinta wilderness fire order", question: "Is there a fire order?"))
+        ]
         case "ask-on": sampleOn()
         case "ask-day": sampleDay(now: now)
         case "m-grant": [AIMessage(role: .user, text: "When do we leave for the trailhead?")]
@@ -33,11 +37,7 @@ extension AIHomeView {
         case "ask-all": sampleAll(now: now)
         default: nil
         }
-        // First time is the page itself: nothing allowed, nothing asked before.
-        if state == "empty" {
-            sampleThreads = []
-            sampleSuggestions = []
-        }
+        if state == "empty" || page == "ask-new" { sampleThreads = [] }
         // Ask answers on the phone, so what can be offline or fail to load is a web search.
         if let problem: AIWebSearchProblem = state == "offline" ? .offline : state == "failed" ? .down : nil {
             samplePage = "ask-on"
