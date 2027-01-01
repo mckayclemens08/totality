@@ -184,7 +184,8 @@ public struct HomeView: View {
                             }
                             // Keeps the last tile, or a group's last control, clear above the floating bar.
                             Color.clear
-                                .frame(height: barHeight + Space.s6)
+                                .frame(height: HomePillBar.height + Space.s6)
+                                .padding(.bottom, max(0, barHeight - HomePillBar.height))
                                 .id(Self.bottomID)
                                 .accessibilityHidden(true)
                         }

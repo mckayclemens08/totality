@@ -17,36 +17,55 @@ struct OpenedImage: View {
     }
 }
 
+/// The frame comes from the message. Decoding a still never changes it.
+private struct ChatPicture: View {
+    let message: ChatMessage
+    let model: ChatModel
+    var full: CGImage?
+    @State private var still: CGImage?
+    @State private var failed = false
+
+    var body: some View {
+        FadingPicture(full) { image in
+            Image(decorative: image, scale: 1).resizable().scaledToFit()
+        } placeholder: {
+            FadingPicture(still ?? model.cachedStill(message), blur: message.preview?.blur) { image in
+                Image(decorative: image, scale: 1).resizable().scaledToFit()
+            } placeholder: {
+                Theme.current.surface.color
+            }
+            .overlay {
+                if failed && !message.isVideo {
+                    Label("Photo didn't open", systemImage: "photo")
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .padding(Space.s2)
+                        .background(Theme.current.surface.color, in: Capsule())
+                }
+            }
+        }
+        .task(id: "\(message.id)|\(message.state == .sent)") {
+            guard message.state == .sent, full == nil else { return }
+            let image = await model.still(message)
+            guard !Task.isCancelled else { return }
+            still = image
+            failed = image == nil
+        }
+    }
+}
+
 /// A photo in a chat: its small version, opened when it scrolls into view.
 struct PhotoBubble: View {
     let message: ChatMessage
     let model: ChatModel
     let onOpen: () -> Void
     var onDoubleTap: (() -> Void)? = nil
-    @State private var data: Data?
-    @State private var failed = false
 
     var body: some View {
-        let theme = Theme.current
-        let ratio: CGFloat = {
-            if case .photo(let w?, let h?) = message.kind, w > 0, h > 0 { return CGFloat(w) / CGFloat(h) }
-            return 4.0 / 3.0
-        }()
         Group {
-            ZStack {
-                RoundedRectangle(cornerRadius: Radius.md).fill(theme.surface.color)
-                if let data {
-                    OpenedImage(data: data)
-                } else if failed {
-                    Label("Photo didn't open", systemImage: "photo")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                } else {
-                    ProgressView()
-                }
-            }
-            .frame(bubble(ratio: ratio))
-            .clipShape(RoundedRectangle(cornerRadius: Radius.md))
+            ChatPicture(message: message, model: model)
+                .frame(bubble(ratio: message.mediaRatio))
+                .clipShape(RoundedRectangle(cornerRadius: Radius.md))
         }
         .contentShape(Rectangle())
         // The double tap is checked first, so a single tap opens it a moment later.
@@ -55,12 +74,6 @@ struct PhotoBubble: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onOpen() }
         .accessibilityLabel(message.isOwn ? "Your photo" : "Photo from \(MessagesUsername.display(message.sender))")
-        // Runs again once a photo you sent reaches the server: until then there's nothing to fetch.
-        .task(id: "\(message.id)|\(message.state == .sent)") {
-            guard message.state == .sent else { return }
-            data = await model.photo(message, thumbnail: true)
-            failed = data == nil
-        }
     }
 }
 
@@ -140,26 +153,31 @@ private struct ChatPhotoPage: View {
     let message: ChatMessage
     let model: ChatModel
     let onClose: () -> Void
-    @State private var data: Data?
+    @State private var full: CGImage?
     @State private var failed = false
     @State private var attempt = 0
 
     var body: some View {
         Zoomable(onClose: onClose) {
-            if let data {
-                OpenedImage(data: data)
-            } else if failed {
+            if failed {
                 EmptyCard("This photo didn’t open", systemImage: "photo") { HeaderPill("Try again") { attempt += 1 } }
                     .padding(.horizontal, Space.s4)
             } else {
-                ProgressView()
+                ChatPicture(message: message, model: model, full: full)
+                    .aspectRatio(message.mediaRatio, contentMode: .fit)
             }
         }
         .accessibilityLabel("Photo")
         .task(id: attempt) {
             failed = false
-            data = await model.photo(message, thumbnail: false)
-            failed = data == nil && !Task.isCancelled
+            if let data = await model.photo(message, thumbnail: false) {
+                let image = await Task.detached(priority: .userInitiated) {
+                    PhotoPrep.picture(data, side: PhotoPrep.longestSide)
+                }.value
+                guard !Task.isCancelled else { return }
+                full = image
+            }
+            failed = full == nil && !Task.isCancelled
         }
     }
 }
@@ -184,7 +202,8 @@ private struct ChatVideoPage: View {
                 EmptyCard("This video didn’t open", systemImage: "video") { HeaderPill("Try again") { attempt += 1 } }
                     .padding(.horizontal, Space.s4)
             } else {
-                ProgressView()
+                ChatPicture(message: message, model: model)
+                    .aspectRatio(message.mediaRatio, contentMode: .fit)
             }
         }
         .frame(maxHeight: .infinity)
@@ -220,21 +239,17 @@ struct VideoBubble: View {
     let model: ChatModel
     let onOpen: () -> Void
     var onDoubleTap: (() -> Void)? = nil
-    @State private var still: Data?
-    @State private var ratio: CGFloat = 4.0 / 3.0
-
     var body: some View {
         let theme = Theme.current
         Group {
             ZStack {
-                RoundedRectangle(cornerRadius: Radius.md).fill(theme.surface.color)
-                if let still { OpenedImage(data: still) }
+                ChatPicture(message: message, model: model)
                 Image(systemName: "play.circle.fill")
                     .font(Typeface.display)
                     .foregroundStyle(theme.surface.color.opacity(0.9))
                     .shadow(radius: 2)
             }
-            .frame(bubble(ratio: ratio))
+            .frame(bubble(ratio: message.mediaRatio))
             .clipShape(RoundedRectangle(cornerRadius: Radius.md))
             .overlay(alignment: .bottomTrailing) {
                 if case .video(let seconds?) = message.kind {
@@ -253,17 +268,12 @@ struct VideoBubble: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onOpen() }
         .accessibilityLabel(message.isOwn ? "Your video" : "Video from \(MessagesUsername.display(message.sender))")
-        .task(id: "\(message.id)|\(message.state == .sent)") {
-            guard message.state == .sent else { return }
-            still = await model.photo(message, thumbnail: true)
-            if let shown = still.flatMap(PhotoPrep.ratio) { ratio = shown }
-        }
     }
 }
 
 /// How big a picture is in a chat: its own shape, no wider or taller than this, so the bubble's edge is the
 /// picture's edge and it lines up with the messages around it.
-private func bubble(ratio: CGFloat) -> CGSize {
+func bubble(ratio: CGFloat) -> CGSize {
     let widest: CGFloat = 240, tallest: CGFloat = 320, narrowest: CGFloat = 120
     let width = min(widest, max(narrowest, tallest * ratio))
     return CGSize(width: width, height: min(tallest, max(narrowest, width / ratio)))

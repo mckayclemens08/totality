@@ -14,7 +14,7 @@ struct PhotoViewer: View {
     /// Photos whose full picture didn't open.
     @State private var unopened: Set<UUID> = []
     /// The camera and place of the photo on screen, read from its sealed original on this device.
-    @State private var info: (id: UUID, value: PhotoImport.Info)?
+    @State private var infoLines: [UUID: String] = [:]
     @State private var current: UUID?
     /// The photos when the viewer opened, so one moved out of this scope doesn't jump the pages.
     @State private var shown: [UUID] = []
@@ -28,7 +28,7 @@ struct PhotoViewer: View {
 
     private var items: [PhotoItem] {
         let byID = Dictionary(model.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        return shown.compactMap { byID[$0] }
+        return (shown.isEmpty ? model.items(in: scope).map(\.id) : shown).compactMap { byID[$0] }
     }
 
     var body: some View {
@@ -45,9 +45,10 @@ struct PhotoViewer: View {
         .statusBarHidden()
         #endif
         .task(id: current) {
-            guard let item = items.first(where: { $0.id == current }), let value = await model.info(item),
+            guard let item = items.first(where: { $0.id == current }), item.details.isVideo,
+                  let value = await model.info(item),
                   !Task.isCancelled else { return }
-            info = (item.id, value)
+            infoLines[item.id] = value.line
         }
         .alert("Photos", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK", role: .cancel) { model.notice = nil }
@@ -97,6 +98,7 @@ struct PhotoViewer: View {
         } else {
             ZoomablePhoto(model: model, item: item, onClose: onClose,
                           onSwipeUp: scope == .recentlyDeleted ? nil : { showingInfo = true },
+                          onInfo: { infoLines[item.id] = $0.line },
                           onFailed: { failed in
                               if failed { unopened.insert(item.id) } else { unopened.remove(item.id) }
                           })
@@ -114,12 +116,12 @@ struct PhotoViewer: View {
     }
 
     private var currentID: Binding<String?> {
-        Binding(get: { current?.uuidString }, set: { current = $0.flatMap(UUID.init(uuidString:)) })
+        Binding(get: { (current ?? start).uuidString }, set: { current = $0.flatMap(UUID.init(uuidString:)) })
     }
 
     /// The caption, where and with what it was taken, then the actions.
     private func foot(_ item: PhotoItem) -> some View {
-        let line = info?.id == item.id ? info?.value.line : nil
+        let line = infoLines[item.id]
         return VStack(alignment: .leading, spacing: Space.s3) {
             if unopened.contains(item.id) {
                 Text("The full photo couldn't be opened. What you see is its thumbnail.")
@@ -131,9 +133,10 @@ struct PhotoViewer: View {
                 if let caption = item.details.caption, !caption.isEmpty {
                     Text(caption).font(Typeface.body).lineLimit(3)
                 }
-                if let line {
-                    Text(line).font(Typeface.callout).foregroundStyle(PhotoOverlay.secondaryInk.color)
-                }
+                Text(line ?? " ")
+                    .font(Typeface.callout)
+                    .foregroundStyle(PhotoOverlay.secondaryInk.color)
+                    .accessibilityHidden(line == nil)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack {
@@ -297,6 +300,7 @@ struct ZoomablePhoto: View {
     let item: PhotoItem
     let onClose: () -> Void
     var onSwipeUp: (() -> Void)? = nil
+    var onInfo: (PhotoImport.Info) -> Void = { _ in }
     /// The viewer says so above its caption, clear of its buttons.
     var onFailed: (Bool) -> Void = { _ in }
     @State private var full: CGImage?
@@ -311,15 +315,8 @@ struct ZoomablePhoto: View {
             ZStack {
                 Zoomable(onClose: onClose, onSwipeUp: onSwipeUp) {
                     ZStack {
-                        if let image = full ?? thumbnail ?? model.cachedThumbnail(item) {
-                            Image(decorative: image, scale: 1)
-                                .resizable()
-                                .scaledToFit()
-                                .accessibilityLabel("Photo from \(item.date.formatted(date: .long, time: .shortened))")
-                        } else {
-                            LoadingCard("Photos", status: "Opening the photo")
-                                .padding(.horizontal, Space.s4)
-                        }
+                        PhotoPreview(item: item, thumbnail: thumbnail ?? model.cachedThumbnail(item), full: full)
+                            .accessibilityLabel("Photo from \(item.date.formatted(date: .long, time: .shortened))")
                         if playingLive { LiveMotionView(model: model, item: item) }
                     }
                 }
@@ -351,9 +348,17 @@ struct ZoomablePhoto: View {
             }
             .task(id: item.id) {
                 thumbnail = await model.thumbnail(item)
+                guard !Task.isCancelled else { return }
+                if let thumbnail, item.details.blur == nil {
+                    Task { await model.rememberBlur(item, image: thumbnail) }
+                }
                 let side = Int(max(geometry.size.width, geometry.size.height) * displayScale * 1.5)
                 do {
-                    full = try await model.fullImage(item, side: max(side, 1_024))
+                    let opened = try await model.viewerImage(item, side: max(side, 1_024))
+                    guard !Task.isCancelled else { return }
+                    full = opened.image
+                    onInfo(opened.info)
+                    if thumbnail == nil { await model.rememberBlur(item, image: opened.image) }
                 } catch is CancellationError {
                 } catch {
                     failed = true
@@ -371,5 +376,28 @@ extension PhotosModel {
         let inAlbum = item.details.albumIDs.lazy.compactMap { self.album($0) }.first
         if let inAlbum { return (inAlbum.name, "\(day), \(time)") }
         return (item.date.formatted(date: .abbreviated, time: .omitted), time)
+    }
+}
+
+/// The sealed dimensions determine the frame even before either image is available.
+struct PhotoPreview: View {
+    let item: PhotoItem
+    let thumbnail: CGImage?
+    var full: CGImage?
+
+    var body: some View {
+        Color.clear.aspectRatio(item.details.displayRatio, contentMode: .fit)
+            .overlay {
+                FadingPicture(full) { image in
+                    Image(decorative: image, scale: 1).resizable().scaledToFit()
+                } placeholder: {
+                    FadingPicture(thumbnail, blur: item.details.blur) { image in
+                        Image(decorative: image, scale: 1).resizable().scaledToFit()
+                    } placeholder: {
+                        PageShape(.detail)
+                    }
+                }
+            }
+            .clipped()
     }
 }

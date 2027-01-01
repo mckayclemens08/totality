@@ -169,6 +169,7 @@ public struct PhotosHomeView: View {
         .photosPicker(isPresented: $showingPicker, selection: $picked, maxSelectionCount: PhotoSelection.limit, matching: .any(of: [.images, .videos, .livePhotos]), preferredItemEncoding: .current, photoLibrary: .shared())
         .task {
             await model.load()
+            openRequested()
             #if DEBUG
             openDebugRoute()
             #endif
@@ -181,6 +182,8 @@ public struct PhotosHomeView: View {
         .onHomeShortcut(.albums, ready: model.phase == .ready) { tab = .albums }
         .onChange(of: model.requestedItem, initial: true) { openRequested() }
         .onChange(of: model.phase) { openRequested() }
+        .onChange(of: model.requestedItem.flatMap { model.album($0)?.id }) { openRequested() }
+        .onChange(of: model.requestedItem.map { id in model.items.contains { $0.id == id } }) { openRequested() }
     }
 
     #if DEBUG
@@ -222,7 +225,9 @@ public struct PhotosHomeView: View {
             path = [.album(id)]
             return
         }
-        guard let id = model.takeRequest() else { return }
+        // A partial cache must not consume a deep link before its row arrives.
+        guard let requested = model.requestedItem, model.items.contains(where: { $0.id == requested }),
+              let id = model.takeRequest() else { return }
         tab = .library
         path.removeAll()
         viewing = Viewing(scope: .library, start: id)
@@ -311,14 +316,15 @@ public struct PhotosHomeView: View {
                     }
                 }
             }
-            if ready && selection == nil && (searching || tab != .albums) {
-                if !isLibraryEmpty {
+            if (ready || model.phase == .loading) && selection == nil && (searching || tab != .albums) {
+                if !isLibraryEmpty || model.phase == .loading {
                     SearchBox("Captions, places, things", text: $query)
+                        .disabled(!ready)
                         .focused($searchFocused)
                         .onChange(of: searchFocused) { if searchFocused { searching = true } }
                 }
                 // Scrolls sideways rather than squashing the pills.
-                if !searching { FilterPills(Tab.allCases, selection: $tab) { $0.title } }
+                if !searching { FilterPills(Tab.allCases, selection: $tab) { $0.title }.disabled(!ready) }
             }
             if ready { addingRow }
         }
@@ -393,7 +399,7 @@ public struct PhotosHomeView: View {
     @ViewBuilder private var content: some View {
         switch model.phase {
         case .loading:
-            LoadingCard("Photos", status: "Opening your photos")
+            PageShape(.grid)
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s4)
         case .unavailable(let title, let detail):
@@ -591,19 +597,19 @@ struct PhotoCell: View {
     var showsDaysLeft = false
     /// Fills whatever frame it's given, as on the home tile, rather than keeping square.
     var fills = false
-    @State private var image: CGImage?
+    @State private var loaded: (id: UUID, image: CGImage)?
 
     var body: some View {
         let theme = Theme.current
         Color.clear
             .modifier(CellShape(fills: fills))
             .overlay {
-                if let image = image ?? model.cachedThumbnail(item) {
+                FadingPicture(loaded?.id == item.id ? loaded?.image : model.cachedThumbnail(item), blur: item.details.blur) { image in
                     Image(decorative: image, scale: 1)
                         .resizable()
                         .scaledToFill()
-                } else {
-                    theme.surfaceSunken.color
+                } placeholder: {
+                    WaitingPhotoCell().id(item.id)
                 }
             }
             .clipped()
@@ -667,7 +673,7 @@ struct PhotoCell: View {
             .accessibilityElement()
             .accessibilityLabel(label)
             .task(id: item.id) {
-                if image == nil { image = await model.thumbnail(item) }
+                if let image = await model.thumbnail(item), !Task.isCancelled { loaded = (item.id, image) }
             }
     }
 
@@ -696,5 +702,18 @@ struct PhotosMessage: View {
     var body: some View {
         EmptyCard(title, systemImage: systemImage, detail: detail)
             .padding(.horizontal, Space.s4)
+    }
+}
+
+/// Old records may have neither a blur nor a decoded thumbnail.
+private struct WaitingPhotoCell: View {
+    @State private var visible = false
+
+    var body: some View {
+        Theme.current.surfaceSunken.color.opacity(visible ? 1 : 0)
+            .task {
+                try? await Task.sleep(for: Motion.shapeWait)
+                if !Task.isCancelled { visible = true }
+            }
     }
 }

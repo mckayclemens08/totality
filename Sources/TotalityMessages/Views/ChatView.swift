@@ -36,13 +36,13 @@ struct ChatScreen: View {
                                 attempt += 1
                             })
                         } else {
-                            MessagesStateView(systemImage: "number", title: "Opening channel…", detail: "", busy: true)
+                            PageShape(.list).padding(.horizontal, Space.s4)
                         }
                     } else if let problem {
                         MessagesStateView(systemImage: "exclamationmark.bubble", title: "This chat couldn't open", detail: problem,
                                           action: MessagesStateAction(label: "Try again") { attempt += 1 })
                     } else {
-                        MessagesStateView(systemImage: "bubble.left", title: "Opening chat…", detail: "", busy: true)
+                        PageShape(.list).padding(.horizontal, Space.s4)
                     }
                 }
             }
@@ -165,9 +165,9 @@ struct ChatView: View {
     @State private var atBottom = true
     /// The chat has been shown at its newest message once, after it first loaded.
     @State private var startedAtBottom = false
-    /// Until then a chat stays at its newest message while photos and cards take their size, which can be long after
-    /// it opens. A finger on the list ends it.
-    @State private var settlesUntil: Date?
+    @State private var atTop = true
+    @State private var heldTop: ChatTop?
+    @State private var pinHeight: CGFloat = 0
     @State private var openedAppointmentMessage = false
     @State private var appointmentLookup: AppointmentMessageLookup?
     @State private var appointmentAttempt = 0
@@ -221,8 +221,16 @@ struct ChatView: View {
         ChatMediaViewer(start: message, model: model, name: { $0.isOwn ? "You" : messages.people.name(ofMatrixID: $0.sender) }) { viewing = nil }
     }
 
+    private var liveTop: ChatTop {
+        ChatTop(hasPins: !model.pins.isEmpty, pinFailed: model.pinUpdateFailed,
+                earlier: messages.earlierRooms[model.chatID],
+                timerBy: model.disappearing == .off ? nil : model.disappearingChangedBy)
+    }
+
+    private var top: ChatTop { liveTop.displayed(atTop: atTop, held: heldTop) }
+
     var keepsEncryptionVisible: Bool {
-        model.channelAccess == nil && model.threadRoot == nil && !model.pins.isEmpty
+        model.channelAccess == nil && model.threadRoot == nil && top.hasPins
     }
 
     private func transcript(minHeight: CGFloat) -> some View {
@@ -232,7 +240,7 @@ struct ChatView: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: Metric.tileGap) {
-                    if model.threadRoot == nil, let earlier = messages.earlierRooms[model.chatID] {
+                    if model.threadRoot == nil, let earlier = top.earlier {
                         HeaderPill("Earlier messages", systemImage: "clock") {
                             messages.managedChats[earlier] = "Earlier messages"
                             messages.requestedChat = earlier
@@ -244,7 +252,7 @@ struct ChatView: View {
                     if !model.extraPeople.isEmpty {
                         ExtraPeopleNote(people: model.extraPeople, with: model.otherPerson)
                     }
-                    if model.disappearing != .off, let who = model.disappearingChangedBy {
+                    if let who = top.timerBy {
                         DisappearingNote(changedBy: who == model.ownUserID ? "You" : messages.people.name(ofMatrixID: who))
                     }
                     if history.isEmpty && (model.threadRoot != nil || chatCalls[model.chatID]?.isEmpty != false) {
@@ -254,9 +262,7 @@ struct ChatView: View {
                                 EmptyCard("Start the conversation", systemImage: "bubble.left.and.bubble.right")
                                     .padding(.top, Space.s3)
                             } else {
-                                ProgressView(model.threadRoot == nil ? "Opening channel…" : "Opening thread…")
-                                    .font(Typeface.caption)
-                                    .foregroundStyle(theme.textSecondary.color)
+                                PageShape(.list)
                             }
                         } else if model.loaded {
                             Text(model.channelAccess == nil ? "No messages yet. Say hello." : "No posts yet.")
@@ -265,9 +271,7 @@ struct ChatView: View {
                                 .multilineTextAlignment(.center)
                                 .padding(.top, Space.s3)
                         } else {
-                            ProgressView(model.channelAccess == nil ? "Loading messages…" : "Loading posts…")
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
+                            PageShape(.list)
                                 .padding(.top, Space.s3)
                         }
                     }
@@ -322,7 +326,10 @@ struct ChatView: View {
                     Color.clear
                         .frame(height: Space.hairline)
                         .id(ChatScroll.bottom)
-                        .onAppear { atBottom = true }
+                        .onGeometryChange(for: Bool.self) {
+                            let y = $0.frame(in: .scrollView(axis: .vertical)).minY
+                            return y >= 0 && y <= minHeight + Space.hairline
+                        } action: { atBottom = $0 }
                         .onDisappear { atBottom = false }
                 }
                 .padding(.horizontal, Space.s4)
@@ -330,13 +337,16 @@ struct ChatView: View {
                 .padding(.top, keepsEncryptionVisible ? Space.s5 : Space.s3)
                 .padding(.bottom, keepsEncryptionVisible ? Space.s1 : Space.s3)
                 .frame(minHeight: minHeight, alignment: model.transcriptAlignment)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
-                    guard let settlesUntil, settlesUntil > .now else { return }
-                    proxy.scrollTo(ChatScroll.bottom, anchor: .bottom)
+                .onGeometryChange(for: Bool.self) {
+                    $0.frame(in: .scrollView(axis: .vertical)).minY >= -1
+                } action: { isTop in
+                    // reportsAtTop uses scroll geometry starting with iOS 18.
+                    if #unavailable(iOS 18, macOS 15) { atTop = isTop }
                 }
             }
-            .onOwnScroll { settlesUntil = nil }
-            .defaultScrollAnchor(model.threadRoot == nil ? .bottom : .top)
+            .reportsAtTop($atTop)
+            .onChange(of: atTop) { _, isTop in heldTop = isTop ? nil : liveTop }
+            .chatAnchor(thread: model.threadRoot != nil, atBottom: atBottom)
             .bottomScrollFade()
             .onChange(of: searchEvent) {
                 jumped = false
@@ -405,25 +415,22 @@ struct ChatView: View {
                 messages.openAtFirstUnreadChat = nil
                 proxy.scrollTo(incoming[index].id, anchor: .top)
             }
-            .onChange(of: history.last?.id) {
-                guard searchEvent == nil || jumped else { return }
-                guard appointmentMessageID == nil || openedAppointmentMessage else { return }
+            .onChange(of: history.last?.id, initial: true) { previous, newest in
                 guard let last = history.last else { return }
+                guard ChatScroll.canFollow(searching: searchEvent != nil && !jumped,
+                                           appointment: appointmentMessageID != nil && !openedAppointmentMessage,
+                                           unread: messages.openAtFirstUnreadChat == model.chatID) else { return }
                 if !startedAtBottom {
-                    // The first messages arrive a few at a time: land on the newest without animating,
-                    // and again once the list has laid itself out.
                     startedAtBottom = true
-                    guard model.threadRoot == nil else { return }
-                    // Before iOS 18 nothing says when a finger scrolls, so it settles only while the chat is opening.
-                    settlesUntil = seesOwnScroll ? .distantFuture : .now + 0.3
-                    proxy.scrollTo(ChatScroll.bottom, anchor: .bottom)
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(150))
-                        if settlesUntil != nil { proxy.scrollTo(ChatScroll.bottom, anchor: .bottom) }
+                    // Saved rows already start at the default anchor. Only a first asynchronous
+                    // page needs positioning. Never schedule a second jump after a seek.
+                    if model.threadRoot == nil, previous != newest { proxy.scrollTo(ChatScroll.bottom, anchor: .bottom) }
+                } else if previous != newest, ChatScroll.follows(atBottom: atBottom, newestIsOwn: last.isOwn) {
+                    if model.loaded {
+                        withMotion(Motion.snappy) { proxy.scrollTo(ChatScroll.bottom, anchor: .bottom) }
+                    } else {
+                        proxy.scrollTo(ChatScroll.bottom, anchor: .bottom)
                     }
-                } else if ChatScroll.follows(atBottom: atBottom, newestIsOwn: last.isOwn) {
-                    if seesOwnScroll, model.threadRoot == nil { settlesUntil = .distantFuture }
-                    withMotion(Motion.snappy) { proxy.scrollTo(ChatScroll.bottom, anchor: .bottom) }
                 }
             }
             .onChange(of: pinJump) {
@@ -433,7 +440,7 @@ struct ChatView: View {
                     model.notice = "This message was deleted"
                     return
                 }
-                settlesUntil = nil
+                startedAtBottom = true
                 withMotion(Motion.snappy) { proxy.scrollTo(live.id, anchor: .center) }
             }
             .onChange(of: model.typing.isEmpty) {
@@ -449,7 +456,6 @@ struct ChatView: View {
                    let live = model.messages.first(where: {
                        $0.matrixEventID == source.matrixEventID && $0.appointmentText == source.appointmentText
                    }) {
-                    settlesUntil = nil
                     withMotion(Motion.snappy) { proxy.scrollTo(live.id, anchor: .center) }
                     appointmentLookup = nil
                 } else {
@@ -480,10 +486,10 @@ struct ChatView: View {
             }
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)
-            if model.pinUpdateFailed {
+            if top.pinFailed {
                 Banner(text: "Couldn’t update pins.").padding(.horizontal, Space.s4).padding(.top, Space.s2)
             }
-            if let latest = model.pins.first {
+            if top.hasPins, let latest = model.pins.first {
                 GlassGroup {
                     HStack(spacing: Space.s2) {
                         Image(systemName: "pin")
@@ -505,6 +511,10 @@ struct ChatView: View {
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pinHeight = $0 }
+            } else if top.hasPins {
+                // An unsent pin vanishes immediately, but its space waits until the top.
+                Color.clear.frame(height: pinHeight).accessibilityHidden(true)
             }
             if keepsEncryptionVisible {
                 EncryptionNote(isGroup: model.isGroup && !model.isManaged)
@@ -2214,23 +2224,42 @@ private struct Reactions: View {
     }
 }
 
-private let seesOwnScroll: Bool = { if #available(iOS 18, macOS 15, *) { return true } else { return false } }()
-
-extension View {
-    /// Runs when the person's own finger scrolls. Before iOS 18 nothing says so, and it never runs.
-    @ViewBuilder
-    fileprivate func onOwnScroll(_ action: @escaping () -> Void) -> some View {
+private extension View {
+    /// When a notice changes the viewport, keep the top of the visible messages
+    /// fixed for someone reading back. A new chat still opens at the newest row.
+    @ViewBuilder func chatAnchor(thread: Bool, atBottom: Bool) -> some View {
         if #available(iOS 18, macOS 15, *) {
-            onScrollPhaseChange { _, phase in if phase == .interacting { action() } }
+            defaultScrollAnchor(thread ? .top : .bottom, for: .initialOffset)
+                .defaultScrollAnchor(ChatScroll.sizeAnchor(thread: thread, atBottom: atBottom), for: .sizeChanges)
         } else {
-            self
+            defaultScrollAnchor(thread ? .top : .bottom)
         }
+    }
+}
+
+/// Only hold layout flags and identifiers. Never keep the text of a removed pin.
+struct ChatTop: Equatable {
+    let hasPins: Bool
+    let pinFailed: Bool
+    let earlier: String?
+    let timerBy: String?
+
+    func displayed(atTop: Bool, held: Self?) -> Self {
+        atTop ? self : (held ?? self)
     }
 }
 
 /// Where a chat's list scrolls to, and when.
 enum ChatScroll {
     static let bottom = "chat-bottom"
+
+    static func sizeAnchor(thread: Bool, atBottom: Bool) -> UnitPoint {
+        !thread && atBottom ? .bottom : .top
+    }
+
+    static func canFollow(searching: Bool, appointment: Bool, unread: Bool) -> Bool {
+        !searching && !appointment && !unread
+    }
 
     /// A new message scrolls into view when you were already at the newest one, or it's one you just sent.
     static func follows(atBottom: Bool, newestIsOwn: Bool) -> Bool { atBottom || newestIsOwn }

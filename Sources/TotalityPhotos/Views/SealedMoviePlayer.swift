@@ -85,13 +85,13 @@ struct SealedVideoView: View {
                 )
                 .padding(.horizontal, Space.s4)
             } else {
-                VStack(spacing: Space.s3) {
-                    if let thumbnail = model.cachedThumbnail(item) {
-                        Image(decorative: thumbnail, scale: 1).resizable().scaledToFit()
-                    }
-                    LoadingCard("Photos", status: "Opening the video")
-                        .padding(.horizontal, Space.s4)
-                }
+                PhotoPreview(item: item, thumbnail: model.cachedThumbnail(item))
+                    .padding(.bottom, barHeight - Space.s1)
+            }
+        }
+        .task(id: item.id) {
+            if let image = await model.thumbnail(item), !Task.isCancelled, item.details.blur == nil {
+                await model.rememberBlur(item, image: image)
             }
         }
         .task(id: item.id) {

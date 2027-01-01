@@ -622,6 +622,7 @@ final class Clock: @unchecked Sendable {
         let kept = try #require(try await reopened.cachedHomePreview().first)
         let unsealed = try await reopened.original(of: kept)
         #expect(kept.id == item.id && kept.isWaiting)
+        #expect(BlurCode.image(kept.details.blur) != nil)
         #expect(unsealed != sealed && unsealed != data)
         #expect(PhotoImport.info(from: unsealed).latitude == nil)
         #expect(try PhotoImport.prepare(unsealed).taken == nil)

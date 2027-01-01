@@ -24,4 +24,25 @@ struct ClosingCheckMessagesTests {
         #expect(try source("Sources/TotalityMessages/Views/ChatPersonCard.swift")
             .contains("danger(\"Block or report\"); Chevron()"))
     }
+
+    /// MatrixRustSDK is only in the app target. Cover both the queued attachment
+    /// path and direct sends here, including the boundary with upload parameters.
+    @Test func previewFieldsAreOnlyInEncryptedRoomMediaInfo() throws {
+        let service = try source("App/Totality/MatrixMessagesService.swift")
+        for (signature, count) in [("upload(_ attachment: ComposerUpload", 2),
+                                   ("sendPhoto(_ photo: OutgoingPhoto", 1),
+                                   ("sendVideo(_ video: OutgoingVideo", 1)] {
+            let start = try #require(service.range(of: "    func " + signature))
+            let method = try #require(service[start.upperBound...].components(separatedBy: "\n    }").first)
+            let guardRange = try #require(method.range(of: "guard await room.isEncrypted() else"))
+            let info = method[guardRange.upperBound...]
+            #expect(info.components(separatedBy: "blurhash: await ChatPreview.field(").count == count + 1)
+            #expect(method.components(separatedBy: "ChatPreview.field(").count == count + 1)
+            let params = try #require(info.range(of: "UploadParameters("))
+            #expect(!info[params.lowerBound...].contains("ChatPreview"))
+        }
+        #expect(service.components(separatedBy: "ChatPreview.field(").count == 5)
+        #expect(service.contains("ChatPreview(field: image.info?.blurhash"))
+        #expect(service.contains("ChatPreview(field: video.info?.blurhash"))
+    }
 }

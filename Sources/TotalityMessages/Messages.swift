@@ -150,6 +150,7 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
     public let id: String
     /// The Matrix event ID survives reopening the room and loading a different timeline.
     public let matrixEventID: String?
+    public var preview: ChatPreview?
     public var attachmentName: String?
     /// Opaque filename prefix assigned before handing the attachment to the send queue.
     public var uploadID: UUID?

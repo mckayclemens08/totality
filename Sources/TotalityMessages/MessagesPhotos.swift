@@ -1,6 +1,7 @@
-import Foundation
 import CoreGraphics
+import Foundation
 import ImageIO
+import TotalityCore
 import UniformTypeIdentifiers
 
 /// A photo ready to send: re-encoded on this device, with its small version for the chat.
@@ -125,6 +126,19 @@ public struct GroupPhoto: Sendable, Equatable {
 @MainActor
 final class PhotoMemory {
     private var store: [String: Data] = [:]
+    private(set) var pictures: [String: CGImage] = [:]
+
+    func decode(_ data: Data, key: String) async -> CGImage? {
+        guard store[key] == data else { return nil }
+        if let picture = pictures[key] { return picture }
+        let image = await Task.detached(priority: .userInitiated) {
+            PhotoPrep.picture(data, side: PhotoPrep.thumbnailSide)
+        }.value
+        guard store[key] == data else { return nil }
+        pictures[key] = image
+        return image
+    }
+
     private var order: [String] = []
     private let limit: Int
 
@@ -133,21 +147,62 @@ final class PhotoMemory {
     subscript(key: String) -> Data? {
         get { store[key] }
         set {
+            pictures[key] = nil
             order.removeAll { $0 == key }
             guard let newValue else { store[key] = nil; return }
             store[key] = newValue
             order.append(key)
-            while order.count > limit { store[order.removeFirst()] = nil }
+            while order.count > limit { remove(order.removeFirst()) }
         }
     }
 
     func remove(_ key: String) {
+        pictures[key] = nil
         store[key] = nil
         order.removeAll { $0 == key }
     }
 
     func removeAll() {
+        pictures = [:]
         store = [:]
         order = []
+    }
+}
+
+/// Matrix's optional image/video info travels inside the encrypted room message. Only
+/// interpret our own versioned values. Other clients can omit the field entirely.
+public struct ChatPreview: Sendable, Equatable {
+    private static let prefix = "totality:"
+    let blur: Data?
+    let ratio: CGFloat?
+
+    public static func field(thumbnail: Data, viewOnce: Bool) async -> String? {
+        guard !viewOnce else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            BlurCode.make(data: thumbnail).map { prefix + $0.base64EncodedString() }
+        }.value
+    }
+
+    public init(field: String?, width: UInt64?, height: UInt64?) {
+        if let field, field.utf8.count == Self.prefix.utf8.count + ((BlurCode.length + 2) / 3) * 4,
+           field.hasPrefix(Self.prefix), let code = Data(base64Encoded: String(field.dropFirst(Self.prefix.count))),
+           code.count == BlurCode.length, code.first == 1 {
+            blur = code
+        } else {
+            blur = nil
+        }
+        if let width, let height, width > 0, height > 0 {
+            ratio = CGFloat(width) / CGFloat(height)
+        } else {
+            ratio = nil
+        }
+    }
+}
+
+extension ChatMessage {
+    var mediaRatio: CGFloat {
+        if let ratio = preview?.ratio { return ratio }
+        if case .photo(let w?, let h?) = kind, w > 0, h > 0 { return CGFloat(w) / CGFloat(h) }
+        return 4.0 / 3
     }
 }

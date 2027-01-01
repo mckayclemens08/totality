@@ -77,6 +77,7 @@ func sampleVideo(seconds: Double = 1, side: Int = 64) async throws -> URL {
         let (mac, macCache) = try library(store: store, rows: rows)
         let item = try #require(try await mac.list().items.first)
         #expect(item.details.isVideo)
+        #expect(BlurCode.image(item.details.blur) != nil)
         #expect(try await mac.movie(of: item).read(0..<movie.count) == movie)
         #expect(try macCache.names().contains("\(item.id.uuidString.lowercased()).video"))
         await #expect(throws: PhotoError.notAPhoto) { _ = try await mac.original(of: item) }
@@ -100,6 +101,7 @@ func sampleVideo(seconds: Double = 1, side: Int = 64) async throws -> URL {
         let (mac, _) = try library(store: store, rows: rows)
         let item = try #require(try await mac.list().items.first)
         #expect(item.details.isLive)
+        #expect(BlurCode.image(item.details.blur) != nil)
         #expect(try await mac.original(of: item) == still)
         #expect(try await mac.movie(of: item).read(0..<motion.count) == motion)
         try await mac.deleteForGood(item)
