@@ -7,7 +7,11 @@ import Testing
     /// that show it for work in progress (keys, adding, deleting) or have their own speed pass to come.
     private static let allowed = [
         "TotalityUI/StateCards.swift", "TotalityUI/ReaderFileSheet.swift",
-        "TotalityAccount/", "TotalityAI/", "TotalityGroups/", "TotalityMessages/", "TotalityPhotos/", "TotalityReader/",
+        
+        // Work in progress: making keys, checking a deletion, putting a page on the web.
+        "TotalityAccount/BackupView.swift", "TotalityAccount/AccountPage.swift", "TotalityAccount/DeleteAccountView.swift",
+        "TotalityAccount/ShareProfileView.swift",
+        "TotalityGroups/", "TotalityMessages/", "TotalityPhotos/", "TotalityReader/",
     ]
 
     @Test("No front page falls back to a full-page loading card")

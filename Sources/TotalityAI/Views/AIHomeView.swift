@@ -510,7 +510,7 @@ public struct AIHomeView: View {
     }
 
     private var loadingCard: some View {
-        LoadingCard("Ask Totality", status: "Loading your conversation")
+        PageShape(.list)
     }
 
     private func aboutChip(_ item: AIAskContext) -> some View {

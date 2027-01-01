@@ -23,7 +23,7 @@ struct ProfileSummary: View {
             AccountDetail(text: "Your profile didn't load.")
             HeaderPill("Try again") { Task { await model.loadProfile() } }
         } else {
-            LoadingCard("Profile", status: "Loading your profile")
+            PageShape(.detail)
         }
     }
 }

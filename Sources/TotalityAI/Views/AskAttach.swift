@@ -86,7 +86,7 @@ private struct AskPickSheet: View {
                             }
                         }
                     } else {
-                        LoadingCard(name, status: "Loading")
+                        PageShape(.list)
                     }
                 }
                 .padding(Space.s4)

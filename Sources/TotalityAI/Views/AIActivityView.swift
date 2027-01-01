@@ -120,7 +120,7 @@ public struct AIActivityView: View {
                             }
                         }
                     } else {
-                        LoadingCard("Activity", status: "Loading entries")
+                        PageShape(.list)
                     }
 
                     if hasActivity {
