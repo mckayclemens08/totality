@@ -500,7 +500,7 @@ public struct WebHomeView: View {
                 } else {
                     WebPageHost(page: page).id(page.webView.hashValue)
                         .overlay(alignment: .top) {
-                            if page.isWaiting { LoadingCard("Web", status: "Loading").padding(Space.s4) }
+                            if page.isWaiting { PageShape(.detail).padding(Space.s4) }
                         }
                 }
             }

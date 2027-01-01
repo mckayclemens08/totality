@@ -369,16 +369,18 @@ public struct SocialHomeView: View {
     private var content: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: Space.s4) {
-                    Color.clear.frame(height: 0).id("top")
-                    if let failure = feedFailure {
-                        FailedRefreshCard(hasSaved: !visiblePosts.isEmpty, failure, refresher: model.feedRefresher)
+                SteadyTop(feedBanners, page: [model.feed == .following, friendsOnly]) { banners in
+                    LazyVStack(alignment: .leading, spacing: Space.s4) {
+                        Color.clear.frame(height: 0).id("top")
+                        if let failure = banners.failure {
+                            FailedRefreshCard(hasSaved: !visiblePosts.isEmpty, failure, refresher: model.feedRefresher)
+                        }
+                        if model.me != nil {
+                            StoryRowView(model: model, onOpen: openStories) { newStory = true }
+                        }
+                        feedPills
+                        feedContent(banners)
                     }
-                    if model.me != nil {
-                        StoryRowView(model: model, onOpen: openStories) { newStory = true }
-                    }
-                    feedPills
-                    feedContent
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.bottom, Space.s4)
@@ -412,25 +414,39 @@ public struct SocialHomeView: View {
         return model.feedRefresher.problem
     }
 
+    /// What may appear above the posts. A change waits until the feed is at its top.
+    private struct FeedBanners: Equatable {
+        var failure: String?
+        var offline: Bool
+        var friendsFailed: Bool
+        var bluesky: String?
+    }
+
+    private var feedBanners: FeedBanners {
+        FeedBanners(failure: feedFailure, offline: isOffline,
+                    friendsFailed: model.feed == .following && model.friendsFailed,
+                    bluesky: model.feed == .forYou && model.blueskyOn ? model.blueskyProblem : nil)
+    }
+
     @ViewBuilder
-    private var feedContent: some View {
+    private func feedContent(_ banners: FeedBanners) -> some View {
         switch model.phase {
         case _ where feedFailure != nil && visiblePosts.isEmpty:
             EmptyView()
         case .loading where visiblePosts.isEmpty:
-            LoadingCard("Social", status: "Loading posts…")
+            PageShape(.cards)
         case .unavailable(let message):
             ProblemView(systemImage: "person.crop.circle.badge.exclamationmark", title: "Sign in to use Social", detail: message, retry: nil)
                 .frame(maxWidth: .infinity)
         default:
-            if isOffline {
+            if banners.offline {
                 OfflineLine()
-            } else if model.feed == .following, model.friendsFailed {
+            } else if banners.friendsFailed {
                 StateBanner(SocialModel.friendsFailedLine) {
                     Task { await model.refresh() }
                 }
             }
-            if model.feed == .forYou, model.blueskyOn, let problem = model.blueskyProblem {
+            if let problem = banners.bluesky {
                 Text(problem)
                     .font(Typeface.caption)
                     .foregroundStyle(Theme.current.textSecondary.color)
@@ -449,7 +465,7 @@ public struct SocialHomeView: View {
             // The line above already says why there's nothing here.
             EmptyView()
         } else if posts.isEmpty && model.isLoading {
-            LoadingCard("Social", status: "Loading posts…")
+            PageShape(.cards)
         } else if posts.isEmpty && friendsOnly {
             EmptyFeed(
                 systemImage: "lock", title: "No friends' posts yet",

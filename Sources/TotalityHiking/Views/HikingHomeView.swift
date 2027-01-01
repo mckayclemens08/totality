@@ -463,7 +463,7 @@ public struct HikingHomeView: View {
     }
 
     private var loadingCards: some View {
-        LoadingCard("Hiking", status: "Finding nearby trails")
+        PageShape(.list)
     }
 
     @ViewBuilder

@@ -66,7 +66,7 @@ struct TemplatesView: View {
     private var content: some View {
         switch model.templatesState {
         case .loading:
-            LoadingCard("Templates", status: "Opening templates…")
+            PageShape(.list)
                 .statePage()
         case .failed:
             EmptyCard("Couldn’t open templates", systemImage: "exclamationmark.triangle") {

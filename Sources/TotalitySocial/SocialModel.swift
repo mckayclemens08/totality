@@ -895,7 +895,7 @@ public final class SocialModel {
                 if audience.isEncrypted { (bytes, key) = try MediaSeal.seal(item.data) }
                 let path = try await server.uploadMedia(bytes, contentType: audience.isEncrypted ? "application/octet-stream" : item.contentType)
                 let stored = PostMedia(kind: item.kind, path: path, size: bytes.count, width: item.width, height: item.height,
-                                       duration: item.duration, key: key, store: .totality)
+                                       duration: item.duration, key: key, store: .totality, blur: await Self.blur(item))
                 uploaded.append(stored)
                 media.append(stored)
                 if item.kind != .video { remember(item.data, at: path) }
@@ -970,7 +970,8 @@ public final class SocialModel {
                 if item.audience.isEncrypted { (bytes, key) = try MediaSeal.seal(bytes) }
                 let path = try await server.uploadMedia(bytes, contentType: item.audience.isEncrypted ? "application/octet-stream" : attachment.contentType)
                 media.append(PostMedia(kind: attachment.kind, path: path, size: bytes.count, width: attachment.width,
-                                       height: attachment.height, duration: attachment.duration, key: key, store: .totality))
+                                       height: attachment.height, duration: attachment.duration, key: key, store: .totality,
+                                       blur: await Self.blur(attachment)))
             }
             if let problem = MediaLimits.problem(media, encrypted: item.audience.isEncrypted) { throw SocialError.refused(problem) }
             let title = item.title.isEmpty ? nil : item.title
@@ -1028,7 +1029,7 @@ public final class SocialModel {
                 var key: String?
                 if audience.isEncrypted { (bytes, key) = try MediaSeal.seal(bytes) }
                 let path = try await server.uploadMedia(bytes, contentType: audience.isEncrypted ? "application/octet-stream" : cover.contentType)
-                media = [PostMedia(kind: .photo, path: path, size: bytes.count, width: cover.width, height: cover.height, key: key, store: .totality)]
+                media = [PostMedia(kind: .photo, path: path, size: bytes.count, width: cover.width, height: cover.height, key: key, store: .totality, blur: await Self.blur(cover))]
             }
 
             let tags = article.draft.normalizedTags ?? []

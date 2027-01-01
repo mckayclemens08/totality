@@ -46,6 +46,16 @@ enum PhotoDecode {
     }
 }
 
+/// Decoded post photos, so one scrolled back to is there at once. Bounded by size.
+@MainActor
+enum PostPictureMemory {
+    static let shared: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+}
+
 /// One posted photo, filling its frame. A soft blank while it loads; a plain note and a retry if it can't.
 struct PostPhoto: View {
     let model: SocialModel
@@ -56,37 +66,75 @@ struct PostPhoto: View {
     var onOpen: (() -> Void)? = nil
     var onLike: (() -> Void)? = nil
     @State private var load = MediaLoad()
+    @State private var made: (key: String, image: CGImage?)?
+
+    private var pictureKey: String { "\(item.path)|\(side)" }
+
+    /// The picture, if it's been decoded here or anywhere else in this run of the app.
+    private var decoded: CGImage? {
+        if let made, made.key == pictureKey, let image = made.image { return image }
+        return PostPictureMemory.shared.object(forKey: pictureKey as NSString)
+    }
+
+    private var unreadable: Bool { load.state != .loading && made?.key == pictureKey && made?.image == nil }
+
+    /// Decodes off the main thread, and gives a photo from before blur codes one for next time.
+    private func decode() async {
+        guard case .ready(let data) = load.state, load.loadedPath == item.path else { return }
+        let key = pictureKey, side = side, path = item.path
+        let needsBlur = item.blur == nil && item.store != .bluesky && BlurShelf.shared.code(for: path) == nil
+        var image = PostPictureMemory.shared.object(forKey: key as NSString)
+        if image == nil {
+            image = await Task.detached(priority: .userInitiated) { PhotoDecode.image(data, side: side) }.value
+            if let image {
+                PostPictureMemory.shared.setObject(image, forKey: key as NSString, cost: image.bytesPerRow * image.height)
+            }
+        }
+        if needsBlur, let picture = image {
+            Task.detached(priority: .utility) {
+                if let code = BlurCode.make(picture) { BlurShelf.shared.keep(code, for: path) }
+            }
+        }
+        guard !Task.isCancelled else { return }
+        made = (key, image)
+    }
+
+    @ViewBuilder private func picture(_ image: CGImage) -> some View {
+        let fit = fit || Self.isStrip(width: image.width, height: image.height)
+        let picture = Image(image, scale: 1, label: Text("Photo")).resizable().aspectRatio(contentMode: fit ? .fit : .fill)
+        ZStack {
+            if fit { PhotoOverlay.backdrop.color }
+            if let onLike {
+                picture.likesOnDoubleTap(onOpen: onOpen, onLike: onLike)
+                    .accessibilityLabel("Open photo")
+            } else if let onOpen {
+                Button(action: onOpen) { picture }.buttonStyle(.plain)
+                    .accessibilityLabel("Open photo")
+            } else {
+                picture
+            }
+        }
+    }
 
     var body: some View {
         let theme = Theme.current
         ZStack {
             Rectangle().fill(fit ? PhotoOverlay.backdrop.color : theme.surface.color)
-            switch load.state {
-            case .loading:
-                Image(systemName: "photo").font(Typeface.title)
-                    .foregroundStyle(fit ? PhotoOverlay.secondaryInk.color : theme.textTertiary.color)
-                    .accessibilityLabel("Photo loading")
-            case .ready(let data):
-                if let image = PhotoDecode.image(data, side: side) {
-                    let fit = fit || Self.isStrip(width: image.width, height: image.height)
-                    if fit { PhotoOverlay.backdrop.color }
-                    let picture = Image(image, scale: 1, label: Text("Photo")).resizable().aspectRatio(contentMode: fit ? .fit : .fill)
-                    if let onLike {
-                        picture.likesOnDoubleTap(onOpen: onOpen, onLike: onLike)
-                            .accessibilityLabel("Open photo")
-                    } else if let onOpen {
-                        Button(action: onOpen) { picture }.buttonStyle(.plain)
-                            .accessibilityLabel("Open photo")
-                    } else {
-                        picture
-                    }
-                } else {
-                    failure
-                }
-            case .failed:
+            if case .failed = load.state {
                 failure
+            } else if unreadable {
+                failure
+            } else {
+                FadingPicture(decoded, blur: item.blur ?? BlurShelf.shared.code(for: item.path)) { image in
+                    picture(image)
+                } placeholder: {
+                    Image(systemName: "photo").font(Typeface.title)
+                        .foregroundStyle(fit ? PhotoOverlay.secondaryInk.color : theme.textTertiary.color)
+                        .accessibilityLabel("Photo loading")
+                }
             }
         }
+        .task(id: "\(item.path)-\(side)-\(load.state != .loading)") { await decode() }
         .clipped()
         .task(id: "\(item.path)-\(load.state == .loading)") {
             if load.loadedPath != item.path || load.state == .loading {
