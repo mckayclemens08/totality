@@ -808,21 +808,23 @@ public actor ServerMailStore: MailStore {
                 StorageActivity.didChange()
             } catch let error where error is MailServerError || (error as? MailStoreError) == .noAccount {
                 // Always persist local Sent tracking once a message left so a retired retry cannot resend it.
-                try await vault.keepUnkept(stored)
+                try? await vault.keepUnkept(stored)
                 keptCopy = false
             }
             sent = id
         }
 
         var remaining: MailDraft?
+        // Once it has left for anyone this answers, whatever the draft's records do: a thrown error reads as
+        // nothing sent, and it would be sent again.
         if delivered.count == outcomes.count {
-            try await vault.deleteDraft(draft.id)
+            do { try await vault.deleteDraft(draft.id) } catch where !delivered.isEmpty {}
         } else {
             var rest = draft
             rest.to.removeAll { delivered.contains($0.key) }
             rest.cc.removeAll { delivered.contains($0.key) }
             rest.bcc.removeAll { delivered.contains($0.key) }
-            try await vault.save(rest, at: now())
+            do { try await vault.save(rest, at: now()) } catch where !delivered.isEmpty {}
             remaining = rest
         }
         return MailSendResult(recipients: outcomes, sent: sent, keptCopy: keptCopy, remaining: remaining)
@@ -861,18 +863,20 @@ public actor ServerMailStore: MailStore {
             let copy = OutsideFetchedMessage(
                 outside: id, providerID: providerID, received: date, raw: withBcc, isUnread: false, labels: ["SENT"]
             )
-            try await vault.keepFetched(copy)
+            try? await vault.keepFetched(copy)
             sent = MailVault.fetchedID(id, providerID: providerID, account: self.account)
         }
         var remaining: MailDraft?
+        // Once it has left for anyone this answers, whatever the draft's records do: a thrown error reads as
+        // nothing sent, and it would be sent again.
         if delivered.count == outcomes.count {
-            try await vault.deleteDraft(draft.id)
+            do { try await vault.deleteDraft(draft.id) } catch where !delivered.isEmpty {}
         } else {
             var rest = draft
             rest.to.removeAll { delivered.contains($0.key) }
             rest.cc.removeAll { delivered.contains($0.key) }
             rest.bcc.removeAll { delivered.contains($0.key) }
-            try await vault.save(rest, at: now())
+            do { try await vault.save(rest, at: now()) } catch where !delivered.isEmpty {}
             remaining = rest
         }
         return MailSendResult(recipients: outcomes, sent: sent, keptCopy: true, remaining: remaining)

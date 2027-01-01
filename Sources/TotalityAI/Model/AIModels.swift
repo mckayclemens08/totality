@@ -165,8 +165,11 @@ public struct AIToolUsage: Codable, Sendable, Equatable, Identifiable {
     public let module: ModuleID
     public let count: Int
     public let label: String
+    /// What was read, so each can be opened from under the answer.
+    public var items: [SearchHit]?
 
-    public init(id: UUID = UUID(), module: ModuleID, count: Int, label: String) {
+    public init(id: UUID = UUID(), module: ModuleID, count: Int, label: String, items: [SearchHit]? = nil) {
+        self.items = items
         self.id = id
         self.module = module
         self.count = count
@@ -233,6 +236,18 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
     public static let creating: Set<AIProposedActionKind> = [.createTask, .createCalendarEvent, .saveReaderNote, .saveBookmark]
     static let creationModules: Set<ModuleID> = Set(creating.map(\.module))
 
+    /// Where to look if the app closed while one of these was on its way. Nil for what stays on this
+    /// iPhone, or only opens a screen where the person finishes it.
+    var checkAfterSending: (words: String, module: ModuleID)? {
+        switch self {
+        case .replyEmail, .newEmail: ("Check Mail", .mail)
+        case .sendMessage: ("Check Messages", .messages)
+        case .sendPhotos: ("Check Photos", .photos)
+        case .shareDoc: ("Check Reader", .reader)
+        default: nil
+        }
+    }
+
     /// Inward changes the person can take back for five seconds after approving.
     public var isReversible: Bool { !isOutward && module != .groups }
 
@@ -272,10 +287,9 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
         case .setAlarm: "Set alarm"
         case .startTimer: "Start"
         case .queueTrack: "Play next"
-        case .draftPost: "Post"
+        case .draftPost, .replyPost: "Open draft"
         case .findGroupTime, .requestGroupUpdate, .askGroupSources: "Review"
         case .shareDoc: "Share"
-        case .replyPost: "Reply"
         case .playNow: "Play"
         case .toggleAlarm: "Change"
         case .callPerson: "Call"
@@ -298,6 +312,9 @@ public struct AIProposedAction: Codable, Sendable, Equatable, Identifiable {
     public var body: String
     public var metadata: [String: String]
     public var status: Status
+
+    /// Approved and on its way. Nothing on the card can be pressed.
+    public var isSending: Bool { status == .pending && metadata["sending"] != nil }
 
     public var recipientEmail: String {
         (metadata["to"] ?? recipientOrTarget ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -380,6 +397,30 @@ public struct AIProposedAction: Codable, Sendable, Equatable, Identifiable {
         }
     }
 
+    /// What a receipt row says was done, with the line under it.
+    public func receipt(result: String) -> (title: String, detail: String?) {
+        let words = result.replacingOccurrences(of: "Approved · ", with: "")
+        let time = metadata["when"].flatMap(Double.init).map { Date(timeIntervalSince1970: $0).formatted(date: .omitted, time: .shortened) }
+        switch kind {
+        case .createTask, .createCalendarEvent: return ("Added: \(body)", subtitle)
+        case .completeTask: return ("Done: \(body)", subtitle)
+        case .rescheduleTask: return ("Rescheduled: \(body)", subtitle)
+        case .moveTasks, .moveCalendarEvent: return ("Moved: \(body)", subtitle)
+        case .saveReaderNote: return ("Saved note: \(metadata["title"] ?? "Note")", nil)
+        case .saveBookmark:
+            return (words.hasPrefix("bookmarked in ") ? "Bookmarked in \(words.dropFirst("bookmarked in ".count))" : "Bookmarked", body)
+        case .playNow: return ("Playing \(body)", subtitle)
+        case .queueTrack: return ("Playing next: \(body)", subtitle)
+        case .setAlarm:
+            return (time.map { "Alarm set for \($0)" } ?? "Alarm set",
+                    words.contains("notification") ? "Set as a notification" : body)
+        case .logFood: return ("Logged \(body)", metadata["kcal"].flatMap(Double.init).map { "\(Int($0.rounded())) calories" })
+        case .toggleAlarm: return ("Alarm \(words): \(body)", subtitle)
+        default:
+            return (words.prefix(1).uppercased() + words.dropFirst() + ": \(body)", subtitle)
+        }
+    }
+
     /// The items a step covers, when there's more than one.
     public var itemIDs: [String] { (metadata["itemIDs"] ?? "").split(separator: ",").map(String.init) }
 
@@ -391,7 +432,8 @@ public struct AIProposedAction: Codable, Sendable, Equatable, Identifiable {
         case .moveCalendarEvent where metadata["guests"] == "1": "Guests won't be told."
         case .shareDoc: "Your private copy moves to Recently deleted in Reader. Lowering access later does not erase copies \(recipientOrTarget ?? "they") already received."
         case .sendPhotos: "Photos are encrypted on this iPhone before upload. A sent photo can't be unsent here."
-        case .replyPost: metadata["public"] == "1" ? "Public replies are not encrypted, and anyone can read them." : "Sends when you approve. It can't be unsent."
+        case .replyPost: metadata["public"] == "1" ? "Public replies are not encrypted, and anyone can read them. You post it in Social." : "You post it in Social."
+        case .draftPost: "You post it in Social."
         case .callPerson: "Standard phone calls are not end-to-end encrypted."
         default: kind.isOutward ? "Sends when you approve. It can't be unsent." : nil
         }
@@ -413,6 +455,11 @@ public struct AIProposedAction: Codable, Sendable, Equatable, Identifiable {
 
     /// Why the last yes didn't go through. The card stays, to try again or turn down.
     public var failure: String? { status == .pending ? metadata["failed"] : nil }
+
+    /// Who it didn't reach, or what to check, after a send that went only in part.
+    public var note: String? { status == .approved ? metadata["note"] : nil }
+
+    public var opens: ModuleID? { status == .approved ? metadata["opens"].flatMap { ModuleID(rawValue: $0) } : nil }
 
     /// What the sending module said became of it, such as "Sent" or "Waiting in the Outbox".
     public var outcome: String? {
@@ -456,6 +503,8 @@ public struct AIPlan: Codable, Sendable, Equatable {
         public let undo: [String: String]?
         /// Applied before a Try again that came after its Undo time ran out, so Undo leaves it.
         var settled: Bool? = nil
+        /// Put back on its own, from its receipt row.
+        var undone: Bool? = nil
     }
 
     public enum Status: String, Codable, Sendable {
@@ -472,7 +521,9 @@ public struct AIPlan: Codable, Sendable, Equatable {
     public var failed: [Applied]?
 
     /// Whether Undo has anything to put back.
-    public var canUndo: Bool { applied.contains { $0.settled != true && $0.undo != nil } }
+    public var canUndo: Bool { applied.contains { canUndo($0) } }
+
+    func canUndo(_ item: Applied) -> Bool { item.settled != true && item.undone != true && item.undo != nil }
 
     public init(steps: [AIProposedAction], followUps: [AIProposedAction]) {
         self.steps = steps
@@ -512,6 +563,8 @@ public struct AIWebSearch: Codable, Sendable, Equatable {
     public var status: Status
     /// The question it answers, kept so the results can be summarized for it.
     public var question: String
+    /// Why a search that failed didn't run, and whether asking again could help.
+    public var problem: AIWebSearchProblem?
 
     public init(query: String, question: String) {
         self.query = query

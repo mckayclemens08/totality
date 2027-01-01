@@ -278,7 +278,20 @@ public final class SocialModel {
 
     /// A screen the home tile asked for: the composer or Search.
     public var homeRequest: HomeRequest?
-    public enum HomeRequest: Equatable { case compose, search, followRequests }
+    public enum HomeRequest: Equatable { case compose, search, followRequests, post(UUID) }
+    /// Words Ask drafted, waiting for the composer or a post's reply field. Only the person posts them.
+    var askPost: (text: String, audience: Audience)?
+    var askReply: (post: UUID, text: String)?
+
+    public func composeForAsk(_ text: String, audience: Audience) {
+        askPost = (text, audience)
+        homeRequest = .compose
+    }
+
+    public func replyForAsk(_ text: String, to post: UUID) {
+        askReply = (post, text)
+        homeRequest = .post(post)
+    }
     /// A post another module started, such as a hike, which the composer opens with (issue 240). The app
     /// sets it with `homeRequest = .compose`; the composer takes it and clears it.
     public var draft: PostDraft?

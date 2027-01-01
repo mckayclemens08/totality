@@ -8,6 +8,7 @@ public struct AIHomeView: View {
     private let initialAbout: AIAskContext?
     private let onClose: (() -> Void)?
     private let onOpenActivitySource: ((SearchHit) -> Void)?
+    private let onOpenModule: ((ModuleID) -> Void)?
     private let autoSummarize: Bool
     private let canUse: @MainActor () -> Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -29,6 +30,8 @@ public struct AIHomeView: View {
     @State private var editingProposalID: UUID?
     @State private var editedBody = ""
     @State private var dictation = AIDictation()
+    /// Stays on after the first part is allowed, so the others are still one tap each.
+    @State private var offeringAccess = false
     @State private var reviewingSearch: UUID?
     @State private var searchQuery = ""
     @State private var atBottom = true
@@ -41,7 +44,8 @@ public struct AIHomeView: View {
 
     public init(model: AIModel, about: AIAskContext? = nil, autoSummarize: Bool = false,
                 canUse: @escaping @MainActor () -> Bool = { true }, prompt: String = "",
-                onOpenActivitySource: ((SearchHit) -> Void)? = nil, isSheet: Bool = false, onClose: (() -> Void)? = nil) {
+                onOpenActivitySource: ((SearchHit) -> Void)? = nil, onOpenModule: ((ModuleID) -> Void)? = nil,
+                isSheet: Bool = false, onClose: (() -> Void)? = nil) {
         self.model = model
         self.isSheet = isSheet
         // Words carried in from Search wait in the field; nothing is asked until the person sends them.
@@ -50,6 +54,7 @@ public struct AIHomeView: View {
         self.initialAbout = about
         self.onClose = onClose
         self.onOpenActivitySource = onOpenActivitySource
+        self.onOpenModule = onOpenModule
         self.autoSummarize = autoSummarize
         self.canUse = canUse
     }
@@ -57,6 +62,9 @@ public struct AIHomeView: View {
     private var scopedConversation: UUID? { initialAbout != nil || autoSummarize ? conversation : nil }
 
     private var visibleMessages: [AIMessage] {
+        #if DEBUG
+        if let sample = Self.sampleThread { return sample }
+        #endif
         guard let scopedConversation else { return model.messages }
         return model.messages.filter { $0.conversationID == scopedConversation }
     }
@@ -89,7 +97,7 @@ public struct AIHomeView: View {
                                             quickPromptsRow(for: about)
                                         }
                                     } else if visibleMessages.isEmpty {
-                                        if model.hasAnyGrant {
+                                        if model.hasAnyGrant, !offeringAccess {
                                             readyEmptyState
                                         } else {
                                             emptyGrantState
@@ -371,12 +379,36 @@ public struct AIHomeView: View {
 
     private var emptyGrantState: some View {
         EmptyCard(
-            "Ask Totality can’t see anything yet", systemImage: "sparkles",
+            model.hasAnyGrant ? "What Ask can read" : "Ask Totality can’t see anything yet", systemImage: "sparkles",
             detail: "Choose which modules it may read, and which ones it may suggest changes in. It always asks you before sending, posting or deleting anything."
         ) {
-            HeaderPill("Choose what it can use", systemImage: "slider.horizontal.3", isProminent: true) {
-                showingAccess = true
+            VStack(spacing: Space.s2) {
+                ForEach(model.orderedGrants, id: \.module) { grant in
+                    accessRow(grant)
+                }
+                HeaderPill("Choose what it can use", systemImage: "slider.horizontal.3", isProminent: true) {
+                    showingAccess = true
+                }
             }
+        }
+        .onAppear { offeringAccess = true }
+    }
+
+    private func accessRow(_ grant: AIAccessGrant) -> some View {
+        let theme = Theme.current
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2)) : AnyLayout(HStackLayout(spacing: Space.s3))
+        return layout {
+            TileIconSquare(Self.mark(grant.module).icon, color: Self.mark(grant.module).color, size: Space.s7)
+            Text(grant.name)
+                .font(Typeface.headline)
+                .foregroundStyle(theme.textPrimary.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HeaderPill(grant.read ? "Can read" : "Let it read", isProminent: !grant.read) {
+                Task { await model.setAccessMode(grant.module, to: grant.read ? .off : .read) }
+            }
+            .accessibilityLabel(grant.read ? "Ask can read \(grant.name). Turn off" : "Let Ask read \(grant.name)")
         }
     }
 
@@ -446,6 +478,21 @@ public struct AIHomeView: View {
                     ForEach(message.sourcesRead) { usage in
                         Text(usage.label)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        ForEach(usage.items ?? [], id: \.self) { hit in
+                            Button {
+                                guard canUse(), model.mayOpenSource(hit) else { return }
+                                onOpenActivitySource?(hit)
+                            } label: {
+                                Text(hit.title)
+                                    .font(Typeface.callout)
+                                    .foregroundStyle(theme.textPrimary.color)
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, minHeight: Space.s7, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(SoftPress())
+                            .accessibilityHint("Opens it")
+                        }
                     }
                 } label: {
                     GlassChip(label, wraps: true)
@@ -473,10 +520,10 @@ public struct AIHomeView: View {
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.isHeader)
         return VStack(alignment: .leading, spacing: Space.s2) {
-            if proposal.status == .pending {
+            if proposal.status == .pending, !proposal.isSending {
                 label
             } else {
-                let badge = proposal.outcome ?? statusBadge(proposal.status)
+                let badge = proposal.isSending ? "Sending" : proposal.outcome ?? statusBadge(proposal.status)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Space.s2) {
                         label.fixedSize(horizontal: true, vertical: false)
@@ -556,7 +603,19 @@ public struct AIHomeView: View {
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if proposal.status == .pending {
+            if let note = proposal.note {
+                Label(note, systemImage: "exclamationmark.triangle")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let module = proposal.opens, module != .social, let onOpenModule {
+                HeaderPill(module == .mail ? "Open in Mail" : "Open in Messages", expands: true) {
+                    guard canUse() else { return }
+                    onOpenModule(module)
+                }
+            }
+            if proposal.status == .pending, !proposal.isSending {
                 let actions = dynamicTypeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(spacing: Space.s2))
                     : AnyLayout(HStackLayout(spacing: Space.s2))
@@ -567,6 +626,9 @@ public struct AIHomeView: View {
                         Task {
                             guard canUse() else { return }
                             await model.approve(messageID: messageID, editedBody: overrideBody)
+                            // A post or reply is finished in Social's own composer.
+                            let done = model.messages.first { $0.id == messageID }?.proposal
+                            if done?.opens == .social, canUse() { onOpenModule?(.social) }
                         }
                     }
                     if proposal.kind.isEditable {
@@ -614,7 +676,129 @@ public struct AIHomeView: View {
     }
 
     /// Reversible steps approved together, then a receipt with a short Undo.
-    private func planCard(messageID: UUID, plan: AIPlan) -> some View {
+    @ViewBuilder private func planCard(messageID: UUID, plan: AIPlan) -> some View {
+        if plan.status == .applied, plan.applied.contains(where: { $0.undone != true }) {
+            receiptCard(messageID: messageID, plan: plan)
+        } else {
+            stepsCard(messageID: messageID, plan: plan)
+        }
+    }
+
+    /// One row for each thing done, with its own Undo while there's still time.
+    private func receiptCard(messageID: UUID, plan: AIPlan) -> some View {
+        let theme = Theme.current
+        let rows = plan.applied.compactMap { item in
+            plan.steps.first { $0.id == item.stepID }.map { (step: $0, item: item) }
+        }
+        return TimelineView(.periodic(from: .now, by: 1)) { context in
+            let left = plan.undoUntil.map { Int($0.timeIntervalSince(context.date).rounded(.up)) } ?? 0
+            VStack(alignment: .leading, spacing: Space.s3) {
+                ForEach(rows, id: \.step.id) { row in
+                    if row.step.id != rows.first?.step.id { Divider() }
+                    receiptRow(messageID: messageID, step: row.step, item: row.item,
+                               canUndo: left > 0 && plan.undoUntil != nil && plan.canUndo(row.item))
+                }
+                if plan.failed?.isEmpty == false, let receipt = plan.receipt {
+                    Text(receipt)
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if left > 0, plan.applied.filter({ plan.canUndo($0) }).count > 1 {
+                    HeaderPill("Undo all · \(left) s", expands: true) {
+                        Task { await model.undoPlan(messageID: messageID) }
+                    }
+                }
+                if plan.failed?.isEmpty == false { tryAgain(messageID) }
+            }
+            .padding(Space.s4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile))
+        }
+    }
+
+    private func receiptRow(messageID: UUID, step: AIProposedAction, item: AIPlan.Applied, canUndo: Bool) -> some View {
+        let theme = Theme.current
+        let words = step.receipt(result: item.result)
+        let done = item.undone == true
+        // A saved note opens from its row.
+        let note: SearchHit? = step.kind == .saveReaderNote && !done
+            ? item.undo?["created"].map { SearchHit(module: .reader, itemID: $0, title: step.metadata["title"] ?? "Note") } : nil
+        let lines = VStack(alignment: .leading, spacing: Space.s1) {
+            Text(words.title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+            if let detail = done ? "Undone" : words.detail {
+                Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2)) : AnyLayout(HStackLayout(spacing: Space.s3))
+        return layout {
+            TileIconSquare(Self.mark(step.module).icon, color: Self.mark(step.module).color, size: Space.s7)
+            if let note, let onOpenActivitySource {
+                Button {
+                    guard canUse(), model.canOpen(note) else { return }
+                    onOpenActivitySource(note)
+                } label: { lines }
+                .buttonStyle(SoftPress())
+                .accessibilityHint("Opens the note in Reader")
+            } else {
+                lines.accessibilityElement(children: .combine)
+            }
+            if canUndo {
+                HeaderPill("Undo") { Task { await model.undoStep(messageID: messageID, stepID: step.id) } }
+                    .accessibilityLabel("Undo, \(words.title)")
+            }
+            if !done {
+                Image(systemName: "checkmark")
+                    .font(Typeface.headline)
+                    .foregroundStyle(theme.success.color)
+                    .accessibilityLabel("Done")
+            }
+        }
+    }
+
+    /// Each part of the app's own picture and color, as on its tile.
+    static func mark(_ module: ModuleID) -> (icon: String, color: Color) {
+        let theme = Theme.current
+        let color = switch module {
+        case .reader, .mail, .messages, .clock, .calendar: theme.blue.color
+        case .player, .social, .contacts: theme.plum.color
+        case .health: theme.clay.color
+        case .web, .hiking, .groups: theme.pine.color
+        default: theme.gold.color
+        }
+        let icon = switch module {
+        case .reader: "doc.text"
+        case .mail: "envelope"
+        case .messages: "bubble.left"
+        case .clock: "clock"
+        case .calendar: "calendar"
+        case .player: "music.note"
+        case .social: "person.2"
+        case .contacts: "person.crop.circle"
+        case .health: "chart.bar"
+        case .web: "globe"
+        case .hiking: "figure.hiking"
+        case .groups: "person.3"
+        case .photos: "photo.on.rectangle"
+        default: "checklist"
+        }
+        return (icon, color)
+    }
+
+    private func tryAgain(_ messageID: UUID) -> some View {
+        HeaderPill("Try again", systemImage: "arrow.clockwise", expands: true) {
+            Task {
+                guard canUse() else { return }
+                await model.approvePlan(messageID: messageID)
+            }
+        }
+    }
+
+    private func stepsCard(messageID: UUID, plan: AIPlan) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
             HStack(spacing: Space.s2) {
@@ -672,28 +856,10 @@ public struct AIHomeView: View {
                     }
                     HeaderPill("No", expands: true) { Task { await model.declinePlan(messageID: messageID) } }
                 }
-            case .applied:
-                if let until = plan.undoUntil, plan.canUndo {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        let left = Int(until.timeIntervalSince(context.date).rounded(.up))
-                        if left > 0 {
-                            HeaderPill("Undo · \(left) s", isProminent: true, expands: true) {
-                                Task { await model.undoPlan(messageID: messageID) }
-                            }
-                        }
-                    }
-                }
             default:
                 EmptyView()
             }
-            if plan.failed?.isEmpty == false, plan.status == .applied || plan.status == .failed {
-                HeaderPill("Try again", systemImage: "arrow.clockwise", expands: true) {
-                    Task {
-                        guard canUse() else { return }
-                        await model.approvePlan(messageID: messageID)
-                    }
-                }
-            }
+            if plan.failed?.isEmpty == false, plan.status == .applied || plan.status == .failed { tryAgain(messageID) }
         }
         .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -727,8 +893,16 @@ public struct AIHomeView: View {
                 .font(Typeface.body)
                 .foregroundStyle(theme.textPrimary.color)
                 .fixedSize(horizontal: false, vertical: true)
-            if search.status == .pending {
-                HeaderPill("Review web search", systemImage: "magnifyingglass", isProminent: true, expands: true) {
+            if search.status == .failed, let problem = search.problem {
+                Label(problem.localizedDescription, systemImage: "exclamationmark.triangle")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            // Trying again shows the words again first.
+            if search.status == .pending || search.problem?.canRetry == true && search.status == .failed {
+                HeaderPill(search.status == .failed ? "Try again" : "Review web search", systemImage: "magnifyingglass",
+                           isProminent: true, expands: true) {
                     searchQuery = search.query
                     reviewingSearch = messageID
                 }

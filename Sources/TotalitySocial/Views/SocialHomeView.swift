@@ -172,6 +172,7 @@ public struct SocialHomeView: View {
             case .compose: composing = true
             case .search: open(.findPeople)
             case .followRequests: showingRequests = true
+            case .post(let id): open(.post(id))
             }
         }
         .sheet(isPresented: $showingPrivacy) { SocialSettingsView(model: model, onEditCover: nil) { showingPrivacy = false } }

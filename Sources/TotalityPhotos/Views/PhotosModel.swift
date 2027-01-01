@@ -87,6 +87,8 @@ public final class PhotosModel {
     public private(set) var sharing: (done: Int, total: Int)?
     /// How many items the last share got through.
     public private(set) var lastShareSent = 0
+    /// How many of the last share may have gone without that being confirmed.
+    public private(set) var lastShareUnconfirmed = 0
     /// A photo the home tile asked for. Photos opens it in the viewer and clears this.
     public var requestedItem: UUID?
 
@@ -579,11 +581,13 @@ public final class PhotosModel {
         }
         sharing = (0, plan.items.count)
         lastShareSent = 0
+        lastShareUnconfirmed = 0
         defer { sharing = nil }
         let result = await sender.send(loaders, note: note, to: username) { [weak self] done in
             self?.sharing = (done, plan.items.count)
         }
         lastShareSent = result.sent
+        lastShareUnconfirmed = result.unconfirmed
         return Self.shareNotice(result, plan: plan, longest: sender.longestVideo)
     }
 

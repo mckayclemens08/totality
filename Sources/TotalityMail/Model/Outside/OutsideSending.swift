@@ -154,7 +154,8 @@ struct OutsideSender: Sendable {
                 result.providerID = id
                 return result
             } catch {
-                return everyone(Self.outcome(error, maybeSent: false))
+                // No answer after it was handed over: Gmail may have taken it.
+                return everyone(Self.outcome(error, maybeSent: true))
             }
         case .appPassword(let password):
             guard let signIn = OutsideSignIn(provider: account.provider, address: account.address, appPassword: password) else {

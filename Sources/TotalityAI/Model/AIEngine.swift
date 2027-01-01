@@ -648,7 +648,12 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         case .player: items.count == 1 ? "track" : "tracks"
         default: items.count == 1 ? "item" : "items"
         }
-        return AIToolUsage(module: module, count: items.count, label: "Read \(items.count) \(unit) · \(name)")
+        // Private items kept out of history are never named in it.
+        let named = items.filter { $0.isEphemeral != true }.prefix(6).map {
+            SearchHit(module: module, itemID: $0.id, title: AISecretRedactor.redact($0.title))
+        }
+        return AIToolUsage(module: module, count: items.count, label: "Read \(items.count) \(unit) · \(name)",
+                           items: named.isEmpty ? nil : named)
     }
 
     private static func summarizeFocusedItem(_ item: AIContextItem) -> String {

@@ -2,22 +2,41 @@ import Foundation
 import TotalityCore
 
 extension MessagesModel {
+    public enum AskSend: Equatable, Sendable {
+        case sent
+        /// There's no connection, so it waits in the Outbox like one written in the chat.
+        case queued
+        /// It may have gone, so it must not be sent again.
+        case mayHaveSent
+        case failed(String)
+    }
+
+    /// The sender's words for a delivery that couldn't be confirmed.
+    public static var unconfirmedSend: String { MessagesError.deliveryUnknown.message }
+
     /// Sends one text message that the person approved in Ask Totality, to a chat they already have.
-    /// Returns nil when it was queued, or what went wrong. It's end-to-end encrypted like any message.
-    public func sendForAsk(_ text: String, to chatID: String) async -> String? {
+    /// It's end-to-end encrypted like any message.
+    public func sendForAsk(_ text: String, to chatID: String) async -> AskSend {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return "The message is empty." }
-        guard let service, chats.contains(where: { $0.id == chatID && !$0.isRequest }) else {
-            return "That chat isn’t available right now."
+        guard !text.isEmpty else { return .failed("The message is empty.") }
+        guard let service, let chat = chats.first(where: { $0.id == chatID && !$0.isRequest }) else {
+            return .failed("That chat isn’t available right now.")
         }
         do {
+            if !isOnline {
+                try savePosts(localPosts + [LocalPost(room: chatID, thread: nil, title: chat.title,
+                                                      text: text, draft: text, reply: nil)])
+                return .queued
+            }
             let channel = try await service.openChat(chatID)
             defer { channel.close() }
-            if let access = channel.channelAccess, !access.canPost { return ChannelLabels.followerNote }
+            if let access = channel.channelAccess, !access.canPost { return .failed(ChannelLabels.followerNote) }
             try await channel.send(text, replyingTo: nil)
-            return nil
+            return .sent
+        } catch MessagesError.deliveryUnknown {
+            return .mayHaveSent
         } catch {
-            return Self.describe(error)
+            return .failed(Self.describe(error))
         }
     }
 }
