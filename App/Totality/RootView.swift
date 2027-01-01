@@ -1436,11 +1436,19 @@ struct RootView: View {
         )
     }
 
-    /// The music player and the progress box float above the bar, so a page without the bar has neither.
+    /// The music player and the progress box float above the bar. A page without the bar has only the player.
     private func withMiniPlayer(_ content: some View, inside module: ModuleID?) -> some View {
         Group {
             #if os(iOS)
-            content.environment(\.aboveBar, floating(inside: module))
+            let hasBar = module.map { showsModuleBar($0) } ?? true
+            content.environment(\.aboveBar, hasBar ? floating(inside: module) : nil)
+                // A page without the bar, such as a chat, keeps what's playing at its foot.
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if !hasBar, let player = floating(inside: module) {
+                        player.padding(.vertical, Space.s2).background(Backdrop())
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { miniPlayerHeight = $0 }
+                    }
+                }
             #else
             content.safeAreaInset(edge: .bottom, spacing: 0) {
                 floating(inside: module)
@@ -1475,8 +1483,7 @@ struct RootView: View {
     }
 
     private func playerSummary(inside module: ModuleID?) -> NowPlayingSummary? {
-        guard showsMiniPlayer, let summary = audioFocus.summary, needsMiniPlayer(summary, inside: module),
-              module.map({ showsModuleBar($0) }) ?? true else { return nil }
+        guard showsMiniPlayer, let summary = audioFocus.summary, needsMiniPlayer(summary, inside: module) else { return nil }
         return summary
     }
 
@@ -1635,9 +1642,9 @@ struct RootView: View {
 
     /// The same height, handed to pages inside a module's `NavigationStack`, which the inset can't reach.
     private func coveredByBar(_ module: ModuleID) -> CGFloat {
-        let bar = showsModuleBar(module) ? moduleBarHeight : 0
-        guard playerSummary(inside: module) != nil || showsProgressBox(inside: module) else { return bar }
-        return bar + miniPlayerHeight
+        // The bar's height already counts what floats above it.
+        if showsModuleBar(module) { return moduleBarHeight }
+        return playerSummary(inside: module) == nil ? 0 : miniPlayerHeight
     }
 
     private func showsModuleBar(_ module: ModuleID) -> Bool {
