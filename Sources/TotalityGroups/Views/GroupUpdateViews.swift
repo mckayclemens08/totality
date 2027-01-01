@@ -218,7 +218,7 @@ struct GroupVersionsView: View {
                         Text("Older versions can be restored for 30 days.")
                             .font(Typeface.callout).foregroundStyle(Theme.current.textSecondary.color)
                     } else {
-                        LoadingCard("Groups", status: "Opening versions")
+                        PageShape(.list)
                     }
                     if let failure { Text(failure).font(Typeface.callout).foregroundStyle(Theme.current.danger.color) }
                 }

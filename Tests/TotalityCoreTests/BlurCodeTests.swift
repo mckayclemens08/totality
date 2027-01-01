@@ -59,7 +59,13 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: readable.path), "the readable file of an earlier build goes")
         await shelf.open(store())
         shelf.keep(code, for: "a")
-        try await Task.sleep(for: .milliseconds(300))
+        // The batch delay doesn't guarantee the utility task has finished its atomic write.
+        let reader = store()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if await reader.load([String: Data].self, key: "blur-shelf") != nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
         let next = BlurShelf()
         await next.open(store())
         #expect(next.code(for: "a") == code)

@@ -139,9 +139,12 @@ struct GroupDocsUITests {
             nonisolated let module = ModuleID.reader
             nonisolated let kinds: Set<ContentKind> = [.file]
             private(set) var copies: [URL] = []
+            private var offline = true
+            func reconnect() { offline = false }
             func mailAttachments() -> [ReaderAttachment] { [] }
             func mailAttachment(_ item: ReaderAttachment, maxBytes: Int) throws -> Data { throw ReaderAttachmentError.missing }
             func copy(_ item: ReaderAttachment) throws -> URL {
+                if offline { throw URLError(.notConnectedToInternet) }
                 let place = try ReaderCopies.place(named: item.filename)
                 try Data("%PDF-1.7 Atlas".utf8).write(to: place)
                 copies.append(place)
@@ -159,12 +162,26 @@ struct GroupDocsUITests {
             filename: "Atlas.pdf", mimeType: "application/pdf", detail: "PDF", byteCount: 14
         )
         let library = Library()
-        let added = await owner.addFromReader(book, source: library, in: try #require(owner.group(room)))
+        owner.folderPause = .milliseconds(5)
+        let jobs = ProgressJobs(showsAfter: .zero, lingers: .seconds(60))
+        owner.jobs = jobs
+        owner.startReaderUpload(book, source: library, in: try #require(owner.group(room)))
+        let task = try #require(owner.docUploadTasks[room])
+        for _ in 0..<1000 where owner.waitingFiles.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(owner.waitingFiles.count == 1)
+        let job = try #require(jobs.jobs.first)
+        #expect(job.state == .waiting)
+        #expect(await library.copies.isEmpty)
+        await library.reconnect()
+        let added = await task.value
+        #expect(owner.waitingFiles.isEmpty)
+        #expect(await library.copies.count == 1)
+        #expect(jobs.job(job.id)?.state == .finished)
         #expect(added != nil)
         #expect(owner.docUploadState[room] == nil)
         // One that fails leaves no plain copy either: Try again makes another from the Reader.
         _ = await owner.topUpDocPool(in: try #require(owner.group(room)))
-        rooms.uploadBlobHandler = { _, _ in throw SharedRoomError.unavailable("Offline") }
+        rooms.uploadBlobHandler = { _, _ in throw SharedRoomError.failed("File refused") }
         #expect(await owner.addFromReader(book, source: library, in: try #require(owner.group(room))) == nil)
         let copies = await library.copies
         #expect(copies.count == 2)
@@ -307,7 +324,37 @@ struct GroupDocsUITests {
         #expect(uploadStateAfterCancel == nil)
     }
 
-    @Test func failedUploadKeepsOriginalAndRetryEncryptsAndCreatesDoc() async throws {
+    @Test func cancellingWhileWaitingNeverResumes() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
+        let room = try #require(await owner.create(name: "Receipts", template: .empty, showStatus: false))
+        #expect(await owner.topUpDocPool(in: try #require(owner.group(room))))
+        let group = try #require(owner.group(room))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).txt")
+        try Data("Receipt".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let calls = UploadCounter()
+        rooms.uploadBlobHandler = { _, _ in
+            calls.count()
+            throw URLError(.networkConnectionLost)
+        }
+        owner.startFileUpload(file, in: group)
+        let task = try #require(owner.docUploadTasks[room])
+        for _ in 0..<1000 where owner.waitingFiles.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(owner.waitingFiles.count == 1)
+        owner.cancelUpload(in: group)
+        rooms.uploadBlobHandler = nil
+        #expect(await task.value == nil)
+        #expect(calls.calls == 1)
+        #expect(owner.waitingFiles.isEmpty)
+        #expect(owner.docUploadState[room] == nil)
+        #expect(owner.group(room)?.docPool.count == group.docPool.count)
+        #expect(owner.group(room)?.docs.isEmpty == true)
+    }
+
+    @Test(arguments: [true, false])
+    func lostSignalResumesOnceAndOnlyRefusalNeedsRetry(offline: Bool) async throws {
         let rooms = FakeRooms(me: "mckay")
         let owner = GroupsModel(rooms: rooms)
         owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
@@ -325,36 +372,28 @@ struct GroupDocsUITests {
         try originalData.write(to: tempFile, options: .atomic)
         defer { try? FileManager.default.removeItem(at: tempFile) }
 
-        rooms.uploadBlobHandler = { _, _ in
-            throw SharedRoomError.unavailable("Try again when you’re online.")
-        }
-
         let group1 = try #require(owner.group(groupRoom))
-        let firstAttempt = await owner.uploadFile(tempFile, caption: "Parking receipt", in: group1)
-        #expect(firstAttempt == nil)
-
-        let failedState = owner.docUploadState[groupRoom]
-        var failedName = ""
-        var failedHeadline: String?
-        if case .failed(_, let filename, _, _, _) = failedState {
-            failedName = filename
-            failedHeadline = failedState?.failureHeadline
-        }
-        #expect(failedName == tempFile.lastPathComponent)
-        let expectedHeadline = "\(tempFile.lastPathComponent) couldn’t upload. The original is still on your phone."
-        #expect(failedHeadline == expectedHeadline)
-
-        let originalStillExists = FileManager.default.fileExists(atPath: tempFile.path)
-        #expect(originalStillExists)
-        await owner.load()
-        let poolCountAfterFailure = owner.group(groupRoom)?.docPool.count ?? 0
-        #expect(poolCountAfterFailure == 2)
-
-        // Allow upload on retry and verify ciphertext differs from plaintext and decrypts cleanly.
+        // Hold off the owner's automatic refill so we can count exactly what the upload consumed.
+        owner.toppingUpPoolRooms.insert(groupRoom)
+        defer { owner.toppingUpPoolRooms.remove(groupRoom) }
+        let jobs = ProgressJobs(showsAfter: .zero, lingers: .seconds(60))
+        owner.jobs = jobs
+        owner.folderPause = .milliseconds(5)
+        let connected = SendableBox(false)
+        let sent = UploadCounter()
+        let attempts = UploadCounter()
+        let firstBytes = SendableBox<Data?>(nil)
         let ciphertextBox = SendableBox<Data?>(nil)
         let locationBox = SendableBox<String?>(nil)
         rooms.uploadBlobHandler = { sealedURL, progress in
             let bytes = try Data(contentsOf: sealedURL)
+            if !connected.get() {
+                attempts.count()
+                if firstBytes.get() == nil { firstBytes.set(bytes) }
+                if offline { throw SharedRoomError.unavailable("Offline") }
+                throw SharedRoomError.failed("File refused")
+            }
+            sent.count()
             ciphertextBox.set(bytes)
             progress(1)
             let location = "mxc://usetotality.com/retry-\(UUID().uuidString.lowercased())"
@@ -362,13 +401,74 @@ struct GroupDocsUITests {
             return location
         }
 
-        let retryRoomOpt = await owner.retryUpload(in: group1)
+        let upload: Task<String?, Never>?
+        if offline {
+            owner.startFileUpload(tempFile, caption: "Parking receipt", in: group1)
+            upload = try #require(owner.docUploadTasks[groupRoom])
+            // Stay offline beyond the old three retries.
+            for _ in 0..<1000 where attempts.calls < 5 { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(attempts.calls >= 5)
+            #expect(owner.waitingFiles.count == 1)
+            #expect(jobs.jobs.first?.state == .waiting)
+            let job = try #require(jobs.jobs.first)
+            #expect(jobs.controls(of: job.id).retry == nil)
+            #expect(jobs.controls(of: job.id).cancel != nil)
+            #expect(await owner.retryUpload(in: group1) == nil)
+        } else {
+            upload = nil
+            let firstAttempt = await owner.uploadFile(tempFile, caption: "Parking receipt", in: group1)
+            #expect(firstAttempt == nil)
+
+            let failedState = owner.docUploadState[groupRoom]
+            var failedName = ""
+            var failedHeadline: String?
+            if case .failed(_, let filename, _, _, _) = failedState {
+                failedName = filename
+                failedHeadline = failedState?.failureHeadline
+            }
+            #expect(failedName == tempFile.lastPathComponent)
+            let expectedHeadline = "\(tempFile.lastPathComponent) couldn’t upload. The original is still on your phone."
+            #expect(failedHeadline == expectedHeadline)
+        }
+        #expect(FileManager.default.fileExists(atPath: tempFile.path))
+        await owner.load()
+        #expect(owner.group(groupRoom)?.docPool.count == 2)
+        #expect(owner.group(groupRoom)?.docs.isEmpty == true)
+        // The bytes get through, but the group is unreachable when it's time to claim a room.
+        if offline {
+            rooms.historyReads.removeAll()
+            rooms.failHistory = [groupRoom]
+        }
+        connected.set(true)
+        let retryRoomOpt: String?
+        if let upload {
+            for _ in 0..<1000 where sent.calls == 0 || !rooms.historyReads.contains(groupRoom) || owner.waitingFiles.isEmpty {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            #expect(rooms.historyReads.contains(groupRoom))
+            #expect(sent.calls == 1)
+            #expect(jobs.jobs.first?.state == .waiting)
+            #expect(owner.group(groupRoom)?.docs.isEmpty == true)
+            rooms.failHistory = []
+            retryRoomOpt = await upload.value
+            #expect(owner.waitingFiles.isEmpty)
+            #expect(jobs.jobs.first?.state == .finished)
+            #expect(firstBytes.get() == ciphertextBox.get())
+        } else {
+            retryRoomOpt = await owner.retryUpload(in: group1)
+            #expect(firstBytes.get() != ciphertextBox.get())
+        }
+        #expect(await owner.retryUpload(in: group1) == nil)
+        #expect(sent.calls == 1)
         let retryRoom = try #require(retryRoomOpt)
         #expect(owner.docUploadState[groupRoom] == nil)
 
         await owner.load()
         let groupAfterRetry = try #require(owner.group(groupRoom))
         #expect(groupAfterRetry.docPool.count == 1)
+        let originalRooms = Set(group1.docPool.map(\.room))
+        #expect(originalRooms.contains(retryRoom))
+        #expect(Set(groupAfterRetry.docPool.map(\.room)) == originalRooms.subtracting([retryRoom]))
         #expect(groupAfterRetry.docs.count == 1)
 
         let ciphertext = try #require(ciphertextBox.get())

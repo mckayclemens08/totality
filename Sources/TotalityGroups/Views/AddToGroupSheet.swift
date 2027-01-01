@@ -36,8 +36,8 @@ public struct AddToGroupSheet: View {
                     if let problem { StateBanner(problem, systemImage: "exclamationmark.triangle") }
                     if let chosen, progress != nil {
                         if isAdded { added(to: chosen) } else { adding(to: chosen) }
-                    } else if model.phase == .loading {
-                        LoadingCard("Groups", status: "Opening your groups")
+                    } else if model.phase == .loading && groups.isEmpty {
+                        PageShape(.list)
                     } else if groups.isEmpty {
                         EmptyCard("You don’t run any groups yet", systemImage: "person.3")
                     } else {
@@ -70,7 +70,10 @@ public struct AddToGroupSheet: View {
         if model.docUploadState[group.room] != nil {
             GroupUploadCard(model: model, group: group)
         } else {
-            LoadingCard(group.name, status: "Adding \(item.filename)")
+            VStack(alignment: .leading, spacing: Space.s2) {
+                Text(group.name).font(Typeface.headline)
+                ProgressView("Adding \(item.filename)").font(Typeface.callout)
+            }.itemCard()
         }
     }
 

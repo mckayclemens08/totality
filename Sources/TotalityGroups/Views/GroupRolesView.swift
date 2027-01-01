@@ -20,7 +20,7 @@ struct GroupRolesView: View {
                     EmptyCard("Only admins can manage roles", systemImage: "lock")
                 } else if model.stale.contains(live.room) || live.listingIncomplete || live.roles.isIncomplete {
                     if model.refreshing {
-                        LoadingCard("Roles", status: "Opening roles")
+                        PageShape(.list)
                     } else {
                         ProblemCard("Couldn’t load roles", systemImage: "exclamationmark.triangle",
                                     detail: live.roles.isIncomplete ? "\(live.owner.map { personName($0, faces) } ?? "The owner")’s phone hasn’t sent them to this one yet." : "Check your connection.") {

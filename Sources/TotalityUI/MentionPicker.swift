@@ -47,15 +47,20 @@ public actor MentionShelf {
         }
         let old = readAt.map { ContinuousClock.now - $0 > Self.freshFor } ?? true
         if old, reading == nil {
-            let task = Task { await read() }
+            // A cold picker is waiting on this read. A refresh already has names to show.
+            let task = Task(priority: kept == nil ? .userInitiated : nil) { await read() }
             reading = task
-            Task {
-                let found = await task.value
-                self.keep(found, from: task)
+            if kept != nil {
+                Task {
+                    let found = await task.value
+                    self.keep(found, from: task)
+                }
             }
         }
         if let kept { return Self.matches(typed, in: kept) }
-        let found = await reading?.value ?? []
+        guard let task = reading else { return [] }
+        let found = await task.value
+        keep(found, from: task)
         return self.owner == owner ? Self.matches(typed, in: found) : []
     }
 

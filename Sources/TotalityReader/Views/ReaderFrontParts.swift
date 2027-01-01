@@ -1,4 +1,5 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
 /// The colored tile before a row, or a book's cover.
@@ -47,15 +48,50 @@ struct ReaderRowIcon: View {
     }
 }
 
+/// Both cover styles get their size from the enclosing row. The saved Home image
+/// is available synchronously, even before the vault opens.
+struct ReaderCoverPicture<Picture: View, Fallback: View>: View {
+    let item: ReaderItem?
+    let model: ReaderModel?
+    @ViewBuilder let picture: (CGImage) -> Picture
+    @ViewBuilder let fallback: () -> Fallback
+    @State private var thumbnail: CGImage?
+    @State private var loadedKey: String?
+
+    var body: some View {
+        let key = item.flatMap { $0.isBook ? $0.coverBlurKey : nil }
+        let saved = item.flatMap { model?.homeCover(for: .item($0)) }
+        let image = (key == loadedKey ? thumbnail : nil) ?? saved
+        let blur = key == loadedKey || image != nil ? nil : key.flatMap { BlurShelf.shared.code(for: $0) }
+        FadingPicture(image, blur: blur, picture: picture, placeholder: fallback)
+            .task(id: key) {
+                guard let key, let model, let item else { return }
+                let found = await CoverThumbnails.shared.image(for: item, in: model.vault) { [weak model] in
+                    await model?.drive?.keptCopy(forShelf: item.id)
+                }
+                guard !Task.isCancelled, !model.closed else { return }
+                thumbnail = found
+                loadedKey = key
+                if let cover = found ?? saved { item.keepCoverBlur(cover) }
+            }
+    }
+}
+
+extension ReaderItem {
+    var coverBlurKey: String { "reader-cover-\(id)-\(updatedAt.timeIntervalSinceReferenceDate.bitPattern)" }
+
+    func keepCoverBlur(_ image: CGImage, on shelf: BlurShelf = .shared) {
+        guard isBook, shelf.code(for: coverBlurKey) == nil, let code = BlurCode.make(image) else { return }
+        shelf.keep(code, for: coverBlurKey)
+    }
+}
+
 /// A book's own cover, or a drawn one. `title` is written on a drawn cover big enough to read it.
 struct ReaderBookArt: View {
     let id: UUID
     let title: String?
     let item: ReaderItem?
     let model: ReaderModel
-
-    @State private var thumbnail: CGImage?
-    @State private var loadedID: UUID?
 
     private var scene: String {
         #if DEBUG
@@ -69,23 +105,14 @@ struct ReaderBookArt: View {
             .overlay { art }
             .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
             .accessibilityHidden(true)
-            .task(id: item?.id) {
-                guard let item, item.isBook else { return }
-                let image = await CoverThumbnails.shared.image(for: item, in: model.vault) { [weak model] in
-                    await model?.drive?.keptCopy(forShelf: item.id)
-                }
-                guard !Task.isCancelled else { return }
-                thumbnail = image
-                loadedID = item.id
-            }
     }
 
-    @ViewBuilder private var art: some View {
-        if let thumbnail, loadedID == item?.id {
+    private var art: some View {
+        ReaderCoverPicture(item: item, model: model) { thumbnail in
             Image(decorative: thumbnail, scale: 1)
                 .resizable()
                 .scaledToFill()
-        } else {
+        } fallback: {
             ZStack(alignment: .leading) {
                 SceneArt(scene)
                 if let title {

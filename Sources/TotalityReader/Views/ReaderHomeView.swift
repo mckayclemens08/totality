@@ -371,37 +371,23 @@ struct ReaderCover: View {
     var item: ReaderItem? = nil
     var model: ReaderModel? = nil
 
-    @State private var thumbnail: CGImage?
-    @State private var loadedID: UUID?
-
     var body: some View {
         let theme = Theme.current
         let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-        Group {
-            if let thumbnail, loadedID == item?.id {
-                Image(decorative: thumbnail, scale: 1)
-                    .resizable()
-                    .aspectRatio(contentMode: fills(thumbnail) ? .fill : .fit)
-            } else {
-                Image(systemName: systemImage)
-                    .font(Typeface.headline)
-                    .foregroundStyle(toneID != nil ? Theme.light.accentOn.color : (isAccent ? theme.accentOn.color : theme.accent.color))
-            }
+        ReaderCoverPicture(item: item, model: model) { thumbnail in
+            Image(decorative: thumbnail, scale: 1)
+                .resizable()
+                .aspectRatio(contentMode: fills(thumbnail) ? .fill : .fit)
+        } fallback: {
+            Image(systemName: systemImage)
+                .font(Typeface.headline)
+                .foregroundStyle(toneID != nil ? Theme.light.accentOn.color : (isAccent ? theme.accentOn.color : theme.accent.color))
         }
         .frame(width: width, height: height)
         .background(toneID.map { CoverTone.tone(for: $0.uuidString).color }
                     ?? (isAccent ? theme.accent.color : theme.highlight.color), in: shape)
         .clipShape(shape)
         .accessibilityHidden(true)
-        .task(id: item?.id) {
-            guard let model, let item, item.isBook else { return }
-            let image = await CoverThumbnails.shared.image(for: item, in: model.vault) { [weak model] in
-                await model?.drive?.keptCopy(forShelf: item.id)
-            }
-            guard !Task.isCancelled else { return }
-            thumbnail = image
-            loadedID = item.id
-        }
     }
 
     /// A page nearly the cover's own shape fills it, so no strip of colour shows along two edges. A real cover

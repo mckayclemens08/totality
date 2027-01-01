@@ -1,4 +1,5 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
 /// The Reader's home tile at each size, on the soft accent (redesign, 2026-11-17). Small is the front
@@ -176,16 +177,17 @@ private struct ReaderHeroContent: View {
     }
 
     var body: some View {
+        let blur = loadedItem == entry.coverItem ? nil : entry.coverItem.flatMap { BlurShelf.shared.code(for: $0.coverBlurKey) }
         let realCover = model.homeCover(for: entry) ?? (loadedItem == entry.coverItem ? thumbnail : nil)
         let playing = model.homeIsListening && !model.listen.isPaused
         ZStack {
-            if let realCover {
+            FadingPicture(realCover, blur: blur) { realCover in
                 Image(decorative: realCover, scale: 1)
                     .resizable()
                     .scaledToFill()
                     .blur(radius: 24)
                     .clipped()
-            } else {
+            } placeholder: {
                 SceneArt(backdropSceneName)
             }
             LinearGradient(
@@ -197,7 +199,7 @@ private struct ReaderHeroContent: View {
                 endPoint: .trailing
             )
             HStack(alignment: .top, spacing: 18) {
-                coverArt(realCover)
+                coverArt(realCover, blur: blur)
                     .frame(width: 126, height: 184)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .shadow(color: Color.black.opacity(0.28), radius: 10, x: 0, y: 6)
@@ -275,25 +277,30 @@ private struct ReaderHeroContent: View {
             #if DEBUG
             if model.isHomeSample { return }
             #endif
-            guard let item = entry.coverItem, item.isBook, model.homeCover(for: entry) == nil else { return }
+            guard let item = entry.coverItem, item.isBook, !model.closed else { return }
+            if let saved = model.homeCover(for: entry) {
+                item.keepCoverBlur(saved)
+                return
+            }
             let image = await CoverThumbnails.shared.image(for: item, in: model.vault) { [weak model] in
                 await model?.drive?.keptCopy(forShelf: item.id)
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !model.closed else { return }
             thumbnail = image
             loadedItem = item
             if let image {
+                item.keepCoverBlur(image)
                 await model.rememberHomeCover(image, for: item)
             }
         }
     }
 
-    @ViewBuilder private func coverArt(_ realCover: CGImage?) -> some View {
-        if let realCover {
+    @ViewBuilder private func coverArt(_ realCover: CGImage?, blur: Data?) -> some View {
+        FadingPicture(realCover, blur: blur) { realCover in
             Image(decorative: realCover, scale: 1)
                 .resizable()
                 .scaledToFill()
-        } else {
+        } placeholder: {
             ZStack(alignment: .topLeading) {
                 SceneArt(coverSceneName)
                 let isLightTop = coverSceneName.hasPrefix("dawn")

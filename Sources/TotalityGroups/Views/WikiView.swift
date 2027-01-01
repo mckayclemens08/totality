@@ -88,7 +88,7 @@ struct WikiView: View {
         } else if model.wikiFailures.contains(channel.room) || !model.shownChannels(of: group).contains(channel) || model.isSaved(group) {
             retry
         } else {
-            LoadingCard("Wiki", status: "Opening pages")
+            PageShape(.list)
         }
     }
 }
