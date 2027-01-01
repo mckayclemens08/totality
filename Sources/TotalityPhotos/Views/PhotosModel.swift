@@ -83,6 +83,11 @@ public final class PhotosModel {
     public var sender: (any PersonSender)?
     /// Makes tasks from photos, through the registry (issue 123, step 4). Nil hides Add to Tasks.
     @ObservationIgnored public var taskMaker: (any TaskMaker)?
+    /// Where uploads, imports and saves show while they run.
+    @ObservationIgnored var jobs = ProgressJobs.shared
+    /// The upload's line in the progress box, and whether the person held or stopped it.
+    @ObservationIgnored private var uploadJob: UUID?
+    @ObservationIgnored private var uploadHeld = false
     /// How far a share has got, while one is going.
     public private(set) var sharing: (done: Int, total: Int)?
     /// How many items the last share got through.
@@ -281,10 +286,13 @@ public final class PhotosModel {
 
     /// Sends what's waiting, and says what's stopping it.
     public func upload() async {
-        guard let library else { return }
+        guard let library, uploadJob.flatMap(jobs.job)?.state != .paused else { return }
+        uploadHeld = false
         // Asks iOS for time to finish if Totality goes into the background. It's up to iOS how long.
         let background = BackgroundTime.begin()
-        let report = await library.upload()
+        let report = await library.upload { [weak self] done, total in
+            await self?.uploadReached(done, of: total, in: library) ?? false
+        }
         background.end()
         isFull = report.full
         if report.offline { isOffline = true }
@@ -297,6 +305,69 @@ public final class PhotosModel {
             StorageActivity.didChange()
         }
         waitingCount = items.filter(\.isWaiting).count
+        settleUpload(report)
+    }
+
+    private func uploadReached(_ done: Int, of total: Int, in running: PhotoLibrary) -> Bool {
+        // A run for a library that's been put away reports nothing, so another account never sees it.
+        guard running === library else { return false }
+        if uploadJob.flatMap(jobs.job)?.isOver != false {
+            // A stopped job stays stopped for the rest of this run.
+            if uploadHeld { return false }
+            let job = ProgressJob(module: .photos, name: total == 1 ? "1 photo" : "\(total.formatted()) photos",
+                                  icon: "photo", destination: "To Photos", key: "photos-upload",
+                                  amount: .items(done: done, total: total))
+            uploadJob = jobs.start(job, controls: uploadControls())
+        }
+        guard !uploadHeld, let uploadJob else { return false }
+        jobs.set(uploadJob, .running)
+        jobs.report(uploadJob, .items(done: done, total: total))
+        return true
+    }
+
+    private func uploadControls() -> ProgressControls {
+        ProgressControls(
+            pause: { [weak self] in self?.uploadHeld = true },
+            resume: { [weak self] in Task { await self?.resumeUpload() } },
+            cancel: { [weak self] in
+                self?.uploadHeld = true
+                let done = self?.uploadJob.flatMap { self?.jobs.job($0)?.amount.done } ?? 0
+                return "\(done.formatted()) uploaded. The rest stay on this iPhone and upload later."
+            },
+            retry: { [weak self] in Task { await self?.upload() } }
+        )
+    }
+
+    /// The run may still be finishing the photo it was on when paused. Carrying on lets that run continue,
+    /// and starts one only if it has ended. The library never runs two.
+    private func resumeUpload() async {
+        uploadHeld = false
+        await upload()
+    }
+
+    private func settleUpload(_ report: PhotoUploadReport) {
+        // A run that found another going did nothing, and leaves that one's line alone.
+        guard let uploadJob, let job = jobs.job(uploadJob) else { return }
+        guard report.waiting + report.sent > 0 else {
+            if job.state == .waiting, waitingCount == 0 { jobs.end(uploadJob) }
+            return
+        }
+        guard job.state == .running else { return }
+        if report.offline {
+            jobs.set(uploadJob, .waiting)
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(10))
+                if self?.jobs.job(uploadJob)?.state == .waiting { await self?.upload() }
+            }
+        } else if report.full {
+            jobs.set(uploadJob, .failed(title: "Your space is full", detail: "\(report.sent.formatted()) are in"))
+        } else if report.waiting > 0 {
+            let left = report.waiting == 1 ? "1 photo didn’t go" : "\(report.waiting.formatted()) photos didn’t go"
+            jobs.set(uploadJob, .failed(title: left, detail: "\(report.sent.formatted()) are in"))
+        } else {
+            jobs.report(uploadJob, .items(done: report.sent, total: report.sent))
+            jobs.finish(uploadJob)
+        }
     }
 
     /// The library as it is after sync brought things in.
@@ -335,7 +406,19 @@ public final class PhotosModel {
         defer { isAdding = false }
         var added: [PhotoItem] = []
         var problems = AddProblems()
+        var looked = 0
+        let job = jobs.start(
+            ProgressJob(module: .photos, name: picks.count == 1 ? "1 item" : "\(picks.count.formatted()) items",
+                        icon: "photo.badge.plus", destination: "To Photos", step: "Getting them ready",
+                        amount: .items(done: 0, total: picks.count)),
+            controls: .init(cancel: { [weak self] in
+                self?.stopRequested = true
+                return "What’s already in stays."
+            })
+        )
         for pick in picks {
+            jobs.report(job, .items(done: looked, total: picks.count), step: "Getting them ready")
+            looked += 1
             if stopRequested { break }
             var made: [URL] = []
             do {
@@ -371,6 +454,8 @@ public final class PhotosModel {
             if phase != .ready { phase = .ready }
         }
         notice = Self.addNotice(problems)
+        // The upload takes over the box from here.
+        if jobs.job(job)?.isOver == false { jobs.end(job) }
         await upload()
     }
 

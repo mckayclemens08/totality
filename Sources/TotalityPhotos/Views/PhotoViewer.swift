@@ -259,6 +259,11 @@ struct PhotoViewer: View {
     private func save() {
         guard let item = items.first(where: { $0.id == current }) else { return }
         isSaving = true
+        // No cancel: iOS can't be stopped partway through adding to its Photos.
+        var line = ProgressJob(module: .photos, name: item.details.isVideo ? "1 video" : "1 photo",
+                               icon: "square.and.arrow.down", destination: "To your Photos", step: "Saving")
+        line.opens = false
+        let job = model.jobs.start(line)
         Task {
             defer { isSaving = false }
             do {
@@ -274,9 +279,12 @@ struct PhotoViewer: View {
                     try await PhotoSaver.save(try await model.original(item))
                 }
                 model.notice = "Saved to your Photos."
+                model.jobs.finish(job)
             } catch PhotoSaver.Failure.notAllowed {
+                model.jobs.end(job)
                 model.notice = "Totality isn't allowed to add to your Photos. You can allow it in Settings, under Privacy, then Photos."
             } catch {
+                model.jobs.set(job, .failed(title: "Not saved", detail: "Try again from the photo"))
                 model.notice = "The photo couldn't be saved. Try again in a moment."
             }
         }

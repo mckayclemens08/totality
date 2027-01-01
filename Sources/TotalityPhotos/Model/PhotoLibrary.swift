@@ -428,14 +428,19 @@ public actor PhotoLibrary {
 
     /// Uploads what's waiting, one photo at a time, and stops at the first thing that needs the person
     /// or the network. Safe to call again at any point.
-    public func upload() async -> PhotoUploadReport {
+    ///
+    /// `before` is told how far it is ahead of each photo, and stops the run by returning false: what's left
+    /// stays waiting.
+    public func upload(before: (@Sendable (_ done: Int, _ total: Int) async -> Bool)? = nil) async -> PhotoUploadReport {
         var report = PhotoUploadReport()
         guard !isClosed, !isUploading, let waiting = try? waiting() else { return report }
         isUploading = true
         defer { isUploading = false }
         await finishDeletions()
         report.waiting = waiting.count
-        for details in waiting {
+        for (index, details) in waiting.enumerated() {
+            guard !isClosed else { break }
+            if let before, !(await before(index, waiting.count)) { break }
             guard !isClosed else { break }
             do {
                 try await send(details)

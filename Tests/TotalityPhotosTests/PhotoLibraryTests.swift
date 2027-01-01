@@ -217,6 +217,18 @@ final class Clock: @unchecked Sendable {
         await #expect(throws: PhotoError.closed) { try await module.attachable() }
     }
 
+    @Test func aHeldUploadLeavesTheRestWaitingAndCarriesOnWithoutSendingTwice() async throws {
+        let store = FakeStore()
+        let (library, _) = try newLibrary(account: mckay, key: key, store: store, rows: FakeRows())
+        _ = try await library.add(samplePhoto())
+        _ = try await library.add(samplePhoto())
+        let held = await library.upload { done, _ in done < 1 }
+        #expect(held == PhotoUploadReport(sent: 1, waiting: 1))
+        let rest = await library.upload { _, total in total == 1 }
+        #expect(rest == PhotoUploadReport(sent: 1, waiting: 0))
+        #expect(await store.all().count == 4)
+    }
+
     @Test func aPhotoIsSealedOnTheDeviceUploadedAndOpensOnAnotherDevice() async throws {
         let store = FakeStore()
         let rows = FakeRows()

@@ -455,6 +455,10 @@ final class ComposerDelivery {
         if item.waiting != nil {
             jobs.set(job, .waiting)
         } else if item.mayHaveSent {
+            // Never sent again from here: only the chat can show whether it arrived.
+            var controls = jobs.controls(of: job)
+            controls.retry = nil
+            jobs.replace(controls, of: job)
             jobs.set(job, .failed(title: "May have sent", detail: "Check the chat"))
         } else {
             // A retry that answers a message, or needs keys first, is the chat's to do.

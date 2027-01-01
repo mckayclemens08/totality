@@ -75,7 +75,8 @@ extension PhotosModel {
 
     /// Starts a run unless one is going. Safe to call whenever.
     func startSync() {
-        guard syncRecord?.isOn == true, syncTask == nil else { return }
+        guard syncRecord?.isOn == true, syncTask == nil, jobs.id(for: Self.syncKey).flatMap(jobs.job)?.state != .paused
+        else { return }
         syncTask = Task { [weak self] in
             await self?.runSyncNow()
             self?.syncTask = nil
@@ -103,14 +104,58 @@ extension PhotosModel {
         let background = BackgroundTime.begin()
         defer { background.end() }
         let report = await librarySync.run(network: { await NetworkCheck.isOnWiFi() }) { [weak self] done, total in
-            await MainActor.run { self?.syncProgress = (done, total) }
+            await MainActor.run { self?.syncReached(done, of: total, in: librarySync) }
         }
         syncProgress = nil
         syncReport = report
+        settleSync(report)
         syncRecord = try? await librarySync.record()
         if report.full { isFull = true }
         if report.brought > 0 { await refreshAfterSync() }
         SyncSchedule.ask()
+    }
+
+    private static var syncKey: String { "photos-sync" }
+
+    private func syncReached(_ done: Int, of total: Int, in running: LibrarySync) {
+        guard running === librarySync else { return }
+        syncProgress = (done, total)
+        guard total > 0 else { return }
+        if let id = jobs.id(for: Self.syncKey), jobs.job(id)?.isOver == false {
+            jobs.report(id, .items(done: done, total: total))
+            return
+        }
+        // A run that was stopped is finishing its last item: it isn't a new one.
+        guard !Task.isCancelled else { return }
+        let job = ProgressJob(module: .photos, name: "Backing up this iPhone", icon: "arrow.triangle.2.circlepath",
+                              destination: "To Photos", key: Self.syncKey, amount: .items(done: done, total: total))
+        jobs.start(job, controls: .init(
+            pause: { [weak self] in self?.stopSync() },
+            resume: { [weak self] in
+                Task {
+                    // The stopped run ends after the item it's on. Only then can another start.
+                    await self?.syncTask?.value
+                    self?.startSync()
+                }
+            },
+            cancel: { [weak self] in
+                self?.stopSync()
+                let done = self?.jobs.id(for: Self.syncKey).flatMap { self?.jobs.job($0)?.amount.done } ?? 0
+                return "\(done.formatted()) backed up. The rest stay on this iPhone."
+            }
+        ))
+    }
+
+    private func settleSync(_ report: SyncReport) {
+        guard let id = jobs.id(for: Self.syncKey), jobs.job(id)?.state == .running else { return }
+        if report.full {
+            jobs.set(id, .failed(title: "Your space is full", detail: "The rest stay on this iPhone"))
+        } else if report.remaining == 0 {
+            jobs.finish(id)
+        } else {
+            // Waiting for Wi-Fi, or one that can't go: the Photos page says which.
+            jobs.end(id)
+        }
     }
 
     /// The line under the library about sync, or nil when it's off.
