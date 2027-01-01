@@ -1947,6 +1947,13 @@ public final class ChatModel {
         }
         let reply = replyingTo
         replyingTo = nil
+        // Making it smaller is the long part, and it goes on with the chat left. No pause: it can't be held.
+        var line = ProgressJob(module: .messages, name: "1 video", icon: "video",
+                               destination: delivery.destination.map { "To \($0.title)" } ?? "To a chat",
+                               step: "Getting it ready")
+        line.opens = false
+        let job = delivery.jobs.start(line)
+        defer { delivery.jobs.end(job) }
         do {
             notice = nil
             var video = try await (viewOnce ? VideoPrep.prepareOnce(original) : VideoPrep.prepare(original))

@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Observation
+import TotalityCore
 
 enum ChannelCommand: String {
     case mute = "/mute", unmute = "/unmute"
@@ -203,6 +204,12 @@ final class ComposerDelivery {
     private var task: Task<Void, Error>?
     let store: ComposerStore?
     var storageError: String?
+    /// Where an upload shows once the chat is left.
+    @ObservationIgnored var jobs = ProgressJobs.shared
+    /// The chat it goes to, as the progress box names it, and that chat's room for opening it.
+    @ObservationIgnored var destination: (title: String, room: String)?
+    /// Sends one that didn't go again, through the queue that never sends twice.
+    @ObservationIgnored var retry: (@MainActor (_ id: UUID, _ disappearing: Bool) -> Void)?
 
     init(store: ComposerStore?) {
         self.store = store
@@ -231,6 +238,9 @@ final class ComposerDelivery {
     /// It can't go as things are. It stays here to be tried again or removed.
     func stopWaiting(_ id: UUID, because reason: String) {
         guard active != id, let index = items.firstIndex(where: { $0.id == id }) else { return }
+        if let job = jobs.id(for: Self.jobKey(id)), jobs.job(job)?.state == .waiting {
+            jobs.set(job, .failed(title: "Didn’t send", detail: "Kept in the chat"))
+        }
         items[index].waiting = nil
         items[index].failure = reason
         save()
@@ -289,6 +299,7 @@ final class ComposerDelivery {
 
     func discard(_ id: UUID) {
         guard active != id else { return }
+        if let job = jobs.id(for: Self.jobKey(id)), jobs.job(job)?.isOver == false { jobs.end(job) }
         items.removeAll { $0.id == id }
         save()
         do {
@@ -309,6 +320,7 @@ final class ComposerDelivery {
         items[index].failure = nil
         active = id
         progress = nil
+        let job = startJob(item, disappearing: disappearing)
         let attempt = Task { [weak self] in
             try Task.checkCancellation()
             let upload: ComposerUpload
@@ -336,7 +348,9 @@ final class ComposerDelivery {
                     let manifest = try await ChatFileManifest.prepare(data, id: id, store: store,
                                                                      transport: transport) { fraction in
                         Task { @MainActor in
-                            if self?.active == id { self?.progress = fraction * 0.99 }
+                            guard self?.active == id else { return }
+                            self?.progress = fraction * 0.99
+                            self?.report(job, item, fraction * 0.99)
                         }
                     }
                     upload = .manifest(manifest, name: item.name)
@@ -356,7 +370,9 @@ final class ComposerDelivery {
             if case .manifest = upload { base = 0.99 } else { base = 0 }
             try await channel.upload(upload, uploadID: id, replyingTo: reply) { fraction in
                 Task { @MainActor in
-                    if self.active == id { self.progress = base + (1 - base) * fraction }
+                    guard self.active == id else { return }
+                    self.progress = base + (1 - base) * fraction
+                    self.report(job, item, base + (1 - base) * fraction)
                 }
             }
         }
@@ -366,6 +382,7 @@ final class ComposerDelivery {
         active = nil
         switch result {
         case .success:
+            jobs.finish(job)
             discard(id)
             return true
         case .failure(let error):
@@ -384,8 +401,69 @@ final class ComposerDelivery {
                     items[i].failure = attempt.isCancelled ? "Upload cancelled" : MessagesModel.describe(error)
                 }
                 save()
+                settle(job, items[i], reply: reply)
             }
             return false
+        }
+    }
+
+    private static func jobKey(_ id: UUID) -> String { "message-\(id.uuidString)" }
+
+    private func startJob(_ item: DraftAttachment, disappearing: Bool) -> UUID {
+        let icon: String = switch item.kind {
+        case .photo: "photo"
+        case .video: "video"
+        case .file(let mime): mime == "audio/mp4" ? "waveform" : "doc"
+        }
+        let line = ProgressJob(module: .messages, name: item.displayName, icon: icon,
+                               destination: destination.map { "To \($0.title)" } ?? "To a chat",
+                               key: Self.jobKey(item.id), item: destination?.room, step: "Sending")
+        // No pause: an upload on its way can only be stopped.
+        var controls = ProgressControls()
+        let id = item.id
+        controls.cancel = { [weak self] () -> String in self?.stopFromBox(id) ?? "" }
+        if let again = retry {
+            controls.retry = { () -> Void in again(id, disappearing) }
+        }
+        return jobs.start(line, controls: controls)
+    }
+
+    private func stopFromBox(_ id: UUID) -> String {
+        let kept = "Not sent. It’s kept in the chat."
+        guard active == id else {
+            stopWaiting(id, because: "Upload cancelled")
+            return kept
+        }
+        let handedOver = items.first { $0.id == id }?.mayHaveSent == true
+        cancel()
+        return handedOver ? "It may already have been sent." : kept
+    }
+
+    /// Bytes for a file sent as it is. A photo or video is made smaller first, so only its share is true.
+    private func report(_ job: UUID, _ item: DraftAttachment, _ fraction: Double) {
+        let amount: ProgressJob.Amount = if case .file = item.kind {
+            .bytes(done: Int(Double(item.byteCount) * fraction), total: item.byteCount)
+        } else {
+            .share(fraction)
+        }
+        jobs.report(job, amount)
+    }
+
+    private func settle(_ job: UUID, _ item: DraftAttachment, reply: String?) {
+        // Cancelled from the box: it already says so.
+        guard jobs.job(job)?.isOver == false else { return }
+        if item.waiting != nil {
+            jobs.set(job, .waiting)
+        } else if item.mayHaveSent {
+            jobs.set(job, .failed(title: "May have sent", detail: "Check the chat"))
+        } else {
+            // A retry that answers a message, or needs keys first, is the chat's to do.
+            if item.needsKeys || reply != nil {
+                var controls = jobs.controls(of: job)
+                controls.retry = nil
+                jobs.replace(controls, of: job)
+            }
+            jobs.set(job, .failed(title: "Didn’t send", detail: "Kept in the chat"))
         }
     }
 }
