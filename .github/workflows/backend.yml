@@ -169,6 +169,7 @@ jobs:
         run: |
           docker run -d --name tuwunel -p 127.0.0.1:8008:8008 \
             -e TUWUNEL_CONFIG=/etc/tuwunel.toml \
+            -e TUWUNEL_ADMIN_EXECUTE="[\"users create-user totality-admin $(cat /tmp/matrix-test/admin-password)\"]" \
             -v /tmp/matrix-test/tuwunel.toml:/etc/tuwunel.toml:ro \
             -v /tmp/matrix-test/data:/var/lib/tuwunel \
             ghcr.io/matrix-construct/tuwunel@sha256:c7c2e2c1133eb0806e762f2669eb89c734354704e7f0f50992d91ea921c456cb

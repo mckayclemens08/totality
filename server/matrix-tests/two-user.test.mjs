@@ -38,6 +38,15 @@ async function signIn(handle) {
   return { token: json.access_token, id: json.user_id }
 }
 
+async function adminSignIn() {
+  const { status, json } = await call(null, 'POST', '/login', {
+    type: 'm.login.password', identifier: { type: 'm.id.user', user: 'totality-admin' },
+    password: readFileSync(`${dir}/admin-password`, 'utf8'),
+  })
+  assert.equal(status, 200, JSON.stringify(json))
+  return json.access_token
+}
+
 const tx = () => randomUUID()
 
 // The server refuses with 403, or 404 so as not to say the chat exists. Either is a no.
@@ -245,11 +254,11 @@ describe('removing a website device', () => {
 })
 
 // Account deletion (GAP-05 / D5) against the real pinned Tuwunel 1.9.4 server in CI.
-// `one` is created first on a fresh throwaway database, so it holds server admin privileges unless
-// MATRIX_ADMIN_TOKEN is supplied.
+// Signing in with a pass never makes anyone an administrator, the first person included. The server makes
+// `totality-admin` as it starts, which no username can be, and it signs in with a password.
 describe('deleting an account against Tuwunel', () => {
   test('checks group ownership, deactivates the account, rejects sign-in, and removes it from rooms', async () => {
-    const adminToken = process.env.MATRIX_ADMIN_TOKEN ?? one.token
+    const adminToken = await adminSignIn()
     const leavingHandle = `del_${randomUUID().slice(0, 8)}`
     const memberHandle = `stay_${randomUUID().slice(0, 8)}`
     const leaving = await signIn(leavingHandle)

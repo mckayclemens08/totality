@@ -182,7 +182,8 @@ export const privatePostBody = (words: string, group: string, post: string) => `
 /** The app's `ModuleID` and `ContentKind`. A link naming anything else is ordinary words, as in the app. */
 export const SHARED_MODULES = ("reader calendar mail player photos money ai messages calls social web tasks weather clock contacts hiking news health groups").split(" ");
 export const SHARED_KINDS = ("file note doc photo video audio post event transaction ai_memory bookmark mail_marks mail_settings mail_keys mail_draft mail_outside photo_album reader_drive "
-  + "reader_places task task_list home_layout weather_places clock_items contact hike music_catalog news_article health_item").split(" ");
+  + "reader_places task task_list home_layout weather_places clock_items clock_alarms contact call_log hike "
+  + "hike_trail hike_groups hike_template doc_version doc_versions calendar_alerts music_catalog news_library db_rules news_article health_item").split(" ");
 
 /** What a message sharing one of Totality's own things says here, or null for any other words. The message holds only
     the thing's ID, and it opens in the app. The app's chat list words it the same way. */
