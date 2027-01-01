@@ -19,7 +19,7 @@ import Testing
 /// - `arrivesLater` (returns `.notHere` -> `.arriving`, then `.opened` on retry once data arrives)
 /// - `gone` (returns `.gone(words)` once confirmed deleted/expired/ended and surfaces notice once)
 /// through the REAL `AlertRouter` and the REAL module models.
-@Suite("Stage 1 AlertRouter Matrix")
+@Suite("Stage 1 AlertRouter Matrix", ScratchFolder())
 @MainActor
 struct AlertMatrixTests {
     enum Phase: String, CaseIterable {
@@ -640,7 +640,7 @@ struct AlertMatrixTests {
         }
         let now = Date(timeIntervalSince1970: 1_760_000_000)
         let key = try ContentRootKey.generate()
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("snap-io-\(UUID().uuidString)")
+        let tempDir = ScratchFolder.root.appendingPathComponent("snap-io-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let store = SavedSnapshotStore.encrypted(rootKey: key, account: "u1", baseDirectory: tempDir)
         let payload = Payload(

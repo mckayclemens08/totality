@@ -397,7 +397,7 @@ extension GroupsModel {
     /// How many tries a file gets, and how many may fail one after another before it's the group and not them.
     private static let triesPerFile = 3, refusedInARow = 5
     /// A file that isn't on this phone gets about a quarter of an hour to become reachable.
-    private static let mostCopyWaits = 60
+    static let mostCopyWaits = 60
     /// How many files are on their way at once. More only share the same connection.
     private static let filesAtOnce = 4
 

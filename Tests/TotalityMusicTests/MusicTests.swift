@@ -25,7 +25,7 @@ final class MusicMemoryKeyStore: KeyStore, @unchecked Sendable {
 }
 
 @MainActor
-@Suite("Totality Music")
+@Suite("Totality Music", ScratchFolder())
 struct MusicTests {
     private func makeWAVData(seconds: Double = 0.25) -> Data {
         let sampleRate: UInt32 = 22_050
@@ -58,7 +58,7 @@ struct MusicTests {
     }
 
     @Test func importsEncryptsPlaysBackAndDeletesUploadedAudioAndPlaylists() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("music-vault-\(UUID().uuidString)")
+        let dir = ScratchFolder.root.appendingPathComponent("music-vault-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
@@ -116,7 +116,7 @@ struct MusicTests {
     }
 
     @Test func twoUserIsolationUser2CannotDecryptUser1MusicOrReadTokens() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("music-twouser-\(UUID().uuidString)")
+        let dir = ScratchFolder.root.appendingPathComponent("music-twouser-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
@@ -175,7 +175,7 @@ struct MusicTests {
         let token = OAuthTokenBundle(accessToken: "fixture-token", expiresAt: Date().addingTimeInterval(600),
                                      scopes: "user-library-read")
         try provider.saveToken(token, to: keyStore, name: "spotify.oauth")
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let vault = MusicVault(store: MusicMemoryStore(), rootKey: try .generate(), cacheDirectory: directory)
         let model = MusicModel(vault: vault, providers: provider)

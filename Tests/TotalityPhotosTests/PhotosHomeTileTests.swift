@@ -50,7 +50,7 @@ private func library(
     with photos: [Data], opened: Bool = true, beforeList: (@Sendable () async -> Void)? = nil
 ) async throws -> PhotosModel {
     let account = UUID().uuidString.lowercased()
-    let cache = try FileBlobStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("photos-tile-\(UUID().uuidString)"))
+    let cache = try FileBlobStore(directory: ScratchFolder.root.appendingPathComponent("photos-tile-\(UUID().uuidString)"))
     let library = PhotoLibrary(
         account: account, rootKey: try ContentRootKey.generate(), cache: cache,
         rows: RowsClient(fake: FakeRows(), account: account, beforeList: beforeList), store: StoreClient(fake: FakeStore(), account: account)
@@ -78,7 +78,7 @@ private func grid(_ model: PhotosModel, size: TileSize) -> some View {
 }
 
 @MainActor
-@Suite struct PhotosHomeTileTests {
+@Suite(ScratchFolder()) struct PhotosHomeTileTests {
     @Test("Medium shows a row of the four newest, large two rows, the square three")
     func rowsForEachSize() async throws {
         let model = try await library(with: trip)
@@ -156,7 +156,7 @@ import AppKit
 /// when TOTALITY_RENDER_DIR is set. The grid is part of it on purpose: the tile once went blank there
 /// while it rendered fine on its own.
 @MainActor
-@Suite struct RenderPhotosTiles {
+@Suite(ScratchFolder()) struct RenderPhotosTiles {
     private func write(_ view: some View, name: String, to directory: String) throws {
         let renderer = ImageRenderer(content: view.padding(Space.s4).background(Theme.current.bg.color))
         renderer.scale = 2

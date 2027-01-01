@@ -23,14 +23,14 @@ private final class FakePoster: SharePosting, @unchecked Sendable {
     }
 }
 
-@MainActor @Suite struct SafariShareTests {
+@MainActor @Suite(ScratchFolder()) struct SafariShareTests {
     let chat = ShareChannel(room: "!chat:x", group: "Boulder crew", name: "chat", members: 8)
     let weekends = ShareChannel(room: "!weekends:x", group: "Boulder crew", name: "weekends", members: 5)
     let general = ShareChannel(room: "!general:x", group: "Studio North", name: "general", members: 12)
     let page = SharedPage(url: URL(string: "https://fieldnotes.example/flatirons"), title: "A winter walk in the Flatirons", selection: nil)
 
     func handoff() throws -> ShareHandoff {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("safari-\(UUID().uuidString)")
+        let folder = ScratchFolder.root.appendingPathComponent("safari-\(UUID().uuidString)")
         let handoff = ShareHandoff(folder: folder, keys: ShareKeys())
         try handoff.writeDirectory(ShareDirectory(account: "a1", channels: [general, weekends, chat]))
         return handoff
@@ -109,7 +109,7 @@ private final class FakePoster: SharePosting, @unchecked Sendable {
     }
 }
 
-@MainActor @Suite struct SafariShareReviewTests {
+@MainActor @Suite(ScratchFolder()) struct SafariShareReviewTests {
     @Test("An out-of-date channel says to open Totality, and Change channel is always there")
     func outOfDate() async throws {
         final class Stale: SharePosting, @unchecked Sendable {
@@ -117,7 +117,7 @@ private final class FakePoster: SharePosting, @unchecked Sendable {
             func post(note: String, link: URL, in room: String) async throws { throw SharePostingError.outOfDate }
         }
         let channel = ShareChannel(room: "!chat:x", group: "Boulder crew", name: "chat", members: 8)
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("safari-\(UUID().uuidString)")
+        let folder = ScratchFolder.root.appendingPathComponent("safari-\(UUID().uuidString)")
         let handoff = ShareHandoff(folder: folder, keys: ShareKeys())
         try handoff.writeDirectory(ShareDirectory(account: "a1", channels: [channel]))
         let model = SafariShareModel(page: SharedPage(url: URL(string: "https://example.com"), title: "Page", selection: nil),
@@ -132,7 +132,7 @@ private final class FakePoster: SharePosting, @unchecked Sendable {
 
     @Test("A link Reader can't open is deleted; links for another account stay")
     func prune() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("safari-\(UUID().uuidString)")
+        let folder = ScratchFolder.root.appendingPathComponent("safari-\(UUID().uuidString)")
         let handoff = ShareHandoff(folder: folder, keys: ShareKeys())
         try handoff.enqueue(SharedLink(account: "a2", url: nil, title: "Theirs", selection: "words"))
         try Data("garbage".utf8).write(to: folder.appendingPathComponent(UUID().uuidString.lowercased() + ".link"))

@@ -20,10 +20,10 @@ private final class FakeTranscript: GroupTranscript {
 }
 
 @MainActor
-@Suite("Decrypted group export")
+@Suite("Decrypted group export", ScratchFolder())
 struct GroupExportTests {
     @Test func zipFileWriterMakesAValidZip() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("big.bin")
@@ -59,7 +59,7 @@ struct GroupExportTests {
         let safe = GroupsModel.fileSafe(long)
         #expect(safe.hasSuffix(".pdf"))
         #expect(safe.count <= 84)
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let zip = try ZipFileWriter(url: folder.appendingPathComponent("z.zip"))

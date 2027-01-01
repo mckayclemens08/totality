@@ -484,6 +484,7 @@ extension GroupsModel {
         grants: GroupDocGrants?,
         initialPayloads: (@MainActor (UUID) async throws -> [String])?,
         isAnotherTry: Bool = false,
+        lostConnection: (() -> Void)? = nil,
         in shown: Group
     ) async -> String? {
         guard !isWorking, !closed, !waitsForCopy(shown) else { return nil }
@@ -592,10 +593,15 @@ extension GroupsModel {
                 in: latestGroup,
                 own: own,
                 ownRole: ownRole,
-                looked: looked
+                looked: looked,
+                lostConnection: lostConnection
             )
             return finished ? room : nil
         } catch {
+            if Self.isConnection(error), let lostConnection {
+                lostConnection()
+                return nil
+            }
             notice = Self.describe(error)
             return nil
         }
@@ -611,7 +617,8 @@ extension GroupsModel {
         in group: Group,
         own: String,
         ownRole: GroupRole,
-        looked: AccessLook
+        looked: AccessLook,
+        lostConnection: (() -> Void)?
     ) async -> Bool {
         let pending = PendingIncompleteDoc(
             room: room,
@@ -679,7 +686,8 @@ extension GroupsModel {
             return true
         } catch {
             pendingIncompleteDocs[room] = pending
-            notice = Self.describe(error)
+            if Self.isConnection(error), let lostConnection { lostConnection() }
+            else { notice = Self.describe(error) }
             _ = await refresh(checking: nil)
             return false
         }
@@ -688,6 +696,10 @@ extension GroupsModel {
     /// Retries finishing a claimed doc room that failed after claim without claiming another pool room.
     @discardableResult
     public func retryIncompleteDoc(_ doc: GroupDoc, in shown: Group) async -> String? {
+        await retryIncompleteDoc(doc, in: shown, lostConnection: nil)
+    }
+
+    private func retryIncompleteDoc(_ doc: GroupDoc, in shown: Group, lostConnection: (() -> Void)?) async -> String? {
         guard !isWorking, !closed, let pending = pendingIncompleteDocs[doc.room] else { return nil }
         isWorking = true
         defer { isWorking = false }
@@ -727,12 +739,14 @@ extension GroupsModel {
                 in: group,
                 own: own,
                 ownRole: ownRole,
-                looked: looked
+                looked: looked,
+                lostConnection: lostConnection
             )
             await loadDocs(in: shown)
             return finished ? pending.room : nil
         } catch {
-            notice = Self.describe(error)
+            if Self.isConnection(error), let lostConnection { lostConnection() }
+            else { notice = Self.describe(error) }
             return nil
         }
     }
@@ -1847,16 +1861,20 @@ extension GroupsModel {
 
     /// One piece of a sealed file. A connection that drops, as it does when Totality is left, costs that piece
     /// alone and not the ones before it.
-    func sendPiece(_ piece: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
+    func sendPiece(_ piece: URL, upload: UUID? = nil, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
         var tries = 0
+        defer { if let upload { waitingFiles.remove(upload) } }
         while true {
+            try Task.checkCancellation()
+            guard !closed else { throw CancellationError() }
             do {
                 return try await rooms.uploadEncryptedBlob(piece, progress: progress)
-            } catch where Self.isConnection(error) && tries < 3 {
+            } catch where Self.isConnection(error) && (upload != nil || tries < 3) {
                 try Task.checkCancellation()
-                tries += 1
+                if let upload { waitingFiles.insert(upload) }
                 await waitToBeInFront()
-                try await Task.sleep(for: folderPause)
+                try await Task.sleep(for: folderPause * (upload == nil ? 1 : 1 << min(tries, 4)))
+                tries += 1
             }
         }
     }
@@ -1895,15 +1913,35 @@ extension GroupsModel {
         return await docUploadTasks[shown.room]?.value
     }
 
+    private func readerCopy(_ item: ReaderAttachment, from source: any ReaderAttachmentSource, upload: UUID) async throws -> URL {
+        var waits = 0
+        defer { waitingFiles.remove(upload) }
+        while !closed {
+            try Task.checkCancellation()
+            do {
+                return try await source.copy(item)
+            } catch {
+                guard waits < Self.mostCopyWaits,
+                      Self.isConnection(error) || (error as? CocoaError)?.code == .ubiquitousFileUnavailable else { throw error }
+                waitingFiles.insert(upload)
+                try await Task.sleep(for: folderPause * (1 << min(waits, 4)))
+                waits += 1
+                await waitToBeInFront()
+            }
+        }
+        throw CancellationError()
+    }
+
     private func uploadFromReader(_ item: ReaderAttachment, source: any ReaderAttachmentSource, attempt: UUID, in shown: Group) async -> String? {
         guard !closed else { return nil }
         let preparing = UUID()
         docUploadState[shown.room] = .uploading(id: preparing, filename: item.filename, progress: 0)
         let copy: URL
         do {
-            copy = try await source.copy(item)
+            copy = try await readerCopy(item, from: source, upload: preparing)
         } catch {
             if case .uploading(preparing, _, _) = docUploadState[shown.room] { docUploadState[shown.room] = nil }
+            guard !closed, !Task.isCancelled, readerAdds[shown.room]?.id == attempt else { return nil }
             notice = "\(item.filename) couldn’t be read from the Reader. Try again."
             return nil
         }
@@ -1912,14 +1950,17 @@ extension GroupsModel {
             if case .uploading(preparing, _, _) = docUploadState[shown.room] { docUploadState[shown.room] = nil }
             return nil
         }
-        docUploadState[shown.room] = nil
-        // The plain copy never outlives its upload. Try again makes another from the Reader.
-        defer { ReaderCopies.remove(copy) }
-        readerUploads[shown.room] = (item, source)
+        // Keep one progress job through copying, sealing, sending and claiming.
+        defer {
+            ReaderCopies.remove(copy)
+            if case .uploading(preparing, _, _) = docUploadState[shown.room] { docUploadState[shown.room] = nil }
+        }
         // Read now: the upload removes the plain copy once it's sealed.
         let stamp = try? await source.stamps(of: [item])[item.id]
         let hash = item.revision == nil ? await Self.contentHash(of: copy) : nil
-        let room = await uploadFile(copy, in: shown)
+        guard !closed, !Task.isCancelled, readerAdds[shown.room]?.id == attempt else { return nil }
+        readerUploads[shown.room] = (item, source)
+        let room = await uploadFile(copy, caption: nil, folder: [], uploadID: preparing, in: shown)
         if let room, let stamp { await recordOrigin(item, mark: .init(stamp: stamp, hash: hash), room: room, in: shown) }
         // A newer one that replaced this keeps its own.
         if readerAdds[shown.room]?.id == attempt {
@@ -1932,7 +1973,11 @@ extension GroupsModel {
     /// and creates the Reader doc referencing it. Cancellation claims no pool room; failure keeps the local original.
     @discardableResult
     public func uploadFile(_ sourceURL: URL, caption: String? = nil, folder: [String] = [], in shown: Group) async -> String? {
-        guard !closed else { return nil }
+        await uploadFile(sourceURL, caption: caption, folder: folder, uploadID: UUID(), in: shown)
+    }
+
+    private func uploadFile(_ sourceURL: URL, caption: String?, folder: [String], uploadID: UUID, in shown: Group) async -> String? {
+        guard !closed, !Task.isCancelled else { return nil }
         guard canCreateDocs(in: shown) else {
             notice = "Only admins and the owner can upload files."
             return nil
@@ -1945,9 +1990,7 @@ extension GroupsModel {
             notice = Self.poolEmptyMessage
             return nil
         }
-        uploadLostConnection = false
         let left = timesLeft
-        let uploadID = UUID()
         let rawName = sourceURL.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
         let filename = rawName.isEmpty ? "File" : rawName
         docUploadState[shown.room] = .uploading(id: uploadID, filename: filename, progress: 0)
@@ -1984,7 +2027,7 @@ extension GroupsModel {
                 Task { @MainActor [weak self] in
                     self?.updateUploadProgress(id: uploadID, in: shown.room, progress: 0.35 + fraction * 0.65)
                 }
-            } piece: { try await self.sendPiece($0, progress: $1) }
+            } piece: { try await self.sendPiece($0, upload: uploadID, progress: $1) }
 
             try Task.checkCancellation()
 
@@ -1994,7 +2037,9 @@ extension GroupsModel {
             try Task.checkCancellation()
 
             // Claim pool room ONLY after encryption and ciphertext upload have both completed.
-            guard let room = await makeFileDoc(initial.docID, payloads: initial.payloads, left: left, in: shown) else {
+            guard let room = await makeFileDoc(initial.docID, payloads: initial.payloads, left: left, upload: uploadID, in: shown) else {
+                try Task.checkCancellation()
+                guard !closed else { return nil }
                 docUploadTasks[shown.room] = nil
                 if pendingIncompleteDocs.values.contains(where: { $0.groupRoom == shown.room && $0.docID == initial.docID }) {
                     if case .uploading(let currentID, _, _) = docUploadState[shown.room], currentID == uploadID {
@@ -2036,7 +2081,6 @@ extension GroupsModel {
                 return nil
             }
             docUploadTasks[shown.room] = nil
-            uploadLostConnection = Self.isConnection(error)
             docUploadState[shown.room] = .failed(
                 id: uploadID,
                 filename: filename,
@@ -2049,10 +2093,14 @@ extension GroupsModel {
     }
 
     /// Gives what's on the server by now a doc. Being left before it has one costs another look at the group and no upload.
-    func makeFileDoc(_ docID: UUID, payloads: [String], left: Int, isAnotherTry: Bool = false, in shown: Group) async -> String? {
+    func makeFileDoc(_ docID: UUID, payloads: [String], left: Int, isAnotherTry: Bool = false, upload: UUID? = nil, in shown: Group) async -> String? {
         let said = notice
         var room: String?
-        for attempt in 0..<2 {
+        var attempt = 0
+        defer { if let upload { waitingFiles.remove(upload) } }
+        while !closed && !Task.isCancelled {
+            var offline = false
+            let onLoss: (() -> Void)? = upload == nil ? nil : { offline = true }
             room = await createDocImpl(
                 kind: .reader,
                 docID: docID,
@@ -2060,11 +2108,23 @@ extension GroupsModel {
                 grants: nil,
                 initialPayloads: { _ in payloads },
                 isAnotherTry: isAnotherTry || attempt > 0,
+                lostConnection: onLoss,
                 in: group(shown.room) ?? shown
             )
-            if room == nil { room = await finishPartway(docID, in: shown) }
+            if room == nil, !offline {
+                room = await finishPartway(docID, in: shown, lostConnection: onLoss)
+            }
             if room != nil { putBack(said) }
-            guard room == nil, left != timesLeft, !closed, !isClaimed(docID, in: shown) else { break }
+            guard room == nil, !closed, offline || !isClaimed(docID, in: shown) else { break }
+            // Keep the sealed locations and the same doc ID. Replay checks for a claim
+            // whose reply was lost before another pool room can be taken.
+            if offline, let upload {
+                waitingFiles.insert(upload)
+                try? await Task.sleep(for: folderPause * (1 << min(attempt, 4)))
+            } else if attempt > 0 || left == timesLeft {
+                break
+            }
+            attempt += 1
             await waitToBeInFront()
             putBack(said)
         }
@@ -2073,7 +2133,7 @@ extension GroupsModel {
 
     /// Being left or losing the connection can stop a file once it has its row. It's all on the server by then, so the
     /// rest is a few short steps. Nil leaves the row with its Try again.
-    private func finishPartway(_ docID: UUID, in shown: Group) async -> String? {
+    private func finishPartway(_ docID: UUID, in shown: Group, lostConnection: (() -> Void)? = nil) async -> String? {
         for attempt in 0..<3 {
             guard isClaimed(docID, in: shown) else { return nil }
             await waitToBeInFront()
@@ -2084,7 +2144,13 @@ extension GroupsModel {
                 // Read as whole in the meantime, or closed.
                 return (try? await readDoc(doc, in: live)).flatMap { $0.isComplete && !$0.isClosed ? doc.room : nil }
             }
-            if let room = await retryIncompleteDoc(doc, in: live) { return room }
+            var offline = false
+            let onLoss: (() -> Void)? = lostConnection == nil ? nil : { offline = true }
+            if let room = await retryIncompleteDoc(doc, in: live, lostConnection: onLoss) { return room }
+            if offline {
+                lostConnection?()
+                return nil
+            }
             if attempt < 2 { try? await Task.sleep(for: folderPause * (1 << attempt)) }
         }
         return nil
@@ -2133,10 +2199,10 @@ extension GroupsModel {
     }
 
     private func updateUploadProgress(id: UUID, in groupRoom: String, progress: Double) {
-        guard case .uploading(let currentID, let filename, _) = docUploadState[groupRoom],
+        guard case .uploading(let currentID, let filename, let previous) = docUploadState[groupRoom],
               currentID == id else { return }
         let clamped = progress.isFinite ? min(max(progress, 0), 1) : 0
-        docUploadState[groupRoom] = .uploading(id: currentID, filename: filename, progress: clamped)
+        docUploadState[groupRoom] = .uploading(id: currentID, filename: filename, progress: max(previous, clamped))
     }
 }
 

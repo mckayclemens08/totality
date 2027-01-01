@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import TotalityReader
 
-@Suite("Reader find, undo and retry")
+@Suite("Reader find, undo and retry", ScratchFolder())
 @MainActor
 struct ReaderFindTests {
     private func model(_ vault: ReaderVault) -> ReaderModel {
@@ -58,7 +58,7 @@ struct ReaderFindTests {
     @Test("A failed import can be tried again with the same file")
     func retry() async throws {
         let model = model(try newVault())
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).md")
+        let file = ScratchFolder.root.appendingPathComponent("\(UUID().uuidString).md")
         defer { try? FileManager.default.removeItem(at: file) }
         var outcomes: [LibraryImportOutcome] = []
         await model.importLibraryFiles([file], into: nil) { _ in } completed: { outcomes.append($0) }

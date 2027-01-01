@@ -65,31 +65,38 @@ public struct GroupView: View {
             agents: model.showsAgents(in: group), open: openTab.wrappedValue)
     }
 
+    private struct Banners: Equatable {
+        let offline: Bool
+        let notice: String?
+    }
+
     public var body: some View {
-        let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s4) {
-            if !isFullPage { header }
+        let page = [group.room, openTab.wrappedValue] + docPath
+        SteadyTop(Banners(offline: isOffline, notice: model.shownNotice), page: page) { banners in
+            VStack(alignment: .leading, spacing: Space.s4) {
+                if !isFullPage { header }
 
-            if isOffline { OfflineLine() }
+                if banners.offline { OfflineLine() }
 
-            if let notice = model.shownNotice {
-                StateBanner(notice, systemImage: "exclamationmark.circle")
-                    .onTapGesture { model.notice = nil }
-            }
+                if let notice = banners.notice {
+                    StateBanner(notice, systemImage: "exclamationmark.circle")
+                        .onTapGesture { model.notice = nil }
+                }
 
-            if let closed = closedTab {
-                if closed.isSettled { EmptyCard("Your role can’t open \(closed.name)", systemImage: "lock") }
-                else { EmptyCard("Changing to no access to \(closed.name)", systemImage: "clock") }
-            } else if model.showingForum == group.room {
-                ForumView(model: model, group: group).id(group.room)
-            } else if calendarRoom == group.room {
-                GroupCalendarView(model: model, group: group).id(group.room)
-            } else if agentsRoom == group.room, model.showsAgents(in: group) {
-                GroupAgentsView(model: model, group: group).id(group.room)
-            } else if docsRoom == group.room {
-                GroupDocsView(model: model, group: group, path: $docPath, chosen: $chosenDocs, wikiPage: $wikiPage).id(group.room)
-            } else {
-                channelList
+                if let closed = closedTab {
+                    if closed.isSettled { EmptyCard("Your role can’t open \(closed.name)", systemImage: "lock") }
+                    else { EmptyCard("Changing to no access to \(closed.name)", systemImage: "clock") }
+                } else if model.showingForum == group.room {
+                    ForumView(model: model, group: group).id(group.room)
+                } else if calendarRoom == group.room {
+                    GroupCalendarView(model: model, group: group).id(group.room)
+                } else if agentsRoom == group.room, model.showsAgents(in: group) {
+                    GroupAgentsView(model: model, group: group).id(group.room)
+                } else if docsRoom == group.room {
+                    GroupDocsView(model: model, group: group, path: $docPath, chosen: $chosenDocs, wikiPage: $wikiPage).id(group.room)
+                } else {
+                    channelList
+                }
             }
         }
         .modifier(docsRouting)
@@ -308,9 +315,7 @@ public struct GroupView: View {
             }
             switch model.channelState(in: group) {
             case .loading:
-                ProgressView("Opening channels…")
-                    .font(Typeface.body)
-                    .itemCard()
+                if channels.isEmpty && closed.isEmpty && group.roles.requests.isEmpty { PageShape(.list) }
             case .failed:
                 EmptyCard("Couldn’t load channels.", systemImage: "exclamationmark.circle") {
                     HeaderPill("Try again", isProminent: true) { Task { await model.load() } }

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import TotalityMessages
 
-@Suite struct MessageEditTests {
+@Suite(ScratchFolder()) struct MessageEditTests {
     @Test func onlyOriginalSenderRoomTypeAndTargetApply() {
         let original = #"{"event_id":"$one","sender":"@ana:home","type":"m.room.message","content":{"msgtype":"m.text","body":"At 11"}}"#
         let edit = #"{"event_id":"$rev","origin_server_ts":10,"room_id":"!print","sender":"@ana:home","type":"m.room.message","content":{"msgtype":"m.text","body":"* At noon","m.relates_to":{"rel_type":"m.replace","event_id":"$one"},"m.new_content":{"msgtype":"m.text","body":"At noon"}}}"#
@@ -19,7 +19,7 @@ import Testing
     }
 
     @Test func orderedHistoryAndCleanupSurviveRestart() throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
         let key = Data(repeating: 7, count: 32)
         let target = MatrixEditStore.Target("!room", "$one")
@@ -120,7 +120,7 @@ import Testing
 
     /// Item 7: with no connection and no saved timeline, a hit's own words still pass the same checks.
     @Test func aSavedHitIsCheckedWithoutItsTimeline() throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
         let store = try MatrixEditStore(file: file, storeKey: Data(repeating: 7, count: 32))
         let gate = MatrixEditStore.Target("!room", "$gate")

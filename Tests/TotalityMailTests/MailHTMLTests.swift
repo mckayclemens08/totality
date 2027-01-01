@@ -130,13 +130,13 @@ private final class PageWatcher: NSObject, WKNavigationDelegate {
 /// for the sender's server. Anything that reaches it is a leak. WebKit tears a page down with its view,
 /// so a test has to keep the view for as long as it waits, or a quiet result proves nothing.
 @MainActor
-@Suite(.serialized) struct MailPageSafetyTests {
+@Suite(.serialized, ScratchFolder()) struct MailPageSafetyTests {
     private static let settle = Duration.seconds(2)
 
     private func load(
         _ html: String, allowingImages: Bool = false, proxy: NWEndpoint? = nil
     ) async throws -> (view: WKWebView, watcher: PageWatcher) {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let rules = try #require(await MailRules(directory: directory).list(allowingImages: allowingImages))
         let configuration = if let proxy {
             MailWebView.configuration(rules: rules, allowingImages: allowingImages, proxy: proxy)
@@ -239,7 +239,7 @@ private final class PageWatcher: NSObject, WKNavigationDelegate {
 
     /// A rule list that matches nothing, so a test can look at the proxy without the rules in front of it.
     private static func blockingNothing() async throws -> WKContentRuleList {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let store = try #require(WKContentRuleListStore(url: directory))
         let rules = #"[{"trigger":{"url-filter":"^never-a-scheme:"},"action":{"type":"block"}}]"#
         return try await withCheckedThrowingContinuation { done in

@@ -223,6 +223,7 @@ public actor PhotoLibrary {
             id: id, owner: account, original: UUID(), thumbnail: UUID(), added: added, taken: prepared.taken,
             width: prepared.width, height: prepared.height, type: prepared.type, byteCount: data.count
         )
+        details.blur = BlurCode.make(data: prepared.thumbnail)
         details.labels = await labeler(prepared.thumbnail)
         try checkOpen()
         let name = id.uuidString.lowercased()
@@ -283,7 +284,7 @@ public actor PhotoLibrary {
         let id = receipt.photo
         let name = id.uuidString.lowercased()
         let stagedName = name + ".copy-staged"
-        let details: PhotoDetails
+        var details: PhotoDetails
         let thumbnail: Data?
         if existing != nil {
             guard let staged = try cache.read(stagedName) else {
@@ -300,6 +301,7 @@ public actor PhotoLibrary {
                 id: id, owner: account, original: UUID(), thumbnail: UUID(), added: wholeSeconds(clock()),
                 taken: prepared.taken, width: prepared.width, height: prepared.height, type: prepared.type, byteCount: data.count
             )
+            details.blur = BlurCode.make(data: prepared.thumbnail)
         }
 
         let cache = cache
@@ -356,6 +358,7 @@ public actor PhotoLibrary {
         )
         details.media = .video
         details.duration = prepared.duration
+        details.blur = BlurCode.make(data: prepared.thumbnail)
         details.labels = await labeler(prepared.thumbnail)
         try checkOpen()
         let name = id.uuidString.lowercased()
@@ -394,6 +397,7 @@ public actor PhotoLibrary {
         details.motion = UUID()
         details.motionByteCount = motionBytes
         details.duration = duration
+        details.blur = BlurCode.make(data: prepared.thumbnail)
         details.labels = await labeler(prepared.thumbnail)
         try checkOpen()
         let name = id.uuidString.lowercased()
@@ -504,7 +508,7 @@ public actor PhotoLibrary {
     // MARK: Reading
 
     /// A preview from this account’s existing local cache, with no network wait.
-    func cachedHomePreview() throws -> [PhotoItem] {
+    func cachedHomePreview(includingTrash: Bool = false) throws -> [PhotoItem] {
         try checkOpen()
         let waiting = try waiting()
         let waitingIDs = Set(waiting.map(\.id))
@@ -512,7 +516,7 @@ public actor PhotoLibrary {
         let cached = cachedDetails().filter { !waitingIDs.contains($0.id) && !deleting.contains($0.id) }
         return (waiting.map { PhotoItem(details: $0, isWaiting: true) }
             + cached.map { PhotoItem(details: $0, isWaiting: false) })
-            .filter { $0.details.trashed == nil }
+            .filter { includingTrash || $0.details.trashed == nil }
             .sorted { $0.date != $1.date ? $0.date > $1.date : $0.id.uuidString < $1.id.uuidString }
     }
 
@@ -895,11 +899,15 @@ public actor PhotoLibrary {
             close()
             throw PhotoError.closed
         } catch {
-            let albums = cachedAlbumNames().compactMap { id, name in
-                (try? cache.read(name)).flatMap { $0 }.flatMap { try? sealer.openAlbum($0, of: id, account: account) }
-            }
-            return AlbumListing(albums: albums.sorted(by: Self.albumOrder), isCurrent: false)
+            return AlbumListing(albums: try cachedAlbums(), isCurrent: false)
         }
+    }
+
+    func cachedAlbums() throws -> [PhotoAlbum] {
+        try checkOpen()
+        return cachedAlbumNames().compactMap { id, name in
+            (try? cache.read(name)).flatMap { try? sealer.openAlbum($0, of: id, account: account) }
+        }.sorted(by: Self.albumOrder)
     }
 
     private static func albumOrder(_ a: PhotoAlbum, _ b: PhotoAlbum) -> Bool {

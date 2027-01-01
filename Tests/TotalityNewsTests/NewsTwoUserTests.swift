@@ -9,9 +9,9 @@ import TotalityCore
 /// 2. Forged swap: `NewsLibrary` seals one fixed library record per account (no multi-record swap table).
 /// 3. Same-phone switch: second key cannot read A's saved articles or sources on the same directory store.
 /// 4-5. Sharing / block: N/A (News subscriptions and saved articles are private per account).
-@Suite struct NewsAccountSwitchTwoUserTests {
+@Suite(ScratchFolder()) struct NewsAccountSwitchTwoUserTests {
     @MainActor @Test func secondAccountCannotInheritTheFirst() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dir = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try FileBlobStore(directory: dir)
         let a = NewsLibrary(store: store, rootKey: try .generate())

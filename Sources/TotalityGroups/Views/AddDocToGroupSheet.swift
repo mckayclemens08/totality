@@ -34,9 +34,12 @@ public struct AddDocToGroupSheet: View {
                             }
                         }
                     } else if let adding {
-                        LoadingCard(adding.name, status: "Adding \(writing.title)")
-                    } else if model.phase == .loading {
-                        LoadingCard("Groups", status: "Opening your groups")
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            Text(adding.name).font(Typeface.headline)
+                            ProgressView("Adding \(writing.title)").font(Typeface.callout)
+                        }.itemCard()
+                    } else if model.phase == .loading && groups.isEmpty {
+                        PageShape(.list)
                     } else if groups.isEmpty {
                         EmptyCard("You don’t run any groups yet", systemImage: "person.3")
                     } else {

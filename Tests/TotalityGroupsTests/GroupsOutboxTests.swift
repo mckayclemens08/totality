@@ -5,10 +5,10 @@ import TotalityCore
 
 /// Forum topics, replies and calendar answers approved while offline: sealed here, then sent once.
 @MainActor
-@Suite struct GroupsOutboxTests {
+@Suite(ScratchFolder()) struct GroupsOutboxTests {
     let rooms = FakeRooms()
-    let base = URL.temporaryDirectory.appending(path: UUID().uuidString)
-    let cache = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    let base = ScratchFolder.root.appending(path: UUID().uuidString)
+    let cache = ScratchFolder.root.appending(path: UUID().uuidString)
     let key = try! ContentRootKey.generate()
     let account = UUID()
     let network = Network()

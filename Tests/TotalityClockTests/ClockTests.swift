@@ -279,7 +279,7 @@ let friday = moment(2026, 11, 20, 14, 35)
 }
 
 @MainActor
-@Suite struct ClockModelTests {
+@Suite(ScratchFolder()) struct ClockModelTests {
     @Test func homeAlarmUsesCalendarDays() async throws {
         let (clock, _) = try await model()
         let tile = ClockHomeTile(model: clock, size: .medium)
@@ -324,7 +324,7 @@ let friday = moment(2026, 11, 20, 14, 35)
     func model(_ alarms: FakeAlarms = FakeAlarms(), at clock: TestClock = TestClock(friday)) async throws -> (ClockModel, ClockBook) {
         let book = ClockBook(store: MemoryBlobs(), rootKey: try ContentRootKey.generate())
         let model = ClockModel(
-            book: book, scheduler: alarms, sounds: ClockSounds(folder: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+            book: book, scheduler: alarms, sounds: ClockSounds(folder: ScratchFolder.root.appendingPathComponent(UUID().uuidString)),
             calendar: denver, now: { clock.date }
         )
         await model.load()
@@ -535,7 +535,7 @@ let friday = moment(2026, 11, 20, 14, 35)
 
     @Test("Tones are drawn on the device as WAV files")
     func tones() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         let sounds = ClockSounds(folder: folder)
         let name = try #require(sounds.file(for: .tone(.chime), own: []))
         let data = try Data(contentsOf: folder.appendingPathComponent(name))

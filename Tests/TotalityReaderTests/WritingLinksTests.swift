@@ -260,7 +260,7 @@ Quoting `[[The Tragic Hero in Macbeth]]` in a code span isn't a link either.
 #if os(macOS)
 /// Wiki links in the real page.
 @MainActor
-@Suite(.serialized) struct WritingLinksWebTests {
+@Suite(.serialized, ScratchFolder()) struct WritingLinksWebTests {
     private let page = """
     # Act one notes
 
@@ -273,7 +273,7 @@ Quoting `[[The Tragic Hero in Macbeth]]` in a code span isn't a link either.
     """
 
     private func readyEditor(_ text: String, docs: [String]) async throws -> WritingEditorController {
-        let rules = WritingRules(directory: FileManager.default.temporaryDirectory.appendingPathComponent("WritingRulesTests-\(UUID())"))
+        let rules = WritingRules(directory: ScratchFolder.root.appendingPathComponent("WritingRulesTests-\(UUID())"))
         let editor = WritingEditorController(rules: rules)
         await editor.start()
         try #require(editor.webView).frame = CGRect(x: 0, y: 0, width: 600, height: 900)

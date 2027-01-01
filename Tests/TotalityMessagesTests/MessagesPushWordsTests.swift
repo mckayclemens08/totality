@@ -143,11 +143,11 @@ import TotalityCore
     }
 }
 
-@Suite struct MessagesStoreMoveTests {
+@Suite(ScratchFolder()) struct MessagesStoreMoveTests {
     private let account = "11111111-2222-3333-4444-555555555555"
 
     private func folders() throws -> (URL, URL) {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("move-\(UUID().uuidString)")
+        let root = ScratchFolder.root.appendingPathComponent("move-\(UUID().uuidString)")
         let old = root.appendingPathComponent("old"), new = root.appendingPathComponent("new")
         try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
         return (old, new)
@@ -191,11 +191,11 @@ final class KeysInMemory: KeyStore, @unchecked Sendable {
     func delete(_ name: String) throws { _ = lock.withLock { secrets.removeValue(forKey: name) } }
 }
 
-@Suite struct MessagesKeySafetyTests {
+@Suite(ScratchFolder()) struct MessagesKeySafetyTests {
     private let account = "11111111-2222-3333-4444-555555555555"
 
     @Test func aReplacedStoreKeyIsKeptAside() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("keys-\(UUID().uuidString)")
+        let root = ScratchFolder.root.appendingPathComponent("keys-\(UUID().uuidString)")
         let paths = try MessagesStorePaths(account: account, support: root.appendingPathComponent("s"), caches: root.appendingPathComponent("c"))
         let keys = KeysInMemory()
         let secrets = MessagesSecrets(keys: keys, account: account)
@@ -206,7 +206,7 @@ final class KeysInMemory: KeyStore, @unchecked Sendable {
     }
 
     @Test func aStoreThatsThereKeepsItsKey() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("keys-\(UUID().uuidString)")
+        let root = ScratchFolder.root.appendingPathComponent("keys-\(UUID().uuidString)")
         let paths = try MessagesStorePaths(account: account, support: root.appendingPathComponent("s"), caches: root.appendingPathComponent("c"))
         try Data("db".utf8).write(to: paths.data.appendingPathComponent("matrix-sdk-crypto.sqlite3"))
         let keys = KeysInMemory()

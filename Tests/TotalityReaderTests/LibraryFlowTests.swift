@@ -6,7 +6,7 @@ import TotalityCore
 import UniformTypeIdentifiers
 @testable import TotalityReader
 
-@Suite struct LibraryFlowTests {
+@Suite(ScratchFolder()) struct LibraryFlowTests {
     @Test func libraryPillsAndSearchKeepEveryLocalKindReachable() {
         #expect(ReaderFilter.libraryPills == [.all, .books, .docs, .articles, .shared])
         for filter in ReaderFilter.allCases {
@@ -145,7 +145,7 @@ import UniformTypeIdentifiers
         let vault = try newVault()
         let folder = try await vault.createFolder(title: "Trail reports")
         let model = ReaderModel(vault: vault, listen: ListenController(engine: FakeSpeechEngine()))
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 

@@ -126,7 +126,7 @@ struct JournalView: View {
                     }
                 }
             } else {
-                LoadingCard("Journal", status: "Opening your journal").statePage()
+                PageShape(.detail).statePage()
             }
         }
         .background(Backdrop())
@@ -556,8 +556,8 @@ struct JournalSearchPage: View {
             PageScroll {
                 if missesSome { JournalUnreadable(onRetry: onRetry).padding(.bottom, Space.s4) }
                 VStack(alignment: .leading, spacing: Space.s3) {
-                    if loading {
-                        LoadingCard("Journal", status: "Searching on this device")
+                    if loading && hits.isEmpty {
+                        PageShape(.list)
                     } else {
                         JournalSearchResults(query: query, hits: hits, today: today, onOpen: onOpen)
                     }

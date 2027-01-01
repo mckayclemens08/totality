@@ -26,20 +26,20 @@ struct ForumView: View {
                     EmptyCard("Forum couldn't load", systemImage: "exclamationmark.circle", detail: problem) {
                         HeaderPill("Try again") { Task { await model.load() } }
                     }
-                } else if let forum = model.withWaiting(forum, in: group) {
+                } else if let forum = model.withWaiting(forum ?? model.savedForum(of: group), in: group) {
                     if forum.hasUnreadable {
                         StateBanner("Some posts couldn't be opened on this device.", systemImage: "lock")
                     }
                     list(forum)
                 } else {
-                    LoadingCard("Forum", status: "Opening topics")
+                    PageShape(.list)
                 }
             }
             .offersAdd("New topic", isShown: model.canWrite(.forum, in: group)) { model.makingTopic = true }
             .task(id: "\(model.forumRevision) \(model.isSaved(group)) \(model.phase == .loading)") {
                 if model.isSaved(group) {
                     forum = model.savedForum(of: group)
-                    if forum != nil { openLink() } else { problem = model.savedProblem }
+                    if forum != nil { problem = nil; openLink() } else { problem = model.savedProblem }
                     return
                 }
                 do {

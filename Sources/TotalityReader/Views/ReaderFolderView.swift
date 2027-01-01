@@ -43,6 +43,21 @@ struct ReaderFolderView: View {
     @State private var showingOffline = false
     @State private var remindDraft: RemindMeDraft?
 
+    private struct ListTop {
+        let offline: Bool
+        let failed: Bool
+        let unreadable: Int
+        let driveProblem: String?
+    }
+
+    @State private var atTop = true
+    @State private var heldCovers: [ShelfEntry]?
+    @State private var heldTop: ListTop?
+    private var listTop: ListTop {
+        heldTop ?? ListTop(offline: isOffline, failed: model.libraryRefreshFailed, unreadable: model.unreadable,
+                           driveProblem: model.drive?.problem)
+    }
+
     private static let addButtonClearance = Metric.addButton + Space.s5
 
     private var theme: Theme { .current }
@@ -55,16 +70,21 @@ struct ReaderFolderView: View {
         VStack(spacing: 0) {
             header
             content
+                .reportsAtTop($atTop)
+                .onChange(of: atTop) { _, top in
+                    heldTop = top ? nil : listTop
+                    heldCovers = top || !isTop ? nil : model.coverShelf
+                }
                 // On each folder's list, not on a document being read.
                 .pullsToRefresh(with: model.refresher)
                 .safeAreaInset(edge: .top, spacing: 0) {
                     VStack(spacing: Space.s2) {
-                        if isOffline {
+                        if listTop.offline {
                             OfflineLine()
                                 .padding(.horizontal, Space.s4)
                         }
                         RefreshStatusLine(model.refresher)
-                        if model.libraryRefreshFailed {
+                        if listTop.failed {
                             FailedRefreshCard(
                                 hasSaved: !model.library.items.isEmpty || !model.library.folders.isEmpty,
                                 "Couldn’t refresh the library"
@@ -72,7 +92,7 @@ struct ReaderFolderView: View {
                             .padding(.horizontal, Space.s4)
                         }
                     }
-                    .padding(.vertical, (isOffline || model.libraryRefreshFailed) ? Space.s2 : 0)
+                    .padding(.vertical, (listTop.offline || listTop.failed) ? Space.s2 : 0)
                 }
         }
             .safeAreaInset(edge: .bottom, spacing: 0) { if selecting { selectionBar } }
@@ -491,7 +511,7 @@ struct ReaderFolderView: View {
     @ViewBuilder private var content: some View {
         switch model.phase {
         case .loading:
-            LoadingCard("Reader", status: "Opening your library")
+            PageShape(.list)
                 .statePage()
         case .failed:
             ProblemCard(
@@ -531,7 +551,7 @@ struct ReaderFolderView: View {
         SearchBoxButton("Find or open anything", action: find)
             .bareListRow()
         if !selecting {
-            let covers = model.coverShelf
+            let covers = heldCovers ?? model.coverShelf
             if !covers.isEmpty { shelf(covers) }
         }
         FilterPills(ReaderFilter.libraryPills, selection: $filter) { pillTitle($0) }
@@ -631,13 +651,13 @@ struct ReaderFolderView: View {
     }
 
     @ViewBuilder private var warnings: some View {
-        if model.unreadable > 0 {
+        if listTop.unreadable > 0 {
             Label(unreadableText, systemImage: "lock.slash")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.danger.color)
                 .bareListRow()
         }
-        if let drive = model.drive, let problem = drive.problem {
+        if let drive = model.drive, let problem = listTop.driveProblem {
             StateBanner(problem, systemImage: "exclamationmark.triangle") {
                 Task {
                     drive.problem = nil
@@ -649,9 +669,9 @@ struct ReaderFolderView: View {
     }
 
     private var unreadableText: String {
-        model.unreadable == 1
+        listTop.unreadable == 1
             ? "1 item can't be opened on this device."
-            : "\(model.unreadable) items can't be opened on this device."
+            : "\(listTop.unreadable) items can't be opened on this device."
     }
 
     private var hasDriveFolders: Bool { !(model.drive?.links ?? []).isEmpty || !(model.drive?.elsewhere ?? []).isEmpty }

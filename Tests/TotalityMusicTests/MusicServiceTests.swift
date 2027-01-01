@@ -28,7 +28,7 @@ private func songs(_ range: Range<Int>) -> [String: Any] {
 }
 
 @MainActor
-@Suite("Music services")
+@Suite("Music services", ScratchFolder())
 struct MusicServiceTests {
     private func googleStore(expired: Bool) throws -> ServiceKeyStore {
         let store = ServiceKeyStore()
@@ -84,7 +84,7 @@ struct MusicServiceTests {
     }
 
     @Test func serverLibraryLoadsWholeAndAKeptAlbumPlaysOffline() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("music-keep-\(UUID().uuidString)")
+        let dir = ScratchFolder.root.appendingPathComponent("music-keep-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let vault = MusicVault(store: try FileBlobStore(directory: dir.appendingPathComponent("Vault")),
                                rootKey: try ContentRootKey.generate(), cacheDirectory: dir.appendingPathComponent("Cache"))

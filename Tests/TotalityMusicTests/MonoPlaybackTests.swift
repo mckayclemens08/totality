@@ -3,9 +3,9 @@ import Testing
 @testable import TotalityMusic
 
 /// A song recorded in mono plays, whatever played before it.
-@MainActor @Suite struct MonoPlaybackTests {
+@MainActor @Suite(ScratchFolder()) struct MonoPlaybackTests {
     private func silence(channels: AVAudioChannelCount) throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).caf")
+        let url = ScratchFolder.root.appending(path: "\(UUID().uuidString).caf")
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 22_050, channels: channels))
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 22_050))
         buffer.frameLength = 22_050
@@ -35,7 +35,7 @@ import Testing
     }
 
     @Test func aFileThatIsntAudioSaysSoPlainlyAndCanBeTriedAgain() throws {
-        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).m4a")
+        let url = ScratchFolder.root.appending(path: "\(UUID().uuidString).m4a")
         try Data("not audio".utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
         let player = MusicAudioPlayer()

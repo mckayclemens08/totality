@@ -4,7 +4,7 @@ import TotalityCore
 @testable import TotalityMessages
 
 @MainActor
-@Suite("Ask's approved messages")
+@Suite("Ask's approved messages", ScratchFolder())
 struct AskMessageSendTests {
     private func connected(_ service: FakeService) async -> MessagesModel {
         let model = MessagesModel(account: { "crew" }, connector: { _ in service })
@@ -18,7 +18,7 @@ struct AskMessageSendTests {
     }
 
     @Test func offlineItWaitsInTheOutboxLikeOneWrittenInTheChat() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let service = fake()
         service.initialConnection = .offline

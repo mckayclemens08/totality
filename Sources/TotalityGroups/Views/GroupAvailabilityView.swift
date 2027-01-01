@@ -65,7 +65,7 @@ struct GroupAvailabilityView: View {
             if model.calendarFailures.contains(group.room) {
                 StateBanner("Couldn’t load who’s sharing", systemImage: "exclamationmark.circle")
             } else {
-                ProgressView("Loading members…").font(Typeface.body).itemCard()
+                PageShape(.list)
             }
         } else if people.allSatisfy({ $0.status == .hidden }) {
             EmptyCard("No members sharing", systemImage: "clock")

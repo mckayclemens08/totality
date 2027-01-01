@@ -222,7 +222,24 @@ public final class PhotosModel {
         _ = await loadListing()
     }
 
+    func showStoredLibrary() async {
+        guard let library, phase == .loading || phase == .ready else { return }
+        if phase == .loading, let saved = try? await library.cachedHomePreview(includingTrash: true),
+           !Task.isCancelled, phase == .loading, !saved.isEmpty {
+            items = saved
+            waitingCount = saved.filter(\.isWaiting).count
+            phase = .ready
+        }
+        // Home can finish the photo listing without ever asking for album names.
+        if albums.isEmpty, let names = try? await library.cachedAlbums(), !Task.isCancelled,
+           albums.isEmpty, !names.isEmpty, phase == .loading || phase == .ready {
+            albums = names
+            phase = .ready
+        }
+    }
+
     public func load() async {
+        await showStoredLibrary()
         guard let library else { return }
         if !Self.sweptThisLaunch, !isAdding {
             Self.sweptThisLaunch = true
@@ -276,7 +293,7 @@ public final class PhotosModel {
         return await task.value
     }
 
-    /// After "Photos couldn't open", shows the spinner again and has another go.
+    /// Retry after a local read failure.
     public func tryAgain() async {
         guard library != nil, fix == .tryAgain else { return }
         phase = .loading
@@ -761,23 +778,43 @@ public final class PhotosModel {
     public func thumbnail(_ item: PhotoItem) async -> CGImage? {
         if let held = thumbnails[item.id] { return held }
         guard let library, let data = try? await library.thumbnail(of: item),
-              let image = PhotoImport.image(from: data, side: PhotoImport.thumbnailSide)
+              let image = await Task.detached(priority: .userInitiated, operation: {
+                  PhotoImport.image(from: data, side: PhotoImport.thumbnailSide)
+              }).value
         else { return nil }
         keep(image, for: item.id)
         return image
     }
 
+    @ObservationIgnored private var upgradingBlur: Set<UUID> = []
+
+    /// Only opening a page upgrades an old record. A failed save can retry on the next open.
+    func rememberBlur(_ item: PhotoItem, image: CGImage) async {
+        guard let library, let latest = current(item), latest.details.blur == nil,
+              upgradingBlur.insert(item.id).inserted else { return }
+        defer { upgradingBlur.remove(item.id) }
+        guard let code = await Task.detached(priority: .utility, operation: { BlurCode.make(image) }).value,
+              let changed = try? await library.change(latest, { $0.blur = code }),
+              let index = items.firstIndex(where: { $0.id == item.id }),
+              items[index].details.changeCount <= changed.details.changeCount else { return }
+        items[index] = changed
+    }
+
     /// The photo at screen size, from its original.
     public func fullImage(_ item: PhotoItem, side: Int) async throws -> CGImage {
+        try await viewerImage(item, side: side).image
+    }
+
+    /// Read the picture and its caption details from a single download and decryption.
+    func viewerImage(_ item: PhotoItem, side: Int) async throws -> (image: CGImage, info: PhotoImport.Info) {
         #if DEBUG
-        // A sample has no originals, so its thumbnail is the whole photo.
-        if library == nil, debugRoute != nil, let sample = thumbnails[item.id] { return sample }
+        if library == nil, debugRoute != nil, let sample = thumbnails[item.id] { return (sample, .init()) }
         #endif
-        guard let library else { throw PhotoError.closed }
-        let data = try await library.original(of: item)
-        let image = await Task.detached(priority: .userInitiated) { PhotoImport.image(from: data, side: side) }.value
-        guard let image else { throw PhotoError.notAPhoto }
-        return image
+        let data = try await original(item)
+        return try await Task.detached(priority: .userInitiated) {
+            guard let image = PhotoImport.image(from: data, side: side) else { throw PhotoError.notAPhoto }
+            return (image, PhotoImport.info(from: data))
+        }.value
     }
 
     func keep(_ image: CGImage, for id: UUID) {

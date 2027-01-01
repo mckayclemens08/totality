@@ -38,6 +38,10 @@ import TotalityCore
         @MainActor func reader() throws -> ReaderModel {
             ReaderModel(vault: try newVault(), listen: ListenController(engine: FakeSpeechEngine()))
         }
+        let shelf = BlurShelf()
+        book.keepCoverBlur(image, on: shelf)
+        #expect(BlurCode.image(shelf.code(for: book.coverBlurKey)) != nil)
+        #expect(!book.coverBlurKey.contains(book.title))
         let first = try reader()
         first.applySavedLibrary([book])
         await first.rememberHomeCover(image, for: book)
@@ -59,6 +63,7 @@ import TotalityCore
         tile.open(front)
         #expect(opened == book.id)
         book.updatedAt.addTimeInterval(1)
+        #expect(shelf.code(for: book.coverBlurKey) == nil)
         let revised = try reader()
         revised.applySavedLibrary([book], cover: saved)
         #expect(revised.homeCoverCopy == nil)

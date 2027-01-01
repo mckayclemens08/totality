@@ -16,8 +16,9 @@ final class RemindMeClock: @unchecked Sendable {
 }
 
 @MainActor
+@Suite(ScratchFolder())
 struct RemindMeTests {
-    let folder = FileManager.default.temporaryDirectory.appending(path: "remindme-\(UUID().uuidString)")
+    let folder = ScratchFolder.root.appending(path: "remindme-\(UUID().uuidString)")
     let clock = RemindMeClock()
     let alerts = RemindMeRecordedAlerts()
 

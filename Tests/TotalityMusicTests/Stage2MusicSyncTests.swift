@@ -45,14 +45,14 @@ private final class Stage2MusicState: SyncStateStore, @unchecked Sendable {
     func save(_ state: [UUID: String]) throws { lock.withLock { map = state } }
 }
 
-@Suite("Stage 2 Music audio sync")
+@Suite("Stage 2 Music audio sync", ScratchFolder())
 struct Stage2MusicSyncTests {
     @Test func optedInUploadedTrackSyncsSealedAudioToSecondDevice() async throws {
         let key = try ContentRootKey.generate()
         let otherKey = try ContentRootKey.generate()
         let remote = Stage2MusicRemote()
 
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("stage2-audio-\(UUID().uuidString).m4a")
+        let tmp = ScratchFolder.root.appendingPathComponent("stage2-audio-\(UUID().uuidString).m4a")
         defer { try? FileManager.default.removeItem(at: tmp) }
         let sampleBytes = Data((0..<4096).map { UInt8($0 % 251) })
         try sampleBytes.write(to: tmp)
@@ -124,7 +124,7 @@ struct Stage2MusicSyncTests {
     @Test func individualOptOutOverridesSyncAllUploads() async throws {
         let key = try ContentRootKey.generate()
         let remote = Stage2MusicRemote()
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("stage2-optout-\(UUID().uuidString).m4a")
+        let tmp = ScratchFolder.root.appendingPathComponent("stage2-optout-\(UUID().uuidString).m4a")
         defer { try? FileManager.default.removeItem(at: tmp) }
         try Data((0..<2048).map { UInt8($0 % 251) }).write(to: tmp)
 

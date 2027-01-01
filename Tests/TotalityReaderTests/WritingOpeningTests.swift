@@ -83,11 +83,11 @@ struct DocWordsTests {
     }
 }
 
-@Suite("Opening a doc", .serialized)
+@Suite("Opening a doc", .serialized, ScratchFolder())
 @MainActor
 struct WritingOpeningTests {
     private func rules() -> WritingRules {
-        WritingRules(directory: FileManager.default.temporaryDirectory.appendingPathComponent("WritingRulesTests-\(UUID())"))
+        WritingRules(directory: ScratchFolder.root.appendingPathComponent("WritingRulesTests-\(UUID())"))
     }
 
     private func waitUntil(_ done: () -> Bool) async throws {

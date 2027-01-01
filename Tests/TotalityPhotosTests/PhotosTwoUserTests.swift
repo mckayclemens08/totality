@@ -9,7 +9,7 @@ import TotalityCore
 /// 2. Forged ID swap: AAD binds `ContentCipher` ciphertext to `photoID`/`albumID` (`CryptoError.authenticationFailed` on ID swap); end-to-end library `SealedObject` swap waits for Layer B library sync fixture.
 /// 3. Same-phone switch: second account using the shared `FileBlobStore` cache reads empty `albums()`.
 /// 4-5. Recipient-only opening of username shares & deletion: recipient resolution waits for Layer C.
-@Suite struct PhotosAccountSwitchTwoUserTests {
+@Suite(ScratchFolder()) struct PhotosAccountSwitchTwoUserTests {
     @MainActor @Test func secondAccountCannotInheritTheFirst() async throws {
         let rows = FakeRows(), store = FakeStore()
         let alice = UUID().uuidString.lowercased(), sam = UUID().uuidString.lowercased()
@@ -38,7 +38,7 @@ import TotalityCore
         let reopened = try ContentCipher.open(sealed, key: keyA.objectKey(for: photoID, purpose: .photo), objectID: photoID)
         #expect(reopened == Data("marigold-photo-bytes".utf8))
 
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("photos-2u-\(UUID().uuidString)")
+        let dir = ScratchFolder.root.appendingPathComponent("photos-2u-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try FileBlobStore(directory: dir)
         let albumID = UUID()

@@ -8,10 +8,10 @@ import UniformTypeIdentifiers
 
 /// Social as it was, opened again after the app closed (GAP-68), through the same store the app uses.
 @MainActor
-@Suite struct SavedSocialTests {
+@Suite(ScratchFolder()) struct SavedSocialTests {
     let world = FakeSocialWorld()
     let matrix = FakeServer()
-    let base = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    let base = ScratchFolder.root.appending(path: UUID().uuidString)
     let key = try! ContentRootKey.generate()
 
     func store(_ account: String, key: ContentRootKey? = nil) -> SavedSnapshotStore {
@@ -247,7 +247,7 @@ import UniformTypeIdentifiers
 
 /// Two people: Ana stops being Sam's friend while Sam's app is closed.
 @MainActor
-@Suite struct SavedSocialTwoUserTests {
+@Suite(ScratchFolder()) struct SavedSocialTwoUserTests {
     @Test func aRemovedFriendsPostLeavesTheScreenAndTheFile() async throws {
         let suite = SavedSocialTests()
         let (ana, open, friends, _) = try await suite.samReads()

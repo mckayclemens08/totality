@@ -188,7 +188,7 @@ struct LockedSecretVectorTests {
     }
 }
 
-@Suite struct ContentKeyRingTests {
+@Suite(ScratchFolder()) struct ContentKeyRingTests {
     private let purposes: [String: KeyPurpose] = [".meta": .metadata, ".body": .content]
 
     private func put(_ text: String, id: UUID, suffix: String, purpose: KeyPurpose, key: ContentRootKey, in blobs: Blobs) throws {
@@ -226,7 +226,7 @@ struct LockedSecretVectorTests {
 
     @Test func aMovieSealedInChunksMovesAChunkAtATime() throws {
         let keys = Keys()
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ring-\(UUID().uuidString)")
+        let folder = ScratchFolder.root.appendingPathComponent("ring-\(UUID().uuidString)")
         let files = try FileBlobStore(directory: folder)
         let ring = ContentKeyRing(keys: keys, areas: [
             SealedArea(files: files, purposes: [".meta": .metadata], chunked: [".waiting-video": .photoVideo]),
@@ -428,7 +428,7 @@ struct LockedSecretVectorTests {
 
     @Test("System files in storage don't count as content, or jam a reset device")
     func systemFilesAreIgnored() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
         let store = try FileBlobStore(directory: directory)
         try Data().write(to: directory.appendingPathComponent(".DS_Store"))
         #expect(try store.names().isEmpty)
@@ -540,7 +540,7 @@ struct LockedSecretVectorTests {
     @Test("With no key and only chunked encrypted files remaining, the app stops rather than making a new key")
     func missingKeyStopsWhenOnlyChunkedContentRemains() throws {
         let keys = Keys()
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ring-chunked-\(UUID().uuidString)")
+        let folder = ScratchFolder.root.appendingPathComponent("ring-chunked-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let files = try FileBlobStore(directory: folder)
         let ring = ContentKeyRing(keys: keys, areas: [

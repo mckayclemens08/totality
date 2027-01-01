@@ -78,7 +78,8 @@ struct GroupDocsScreenTests {
         #expect(home.contains("groupScreen == nil ? .home : MainNavTab.lit(in: .groups)"))
         #expect(home.contains("@State private var barHeight = MainNavBar.height"))
         #expect(home.contains(".onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }"))
-        #expect(home.contains(".frame(height: barHeight + Space.s6)"))
+        #expect(home.contains(".frame(height: HomePillBar.height + Space.s6)"))
+        #expect(home.contains(".padding(.bottom, max(0, barHeight - HomePillBar.height))"))
         #expect(home.contains("GroupNavigation(active: groupScreen != nil, barHeight: barHeight)"))
         #expect(home.contains(#".environment(\.bottomBarInset, barHeight + Space.s6)"#))
         let views = "Sources/TotalityGroups/Views/"

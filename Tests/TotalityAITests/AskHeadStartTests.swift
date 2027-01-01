@@ -3,14 +3,14 @@ import Testing
 import TotalityCore
 @testable import TotalityAI
 
-@Suite("Ask gets a head start")
+@Suite("Ask gets a head start", ScratchFolder())
 @MainActor
 struct AskHeadStartTests {
     private let answer = "Water boils at a hundred degrees. It freezes at zero, as you would expect of water."
     private let question = "Why is the sea salty?"
 
     private func folder() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("ask-head-\(UUID().uuidString)")
+        ScratchFolder.root.appendingPathComponent("ask-head-\(UUID().uuidString)")
     }
 
     private func start(_ model: AIModel, _ words: String) async throws {

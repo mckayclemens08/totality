@@ -5,7 +5,7 @@ import TotalityCore
 
 /// Likes, comments and posts approved while offline: sealed here, then sent once, to the people chosen.
 @MainActor
-@Suite struct SocialOutboxTests {
+@Suite(ScratchFolder()) struct SocialOutboxTests {
     let saved = SavedSocialTests()
     var world: FakeSocialWorld { saved.world }
 

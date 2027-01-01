@@ -405,8 +405,10 @@ public final class GroupsModel {
     @ObservationIgnored var continuedFolders = Set<UUID>()
     @ObservationIgnored var folderContinuations: [UUID: FolderContinuation] = [:]
     @ObservationIgnored var folderTasks: [String: Task<Void, Never>] = [:]
-    /// Whether the last file that didn't make it failed for want of a connection.
-    @ObservationIgnored var uploadLostConnection = false
+    /// Track the attempt, so a cancelled upload can't change a replacement's card.
+    var waitingFiles: Set<UUID> = [] {
+        didSet { reportFileUploads() }
+    }
     /// Whether Totality is open. With it closed the message store is too, so nothing new starts.
     @ObservationIgnored var isInFront = true
     @ObservationIgnored var timesLeft = 0

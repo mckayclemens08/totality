@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TotalityUI
 
 /// A page on its way shows its own shape (`PageShape`), never one card for the whole screen.
 @Suite struct NoFullPageLoadingTests {
@@ -11,8 +12,35 @@ import Testing
         // Work in progress: making keys, checking a deletion, putting a page on the web.
         "TotalityAccount/BackupView.swift", "TotalityAccount/AccountPage.swift", "TotalityAccount/DeleteAccountView.swift",
         "TotalityAccount/ShareProfileView.swift",
-        "TotalityGroups/", "TotalityMessages/", "TotalityPhotos/", "TotalityReader/",
+        "TotalityMessages/", "TotalityPhotos/",
+        // The Reader’s document host has its own opening and comment states.
+        "TotalityReader/Sharing/ReaderGroupDocHost.swift",
     ]
+
+    @Test("Groups and Reader use the shared delay and reserve their covers before the picture arrives")
+    func groupsAndReaderFirstDraw() throws {
+        #expect(Motion.shapeWait == .milliseconds(150))
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources")
+        func view(_ module: String, _ name: String) throws -> String {
+            try String(contentsOf: sources.appendingPathComponent("Totality\(module)/Views/\(name).swift"), encoding: .utf8)
+        }
+        for name in ["AddDocToGroupSheet", "AddToGroupSheet", "ForumView", "GroupAvailabilityView",
+                     "GroupCalendarView", "GroupDocsView", "GroupRolesView", "GroupUpdateViews", "GroupView", "WikiView"] {
+            let source = try view("Groups", name)
+            #expect(source.contains("PageShape("), "Missing shape in \(name)")
+        }
+        let library = try view("Reader", "ReaderFolderView")
+        let journal = try view("Reader", "JournalView")
+        let group = try view("Groups", "GroupView")
+        #expect(library.contains("PageShape(") && library.contains(".reportsAtTop("))
+        #expect(journal.contains("PageShape(") && journal.contains("loading && hits.isEmpty"))
+        #expect(group.contains("SteadyTop("))
+        let shelf = try view("Reader", "ReaderFrontParts")
+        let tile = try view("Reader", "ReaderHomeTile")
+        #expect(shelf.contains("FadingPicture(") && shelf.contains(".overlay { art }"))
+        #expect(tile.contains("FadingPicture(") && tile.contains(".frame(width:"))
+    }
 
     @Test("No front page falls back to a full-page loading card")
     func pagesUseShapes() throws {

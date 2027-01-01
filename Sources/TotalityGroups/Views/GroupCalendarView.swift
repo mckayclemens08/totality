@@ -37,7 +37,7 @@ struct GroupCalendarView: View {
                     HeaderPill("Try again") { Task { await model.load() } }
                 }
             } else {
-                LoadingCard("Calendar", status: "Opening events")
+                PageShape(.detail)
             }
         }
         .foregroundStyle(Theme.current.textPrimary.color)

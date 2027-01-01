@@ -4,7 +4,7 @@ import TotalityCore
 @testable import TotalityGroups
 
 @MainActor
-@Suite("Restricted doc links and access requests")
+@Suite("Restricted doc links and access requests", ScratchFolder())
 struct DocLinkTests {
     @Test func linkRoundTripsAndRejectsJunk() throws {
         let link = try #require(GroupDocLink(group: "!g:usetotality.com", doc: "!d:usetotality.com"))
@@ -215,7 +215,7 @@ struct DocLinkTests {
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         let account = UUID()
         // Each launch reads the same sealed copy, where declines are kept.
-        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let folder = ScratchFolder.root.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let rootKey = try ContentRootKey.generate()
         var opened: [GroupsModel] = []

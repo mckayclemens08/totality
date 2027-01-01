@@ -138,7 +138,7 @@ struct GroupDocsView: View {
 
             GroupUploadCard(model: model, group: group)
             ForEach(model.docRemovals[group.room] ?? []) { removal in removalCard(removal) }
-            if readingFolder { LoadingCard("Folder", status: "Reading") }
+            if readingFolder { ProgressView("Reading folder").font(Typeface.callout).itemCard() }
 
             if let openError {
                 Text(openError)
@@ -151,15 +151,13 @@ struct GroupDocsView: View {
             } else {
                 switch listState {
                 case .loading:
-                    if let rows = model.docsArriving[group.room], !rows.isEmpty { rowList(rows) }
-                    HStack(spacing: Space.s2) {
-                        Spacer(minLength: 0)
-                        ProgressView("Loading documents…")
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.textSecondary.color)
-                        Spacer(minLength: 0)
+                    if let rows = model.docsArriving[group.room], !rows.isEmpty {
+                        rowList(rows)
+                    } else if showsWikiRow {
+                        rowList([])
+                    } else if ownRequests.isEmpty && requests.isEmpty {
+                        PageShape(.list)
                     }
-                    .padding(.vertical, Space.s6)
 
                 case .error(let message):
                     if showsWikiRow { rowList([]) }
@@ -1309,11 +1307,12 @@ struct GroupUploadCard: View {
     private func card(_ state: GroupDocUploadState) -> some View {
         let theme = Theme.current
         switch state {
-        case .uploading(_, let filename, let progress):
+        case .uploading(let id, let filename, let progress):
+            let waiting = model.waitingFiles.contains(id)
             let percent = Int((min(max(progress, 0), 1) * 100).rounded())
             VStack(alignment: .leading, spacing: Space.s3) {
                 HStack(spacing: Space.s3) {
-                    Text("Uploading \(filename)")
+                    Text(waiting ? "Waiting for a connection" : "Uploading \(filename)")
                         .font(Typeface.headline)
                         .foregroundStyle(theme.textPrimary.color)
                         .lineLimit(1)
@@ -1330,7 +1329,7 @@ struct GroupUploadCard: View {
                     HeaderPill("Cancel upload") {
                         model.cancelUpload(in: group)
                     }
-                    .disabled(progress >= 1)
+                    .disabled(model.docUploadTasks[group.room] == nil || (progress >= 1 && !waiting))
                 }
             }
             .itemCard()

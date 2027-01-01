@@ -5,10 +5,10 @@ import TotalityCore
 
 /// Groups as they were, opened again after the app closed (GAP-69), through the same store the app uses.
 @MainActor
-@Suite struct SavedGroupsTests {
+@Suite(ScratchFolder()) struct SavedGroupsTests {
     let rooms = FakeRooms()
-    let base = URL.temporaryDirectory.appending(path: UUID().uuidString)
-    let cache = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    let base = ScratchFolder.root.appending(path: UUID().uuidString)
+    let cache = ScratchFolder.root.appending(path: UUID().uuidString)
     let key = try! ContentRootKey.generate()
 
     private func store(_ account: UUID, key: ContentRootKey? = nil) -> SavedSnapshotStore {
@@ -217,7 +217,7 @@ import TotalityCore
 
 /// Two people: Ana changes what Sam may see, and Sam's saved copy follows.
 @MainActor
-@Suite struct SavedGroupsTwoUserTests {
+@Suite(ScratchFolder()) struct SavedGroupsTwoUserTests {
     @Test func aGuestLosesTheForumAndWikiAndSomeoneRemovedLosesTheGroup() async throws {
         let account = UUID(), suite = SavedGroupsTests()
         let (room, _, _) = try await suite.read(account)

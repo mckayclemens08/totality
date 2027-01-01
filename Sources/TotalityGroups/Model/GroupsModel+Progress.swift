@@ -16,6 +16,7 @@ extension GroupsModel {
     struct FileReport: Equatable {
         let id: UUID
         var percent: Int
+        var waiting: Bool
     }
 
     private static func folderKey(_ room: String) -> String { "group-folder-\(room)" }
@@ -122,7 +123,9 @@ extension GroupsModel {
         case .uploading(let id, let filename, let progress):
             let percent = Int((min(max(progress, 0), 1) * 100).rounded())
             var job = fileReports[room]?.id == id ? jobs.id(for: key) : nil
-            if job != nil, fileReports[room]?.percent == percent { return }
+            let waiting = waitingFiles.contains(id)
+            let report = FileReport(id: id, percent: percent, waiting: waiting)
+            if job != nil, fileReports[room] == report { return }
             if job == nil {
                 let name = group(room)?.name
                 job = jobs.start(ProgressJob(module: .groups, name: filename, icon: "doc",
@@ -130,10 +133,10 @@ extension GroupsModel {
                                              item: room))
             }
             guard let job else { return }
-            fileReports[room] = FileReport(id: id, percent: percent)
+            fileReports[room] = report
             var controls = ProgressControls()
             // As on the card: nothing to stop once it's all up.
-            if percent < 100, docUploadTasks[room] != nil {
+            if percent < 100 || waiting, docUploadTasks[room] != nil {
                 controls.cancel = { [weak self] () -> String in
                     guard let self, let group = group(room) else { return "" }
                     cancellingFromBox = true
@@ -144,6 +147,7 @@ extension GroupsModel {
             }
             jobs.replace(controls, of: job)
             jobs.report(job, .share(Double(percent) / 100))
+            jobs.set(job, waiting ? .waiting : .running)
         case .failed:
             guard fileReports[room] != nil, let job = jobs.id(for: key), jobs.job(job)?.isOver == false else { return }
             var controls = ProgressControls()

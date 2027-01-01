@@ -5,7 +5,7 @@ import TotalityCore
 @testable import TotalityReader
 
 @MainActor
-@Suite(.serialized) struct ReadAlongSyncTests {
+@Suite(.serialized, ScratchFolder()) struct ReadAlongSyncTests {
     // MARK: 1. Note / Plain-Text Read-Along Consistency
 
     @Test("Content fingerprint invalidates on text, same-length, heading, and omitHeadings changes")
@@ -133,7 +133,7 @@ import TotalityCore
         let text = try ReadableText.extract(data, mime: ReadableText.epubMime)
 
         let rulesGood = WritingRules(
-            directory: FileManager.default.temporaryDirectory.appendingPathComponent("BookSyncGood-\(UUID())"),
+            directory: ScratchFolder.root.appendingPathComponent("BookSyncGood-\(UUID())"),
             identifier: "book",
             rules: BookPage.rules
         )
@@ -149,7 +149,7 @@ import TotalityCore
         #expect(good.alignmentFailure(readAlong: true, hasListenSentences: true) == nil)
 
         let rulesBad = WritingRules(
-            directory: FileManager.default.temporaryDirectory.appendingPathComponent("BookSyncBad-\(UUID())"),
+            directory: ScratchFolder.root.appendingPathComponent("BookSyncBad-\(UUID())"),
             identifier: "book",
             rules: BookPage.rules
         )

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 import TotalityCore
@@ -2133,6 +2134,16 @@ public final class ChatModel {
         } catch {
             notice = MessagesModel.describe(error)
         }
+    }
+
+    func cachedStill(_ message: ChatMessage) -> CGImage? {
+        guard !chatClosed, !message.viewOnce || message.isSavedOnce else { return nil }
+        return photos.pictures[message.id + "|true"]
+    }
+
+    func still(_ message: ChatMessage) async -> CGImage? {
+        guard !chatClosed, let data = await photo(message, thumbnail: true), !chatClosed else { return nil }
+        return await photos.decode(data, key: message.id + "|true")
     }
 
     /// A photo opened on this device, kept in memory while the chat is open (unless open-once & unsaved).

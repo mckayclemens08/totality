@@ -1985,6 +1985,7 @@ final class MatrixChat: ChatChannel, ChatChunkTransport, @unchecked Sendable {
         var plainText = false
         var decrypted = true
         var kind = ChatMessage.Kind.text
+        var preview: ChatPreview?
         var viewOnce = false
         var sentWithoutPhotoRestriction = false
         var onceGone = false
@@ -2036,6 +2037,7 @@ final class MatrixChat: ChatChannel, ChatChunkTransport, @unchecked Sendable {
                     caption = image.caption
                     photoSources[id] = (image.source, nil)
                 } else {
+                    preview = ChatPreview(field: image.info?.blurhash, width: image.info?.width, height: image.info?.height)
                     sentWithoutPhotoRestriction = image.filename == OutgoingPhoto.copyableFilename
                         || (UUID(uuidString: String(image.filename.prefix(36))) != nil
                             && image.filename.dropFirst(36) == "-" + OutgoingPhoto.copyableFilename)
@@ -2051,6 +2053,7 @@ final class MatrixChat: ChatChannel, ChatChunkTransport, @unchecked Sendable {
                     videoSources[id] = video.source
                     photoSources[id] = nil
                 } else {
+                    preview = ChatPreview(field: video.info?.blurhash, width: video.info?.width, height: video.info?.height)
                     videoSources[id] = video.source
                     photoSources[id] = video.info?.thumbnailSource.map { ($0, nil) }
                 }
@@ -2112,6 +2115,7 @@ final class MatrixChat: ChatChannel, ChatChunkTransport, @unchecked Sendable {
             }(),
             sentWithoutPhotoRestriction: sentWithoutPhotoRestriction, isEdited: edited, isPlainText: plainText
         )
+        result.preview = preview
         result.encryptionFailed = encryptionFailed
         if state == .sent, let filename = Self.ownUploadFilename(event) {
             result.uploadID = UUID(uuidString: String(filename.prefix(36)))
@@ -2436,7 +2440,7 @@ final class MatrixChat: ChatChannel, ChatChunkTransport, @unchecked Sendable {
                 height: UInt64(photo.height), width: UInt64(photo.width), mimetype: "image/jpeg",
                 size: UInt64(bytes.count), thumbnailInfo: ThumbnailInfo(height: UInt64(photo.thumbnailHeight),
                     width: UInt64(photo.thumbnailWidth), mimetype: "image/jpeg", size: UInt64(photo.thumbnail.count)),
-                thumbnailSource: nil, blurhash: nil, isAnimated: false),
+                thumbnailSource: nil, blurhash: await ChatPreview.field(thumbnail: photo.thumbnail, viewOnce: photo.viewOnce), isAnimated: false),
                           thumbnailSource: .data(bytes: photo.thumbnail, filename: "thumbnail.jpg"))
         case .video(let video):
             filename = token + ".mp4"
@@ -2446,7 +2450,7 @@ final class MatrixChat: ChatChannel, ChatChunkTransport, @unchecked Sendable {
                                  mimetype: "video/mp4", size: UInt64(bytes.count),
                                  thumbnailInfo: ThumbnailInfo(height: UInt64(video.thumbnailHeight),
                                     width: UInt64(video.thumbnailWidth), mimetype: "image/jpeg",
-                                    size: UInt64(video.thumbnail.count)), thumbnailSource: nil, blurhash: nil)
+                                    size: UInt64(video.thumbnail.count)), thumbnailSource: nil, blurhash: await ChatPreview.field(thumbnail: video.thumbnail, viewOnce: video.viewOnce))
             kind = .video(videoInfo: info, thumbnailSource: .data(bytes: video.thumbnail, filename: "thumbnail.jpg"))
         }
         try Task.checkCancellation()
@@ -2516,7 +2520,7 @@ final class MatrixChat: ChatChannel, ChatChunkTransport, @unchecked Sendable {
                     height: UInt64(photo.thumbnailHeight), width: UInt64(photo.thumbnailWidth),
                     mimetype: "image/jpeg", size: UInt64(photo.thumbnail.count)
                 ),
-                thumbnailSource: nil, blurhash: nil, isAnimated: false
+                thumbnailSource: nil, blurhash: await ChatPreview.field(thumbnail: photo.thumbnail, viewOnce: photo.viewOnce), isAnimated: false
             )
             let filename: String
             if photo.viewOnce {
@@ -2557,7 +2561,7 @@ final class MatrixChat: ChatChannel, ChatChunkTransport, @unchecked Sendable {
                     height: UInt64(video.thumbnailHeight), width: UInt64(video.thumbnailWidth),
                     mimetype: "image/jpeg", size: UInt64(video.thumbnail.count)
                 ),
-                thumbnailSource: nil, blurhash: nil
+                thumbnailSource: nil, blurhash: await ChatPreview.field(thumbnail: video.thumbnail, viewOnce: video.viewOnce)
             )
             // Read into memory so the plain file can go as soon as this returns.
             let data = try Data(contentsOf: video.file)

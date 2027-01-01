@@ -32,6 +32,7 @@ private final class SlowSource: NotificationSource {
 }
 
 @MainActor
+@Suite(ScratchFolder())
 struct NotificationSweepTests {
     @Test func eachAccountHasItsOwnCursorAndTheFirstTakesTheOldOne() {
         let defaults = suite()
@@ -64,7 +65,7 @@ struct NotificationSweepTests {
         let poster = ListPoster()
         let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults),
                                   poster: poster, clearDelivered: {})
-        hub.activity = ActivityLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("activity-" + UUID().uuidString))
+        hub.activity = ActivityLog(directory: ScratchFolder.root.appendingPathComponent("activity-" + UUID().uuidString))
         hub.shownByPush = { _ in false }
         hub.roundLimit = .milliseconds(50)
         hub.activate(owner: "ana")

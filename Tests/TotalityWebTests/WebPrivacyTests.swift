@@ -3,7 +3,7 @@ import Testing
 import TotalityCore
 @testable import TotalityWeb
 
-@Suite("Web privacy, downloads and bookmarks")
+@Suite("Web privacy, downloads and bookmarks", ScratchFolder())
 @MainActor
 struct WebPrivacyTests {
     private let trams = URL(string: "https://lisbon.example/trams")!
@@ -186,7 +186,7 @@ struct WebPrivacyTests {
 
     @Test("A file arrives out of sight, and what never finished is removed")
     func partials() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("web-media-\(UUID().uuidString)")
+        let root = ScratchFolder.root.appendingPathComponent("web-media-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let folder = WebDownloadFolder(directory: root)
         let file = try folder.destination(for: "map.pdf")

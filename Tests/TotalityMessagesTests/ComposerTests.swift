@@ -4,8 +4,9 @@ import CoreGraphics
 @testable import TotalityMessages
 
 @MainActor
+@Suite(ScratchFolder())
 struct ComposerTests {
-    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let folder = ScratchFolder.root.appendingPathComponent(UUID().uuidString)
     private let content = Data("Uncoated paper, second proof".utf8)
 
     @Test func channelComposerAndSenderStayDistinctFromChatsAndThreads() {
@@ -548,7 +549,7 @@ extension ComposerTests {
         let store = try #require(storedChannel().composerStore)
         let (messages, _) = await connected(arrivals, store: store)
         let chat = try await messages.open("!chat")
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice-\(UUID().uuidString).m4a")
+        let url = ScratchFolder.root.appendingPathComponent("voice-\(UUID().uuidString).m4a")
         try content.write(to: url)
         chat.keepRecording(url, duration: 42, waveform: [0.2, 0.9])
         #expect(!FileManager.default.fileExists(atPath: url.path))

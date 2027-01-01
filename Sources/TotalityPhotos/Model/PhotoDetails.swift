@@ -13,6 +13,11 @@ public struct PhotoDetails: Codable, Sendable, Equatable {
     /// The blobs in the sealed store holding the original and the thumbnail. Random, made for this photo.
     public let original: UUID
     public let thumbnail: UUID
+    /// Optional for photos sealed by earlier versions.
+    public var blur: Data?
+    var displayRatio: CGFloat {
+        width > 0 && height > 0 ? CGFloat(width) / CGFloat(height) : 4.0 / 3
+    }
     public let added: Date
     /// When it was taken, read from the file itself, if it says.
     public let taken: Date?
