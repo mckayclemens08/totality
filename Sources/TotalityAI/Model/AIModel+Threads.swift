@@ -1,3 +1,4 @@
+import TotalityUI
 import Foundation
 import TotalityCore
 
@@ -27,7 +28,7 @@ struct AskSuggestion: Identifiable, Equatable {
 }
 
 extension AIModel {
-    static let undoSeconds: TimeInterval = 5
+    static var undoSeconds: TimeInterval { NoticeDuration.undo }
 
     /// Newest first.
     var threads: [AskThread] {

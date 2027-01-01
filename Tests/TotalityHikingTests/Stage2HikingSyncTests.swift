@@ -1,3 +1,4 @@
+import TotalityUI
 import Foundation
 import Testing
 import TotalityCore
@@ -95,6 +96,23 @@ struct Stage2HikingSyncTests {
         #expect(model2.recoverableRecording == nil)
         #expect(model2.hikes.contains { $0.id == saved.id })
         #expect(await log2.loadDraft() == nil)
+    }
+
+    @Test @MainActor func aDeletedCollectionComesBackWholeWithUndo() async throws {
+        let log = HikeLog(store: Stage2MemoryStore(), rootKey: try .generate())
+        let model = HikingModel(log: log, location: FakeHikeLocation())
+        model.use(HeldDeletions("test.hiking.\(UUID())", wait: .seconds(60)))
+        await model.load()
+        _ = await model.createGroup(named: "Uintas")
+        let group = try #require(model.groups.first)
+        model.deleteGroupWithUndo(group)
+        #expect(model.groups.isEmpty)
+        #expect(await log.groups().map(\.id) == [group.id])
+        model.held.undo()
+        #expect(model.groups.map(\.id) == [group.id])
+        model.deleteGroupWithUndo(group)
+        await model.held.finish()
+        #expect(await log.groups().isEmpty)
     }
 
     @Test @MainActor func failedFinishExposesRecoverableDraftAndBlocksNewRecording() async throws {

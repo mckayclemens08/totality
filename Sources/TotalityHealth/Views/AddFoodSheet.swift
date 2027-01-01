@@ -309,7 +309,6 @@ struct ServingPicker: View {
 
     @State private var unit = Unit.grams
     @State private var amount = ""
-    @State private var confirmsRemoval = false
 
     init(model: HealthModel, food: FoodItem, meal: Meal, existing: FoodEntry?, date: Date, last: FoodEntry? = nil, onDone: @escaping () -> Void) {
         self.model = model
@@ -397,20 +396,10 @@ struct ServingPicker: View {
                 }
                 .disabled(grams <= 0)
                 if let existing {
-                    HeaderPill("Delete permanently", systemImage: "trash", expands: true) { confirmsRemoval = true }
-                        .confirmationDialog(
-                            "Delete the food entry for “\(food.name)”?",
-                            isPresented: $confirmsRemoval,
-                            titleVisibility: .visible
-                        ) {
-                            Button("Delete permanently", role: .destructive) {
-                                Task {
-                                    await model.removeFood(existing, on: date)
-                                    onDone()
-                                }
-                            }
-                            Button("Cancel", role: .cancel) {}
-                        }
+                    HeaderPill("Delete", systemImage: "trash", expands: true) {
+                        model.removeFoodWithUndo(existing, on: date)
+                        onDone()
+                    }
                 }
                 if food.source == .custom, existing == nil {
                     HealthNote("Your own food. It's kept with your Health items and synced, sealed.")

@@ -9,13 +9,11 @@ struct SavedTrailsView: View {
     let onOpen: (Trail) -> Void
     let onImport: () -> Void
     @State private var moving: Trail?
-    @State private var pendingRemoval: Trail?
     @State private var newName = ""
     @State private var makingGroup = false
     @State private var managing: HikeGroup?
     @State private var renamedGroup = ""
     @State private var renamingGroup = false
-    @State private var confirmsDeleteGroup = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -60,14 +58,7 @@ struct SavedTrailsView: View {
         .sheet(item: $moving) { trail in
             MoveToGroupView(model: model, trail: trail) { moving = nil }
         }
-        .confirmationDialog(
-            pendingRemoval.map { "Remove “\($0.name)” from saved trails?" } ?? "Remove this saved trail?",
-            isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
-            titleVisibility: .visible, presenting: pendingRemoval
-        ) { trail in
-            Button("Remove from saved", role: .destructive) { Task { await model.forget(trail) } }
-            Button("Cancel", role: .cancel) {}
-        }
+        .overlay(alignment: .bottom) { HeldUndoBar(model.held).padding(Space.s4) }
         .alert("New collection", isPresented: $makingGroup) {
             TextField("Name", text: $newName)
             Button("Create") {
@@ -87,13 +78,6 @@ struct SavedTrailsView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .confirmationDialog("Delete this collection?", isPresented: $confirmsDeleteGroup, titleVisibility: .visible) {
-            Button("Delete collection", role: .destructive) {
-                if let managing { Task { await model.deleteGroup(managing) } }
-            }
-        } message: {
-            Text("Its trails stay saved. None are deleted.")
-        }
     }
 
     private func header(_ group: HikeGroup) -> some View {
@@ -107,8 +91,7 @@ struct SavedTrailsView: View {
                     renamingGroup = true
                 }
                 Button("Delete collection", systemImage: "trash", role: .destructive) {
-                    managing = group
-                    confirmsDeleteGroup = true
+                    model.deleteGroupWithUndo(group)
                 }
             }
         }
@@ -123,7 +106,7 @@ struct SavedTrailsView: View {
                         .contextMenu {
                             Button("Move to collection", systemImage: "folder") { moving = trail }
                             Divider()
-                            Button("Remove from saved", systemImage: "trash", role: .destructive) { pendingRemoval = trail }
+                            Button("Remove from saved", systemImage: "trash", role: .destructive) { model.forgetWithUndo(trail) }
                         }
                 }
             }

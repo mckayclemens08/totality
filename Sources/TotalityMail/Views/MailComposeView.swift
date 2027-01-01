@@ -19,7 +19,6 @@ struct MailComposeView: View {
     #endif
     @State private var showingRoute = false
     @State private var importing = false
-    @State private var confirmingDiscard = false
     @State private var remindDraft: RemindMeDraft?
     @FocusState private var focus: Focus?
     @State private var choosingPhotos = false
@@ -71,17 +70,6 @@ struct MailComposeView: View {
         .photoChooser(isPresented: $choosingPhotos, kinds: .photosAndVideos, limit: 10) { attach($0) }
         .sheet(isPresented: $choosingReader) {
             ReaderAttachmentSheet(composer: composer)
-        }
-        .confirmationDialog("Discard this draft?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-            Button("Discard draft", role: .destructive) {
-                Task {
-                    await composer.discard()
-                    onClose()
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Its words and files are deleted from this device and your others.")
         }
         .sheet(item: $remindDraft) { draft in
             RemindMeSheet(draft: draft) { remindDraft = nil }
@@ -494,7 +482,12 @@ struct MailComposeView: View {
     }
 
     private var discardTool: some View {
-        HeaderButton("Discard", systemImage: "trash") { confirmingDiscard = true }
+        HeaderButton("Discard", systemImage: "trash") {
+            Task {
+                await composer.discardWithUndo()
+                onClose()
+            }
+        }
     }
 
     private func attach(_ urls: [URL]) {
@@ -553,7 +546,12 @@ struct MailComposeView: View {
                 editor.view?.insertText("@")
             }
             Divider()
-            Button("Discard draft", systemImage: "trash", role: .destructive) { confirmingDiscard = true }
+            Button("Discard draft", systemImage: "trash", role: .destructive) {
+                Task {
+                    await composer.discardWithUndo()
+                    onClose()
+                }
+            }
         }
     }
 

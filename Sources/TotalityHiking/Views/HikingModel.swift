@@ -1,4 +1,5 @@
 import Foundation
+import TotalityUI
 import Observation
 import TotalityCore
 
@@ -31,9 +32,14 @@ public final class HikingModel {
     public internal(set) var phase = Phase.loading
     public private(set) var nearby: [Trail] = []
     public private(set) var nearbyState = NearbyState.idle
-    public internal(set) var saved: [Trail] = []
-    public internal(set) var groups: [HikeGroup] = []
-    public internal(set) var templates: [TripTemplate] = []
+    /// Everything on the device, the ones waiting out their Undo included.
+    var allSaved: [Trail] = []
+    var allGroups: [HikeGroup] = []
+    var allTemplates: [TripTemplate] = []
+    @ObservationIgnored var held = HeldDeletions("hiking")
+    public var saved: [Trail] { allSaved.filter { !held.hides("trail:" + $0.id) } }
+    public var groups: [HikeGroup] { allGroups.filter { !held.hides("group:" + $0.id.uuidString) } }
+    public var templates: [TripTemplate] { allTemplates.filter { !held.hides("template:" + $0.id.uuidString) } }
     public internal(set) var templatesState = Phase.loading
     public internal(set) var unreadableTemplates = 0
     /// Set when a task asks to open its trip's template.
@@ -136,7 +142,7 @@ public final class HikingModel {
     public static let signalLostAfter: TimeInterval = 30
 
     /// How long Undo stays after a delete.
-    public static let undoSeconds: Double = 5
+    public static var undoSeconds: Double { NoticeDuration.undo }
     /// How much of each end of a route is left off a shared picture.
     public static let privacyTrim = GPXExport.endTrim
     /// What a shared picture leaves off each end: the ranked trim when that's set and longer.
@@ -153,6 +159,7 @@ public final class HikingModel {
         self.location = location
         self.units = units
         self.now = now
+        wireHeld()
     }
 
     // MARK: Loading
@@ -164,9 +171,9 @@ public final class HikingModel {
         }
         let loaded = await log.hikes()
         hikes = loaded.filter { $0.id != recentlyDeleted?.id }
-        saved = await log.savedTrails()
-        groups = await log.groups()
-        templates = await log.templates()
+        allSaved = await log.savedTrails()
+        allGroups = await log.groups()
+        allTemplates = await log.templates()
         unreadableTemplates = await log.unreadableTemplateCount()
         templatesState = .ready
         unreadableHikes = await log.unreadableHikeCount()
@@ -181,6 +188,7 @@ public final class HikingModel {
             recoverableRecording = await log.loadDraft()
         }
         phase = .ready
+        await held.finishLeftOver()
         if boards != nil { Task { _ = await loadRanked() } }
     }
 
@@ -243,9 +251,9 @@ public final class HikingModel {
             nearby[index].profile = profile
             if let here { try? await log?.keep(NearbyTrails(around: here.rough, fetchedAt: nearbyFetchedAt ?? now(), trails: nearby)) }
         }
-        if let index = saved.firstIndex(where: { $0.id == trail.id }) {
-            saved[index].profile = profile
-            try? await log?.save(saved[index])
+        if let index = allSaved.firstIndex(where: { $0.id == trail.id }) {
+            allSaved[index].profile = profile
+            try? await log?.save(allSaved[index])
         }
     }
 
@@ -257,7 +265,9 @@ public final class HikingModel {
         kept.savedAt = now()
         do {
             try await log?.save(kept)
-            saved.insert(kept, at: 0)
+            held.release("trail:" + kept.id)
+            allSaved.removeAll { $0.id == kept.id }
+            allSaved.insert(kept, at: 0)
             notice = "Saved \(kept.name) for offline use"
         } catch {
             notice = "\(kept.name) couldn't be saved on this iPhone"
@@ -266,7 +276,46 @@ public final class HikingModel {
 
     public func forget(_ trail: Trail) async {
         try? await log?.forget(trail: trail.id)
-        saved.removeAll { $0.id == trail.id }
+        allSaved.removeAll { $0.id == trail.id }
+    }
+
+    // MARK: Removing with Undo
+
+    public func forgetWithUndo(_ trail: Trail) {
+        held.hold("trail:" + trail.id, said: "Removed “\(trail.name)”")
+    }
+
+    public func deleteGroupWithUndo(_ group: HikeGroup) {
+        held.hold("group:" + group.id.uuidString, said: "Deleted “\(group.name)”")
+    }
+
+    public func deleteTemplateWithUndo(_ template: TripTemplate) {
+        held.hold("template:" + template.id.uuidString, said: "Deleted “\(template.displayName)”")
+    }
+
+    func use(_ deletions: HeldDeletions) {
+        held = deletions
+        wireHeld()
+    }
+
+    private func wireHeld() {
+        held.delete = { [weak self] key in
+            guard let self, let log, phase == .ready, let colon = key.firstIndex(of: ":") else { return false }
+            let id = String(key[key.index(after: colon)...])
+            switch key[..<colon] {
+            case "trail":
+                guard (try? await log.forget(trail: id)) != nil else { return false }
+                allSaved.removeAll { $0.id == id }
+            case "group":
+                guard let group = allGroups.first(where: { $0.id.uuidString == id }) else { return true }
+                await deleteGroup(group)
+                return await log.groups().allSatisfy { $0.id != group.id }
+            default:
+                guard let uuid = UUID(uuidString: id), (try? await log.delete(template: uuid)) != nil else { return false }
+                allTemplates.removeAll { $0.id == uuid }
+            }
+            return true
+        }
     }
 
     // MARK: Recording
@@ -619,8 +668,8 @@ public final class HikingModel {
         await log?.close()
         log = nil
         hikes = []
-        saved = []
-        groups = []
+        allSaved = []
+        allGroups = []
         nearby = []
         phase = .failed
     }

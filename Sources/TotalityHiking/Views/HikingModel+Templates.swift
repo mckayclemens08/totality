@@ -9,7 +9,7 @@ extension HikingModel {
             templatesState = .failed
             return
         }
-        templates = await log.templates()
+        allTemplates = await log.templates()
         unreadableTemplates = await log.unreadableTemplateCount()
         templatesState = .ready
     }
@@ -31,7 +31,7 @@ extension HikingModel {
         clean.updatedAt = now()
         do {
             try await log.save(clean)
-            templates = await log.templates()
+            allTemplates = await log.templates()
             return true
         } catch {
             notice = "That template couldn't be saved. Try again."
@@ -43,7 +43,7 @@ extension HikingModel {
         guard let log else { return }
         do {
             try await log.delete(template: template.id)
-            templates = await log.templates()
+            allTemplates = await log.templates()
         } catch {
             notice = "That template couldn't be deleted."
         }

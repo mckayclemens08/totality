@@ -1,3 +1,4 @@
+import TotalityUI
 import Foundation
 import Observation
 import TotalityCore
@@ -148,6 +149,8 @@ public final class HealthModel {
     static let reminderTimeKey = "health.reminderMinutes"
 
     let reminderOwner: String?
+    /// Diary entries waiting out their Undo.
+    @ObservationIgnored var held = HeldDeletions("health.entry")
 
     public init(
         reminderOwner: String? = nil, vault: HealthVault? = nil, book: HealthBook?, source: (any HealthReading)?, foods: (any FoodLookup)? = nil,
@@ -171,6 +174,7 @@ public final class HealthModel {
         reminderMinutes = defaults.object(forKey: Self.reminderTimeKey) as? Int ?? 20 * 60
         let saved = defaults.stringArray(forKey: Self.chosenKey)?.compactMap(HealthReadKind.init(rawValue:))
         chosen = saved.map(Set.init) ?? Set(HealthReadKind.allCases)
+        wireHeld()
     }
 
     /// Whether this device has Apple Health at all.
@@ -202,6 +206,7 @@ public final class HealthModel {
             return
         }
         phase = .ready
+        await held.finishLeftOver()
     }
 
     /// Opens what's kept again, as after a sync brought changes.

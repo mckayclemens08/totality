@@ -1,3 +1,4 @@
+import TotalityUI
 import Foundation
 import Observation
 import TotalityCore
@@ -105,6 +106,9 @@ public final class MailModel {
     /// Searching outside accounts for older mail: nil until asked, then how it went for `query`.
     public private(set) var outsideSearch: OutsideSearchState?
     public private(set) var undo: MailUndo?
+    /// Drafts and folders waiting out their Undo.
+    @ObservationIgnored public private(set) var heldDrafts = HeldDeletions("mail.draft")
+    @ObservationIgnored public private(set) var heldFolders = HeldDeletions("mail.folder")
     var lastDeliveryMessageID: UUID?
     var lastDelivery: [MailDeliveryRow] = []
 
@@ -288,6 +292,58 @@ public final class MailModel {
         self.store = store
         self.now = now
         outside = (store as? any OutsideAccountStore).map { OutsideAccountsModel(store: $0) }
+        wireHeld()
+    }
+
+    func use(_ drafts: HeldDeletions, _ folders: HeldDeletions) {
+        heldDrafts = drafts
+        heldFolders = folders
+        wireHeld()
+    }
+
+    private func wireHeld() {
+        heldDrafts.delete = { [weak self] id in
+            guard let self, mailboxIsCurrent, let id = UUID(uuidString: id) else { return false }
+            #if DEBUG
+            if hasDebugMailbox {
+                mailbox.drafts.removeAll { $0.id == id }
+                return true
+            }
+            #endif
+            do {
+                try await store.discard(draft: id)
+            } catch {
+                notice = "That draft didn't delete. Mail will try again."
+                return false
+            }
+            mailbox.drafts.removeAll { $0.id == id }
+            draftsChanged()
+            return true
+        }
+        heldFolders.delete = { [weak self] id in
+            guard let self, mailboxIsCurrent, phase == .ready else { return false }
+            if let folder = mailbox.settings.folders.first(where: { $0.id.uuidString == id }) { await remove(folder) }
+            return true
+        }
+    }
+
+    /// What the screens list: the ones on their way out aren't there.
+    public var shownDrafts: [MailDraft] { mailbox.drafts.filter { !heldDrafts.hides($0.id.uuidString) } }
+    public func isShown(_ folder: MailFolder) -> Bool {
+        guard case .own(let id) = folder else { return true }
+        return !heldFolders.hides(id.uuidString)
+    }
+
+    public func discardWithUndo(_ draft: MailDraft) {
+        guard mailboxIsCurrent else { return }
+        heldDrafts.hold(draft.id.uuidString, said: "Draft discarded")
+    }
+
+    /// Its mail goes to Archive once Undo is over.
+    public func removeWithUndo(_ folder: MailOwnFolder) {
+        guard mailboxIsCurrent else { return }
+        if place == .folder(.own(folder.id)) { place = .inbox }
+        heldFolders.hold(folder.id.uuidString, said: "Removed “\(folder.name)”")
     }
 
     /// A message selection names one local message, independent of its thread and the inbox filter.
@@ -560,6 +616,8 @@ public final class MailModel {
             download = nil
             isChecking = false
             clock.mark("Totality mail")
+            await heldDrafts.finishLeftOver()
+            await heldFolders.finishLeftOver()
             await emptyTrash()
             if !isOffline { await sendWaiting() }
             clock.mark("waiting changes")

@@ -1,3 +1,4 @@
+import TotalityUI
 import Foundation
 import Observation
 import TotalityCore
@@ -239,6 +240,8 @@ public final class DatabaseAutomations {
     @ObservationIgnored private var waitingOwner: String?
     @ObservationIgnored private let folder: URL
     @ObservationIgnored private var posting = Set<UUID>()
+    /// Rules waiting out their Undo. Their history goes only when they do.
+    @ObservationIgnored private(set) var held = HeldDeletions("tasks.rule")
     @ObservationIgnored public var rulesBook: DatabaseRulesBook?
     @ObservationIgnored private var pendingPush: Task<Void, Never>?
     @ObservationIgnored private var removedRules: [String: Date] = [:]
@@ -283,6 +286,20 @@ public final class DatabaseAutomations {
     ) {
         self.folder = folder
         self.currentDeviceID = deviceID ?? Self.stableDeviceID(defaults: .standard, hardware: Self.hardwareID())
+        use(held)
+    }
+
+    func use(_ deletions: HeldDeletions) {
+        held = deletions
+        held.delete = { [weak self] id in
+            guard let self, owner != nil else { return false }
+            if let rule = rules.first(where: { $0.id.uuidString == id }) { remove(rule) }
+            return true
+        }
+    }
+
+    public func removeWithUndo(_ rule: DBAutomation) {
+        held.hold(rule.id.uuidString, said: "Deleted “\(rule.name)”")
     }
 
     public func open(owner: String) {
@@ -310,6 +327,7 @@ public final class DatabaseAutomations {
         runs = stored.runs
         seen = stored.seen
         handled = stored.handled ?? [:]
+        Task { await held.finishLeftOver() }
     }
 
     /// Opens the account whose file couldn't be read before, once it can be.
@@ -396,7 +414,9 @@ public final class DatabaseAutomations {
         try? FileManager.default.removeItem(at: file(owner))
     }
 
-    public func rules(for docID: UUID) -> [DBAutomation] { rules.filter { $0.docID == docID } }
+    public func rules(for docID: UUID) -> [DBAutomation] {
+        rules.filter { $0.docID == docID && !held.hides($0.id.uuidString) }
+    }
     public func runs(for rule: UUID) -> [DBAutomationRun] { runs.filter { $0.rule == rule } }
 
     public func save(_ rule: DBAutomation, rows: [DBRow], now: Date = Date()) {

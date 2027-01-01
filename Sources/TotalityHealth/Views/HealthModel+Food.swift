@@ -1,3 +1,4 @@
+import TotalityUI
 import Foundation
 import TotalityCore
 
@@ -5,7 +6,38 @@ import TotalityCore
 extension HealthModel {
     public func foodDay(for date: Date) -> FoodDay {
         let key = FoodDay.key(for: date)
+        var day = storedFoodDay(for: date)
+        day.entries.removeAll { held.hides(Self.heldKey($0, day.day)) }
+        return day
+    }
+
+    /// The day as it's kept, an entry waiting out its Undo included. Writing starts from this one.
+    func storedFoodDay(for date: Date) -> FoodDay {
+        let key = FoodDay.key(for: date)
         return contents.days[key] ?? FoodDay(day: key)
+    }
+
+    static func heldKey(_ entry: FoodEntry, _ day: String) -> String { "\(day)/\(entry.id.uuidString)" }
+
+    public func removeFoodWithUndo(_ entry: FoodEntry, on date: Date) {
+        held.hold(Self.heldKey(entry, FoodDay.key(for: date)), said: "Deleted “\(entry.food.name)”")
+    }
+
+    func wireHeld() {
+        held.delete = { [weak self] key in
+            guard let self, phase == .ready else { return false }
+            let parts = key.split(separator: "/").map(String.init)
+            guard parts.count == 2, var day = contents.days[parts[0]],
+                  let entry = day.entries.first(where: { $0.id.uuidString == parts[1] }) else { return true }
+            day.entries.removeAll { $0.id == entry.id }
+            day.removed.insert(entry.id)
+            day.updatedAt = now()
+            guard await keep(.foodDay(day)) else { return false }
+            contents.days[day.day] = day
+            await planGoalReminders()
+            await deleteRemovedFoods()
+            return true
+        }
     }
 
     /// The latest time each food was eaten, newest first, for the Add sheet. A food of the person's own that
@@ -42,9 +74,9 @@ extension HealthModel {
     }
 
     /// Deletes a food of the person's own after five seconds, unless Undo is pressed.
-    public func requestForget(_ food: FoodItem, after wait: Duration = .seconds(5)) async {
+    public func requestForget(_ food: FoodItem, after wait: Duration = .seconds(NoticeDuration.undo)) async {
         await commitForget()
-        forgetting = (food, now().addingTimeInterval(5))
+        forgetting = (food, now().addingTimeInterval(NoticeDuration.undo))
         forgetTask = Task { [weak self] in
             try? await Task.sleep(for: wait)
             guard !Task.isCancelled else { return }
@@ -91,7 +123,7 @@ extension HealthModel {
             bySettingHour: Self.mealHour(meal), minute: 0, second: 0, of: date
         ) ?? date
         let entry = FoodEntry(meal: meal, food: food, grams: grams, serving: serving, servingCount: count, loggedAt: loggedAt, updatedAt: stamp)
-        var day = foodDay(for: date)
+        var day = storedFoodDay(for: date)
         day.entries.append(entry)
         day.updatedAt = stamp
         await keepDay(day)
@@ -99,7 +131,7 @@ extension HealthModel {
     }
 
     public func updateFood(_ entry: FoodEntry, on date: Date) async {
-        var day = foodDay(for: date)
+        var day = storedFoodDay(for: date)
         guard let index = day.entries.firstIndex(where: { $0.id == entry.id }) else { return }
         var changed = entry
         changed.updatedAt = now()
@@ -110,7 +142,7 @@ extension HealthModel {
     }
 
     public func removeFood(_ entry: FoodEntry, on date: Date) async {
-        var day = foodDay(for: date)
+        var day = storedFoodDay(for: date)
         day.entries.removeAll { $0.id == entry.id }
         day.removed.insert(entry.id)
         day.updatedAt = now()

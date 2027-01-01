@@ -72,6 +72,7 @@ struct DatabaseAutomationsSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
+            .overlay(alignment: .bottom) { HeldUndoBar(automations.held).padding(Space.s4) }
             .edgeSwipeBack { dismiss() }
             .sheetHeader("Rules and buttons", close: "Back", onClose: { dismiss() }) {
                 if schema.properties.contains(where: { $0.kind == .select }) {
@@ -455,7 +456,6 @@ struct DatabaseRuleDetail: View {
     let run: (DBAutomation) async -> Bool
     let onEdit: () -> Void
     @State private var automations = DatabaseAutomations.shared
-    @State private var confirmingDelete = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -517,21 +517,16 @@ struct DatabaseRuleDetail: View {
                 }
                 if current.trigger == .button { DatabaseRunButton(rule: current, rows: rows, run: run) }
                 HeaderPill("Edit rule", expands: true, action: onEdit)
-                HeaderPill("Delete rule", systemImage: "trash", expands: true) { confirmingDelete = true }
+                HeaderPill("Delete rule", systemImage: "trash", expands: true) {
+                    automations.removeWithUndo(current)
+                    dismiss()
+                }
             }
             .padding(Space.s4)
         }
         .background(Backdrop())
         .foregroundStyle(theme.textPrimary.color)
         .pushedHeader(current.name)
-        .confirmationDialog("Delete this rule?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            Button("Delete rule", role: .destructive) {
-                automations.remove(current)
-                dismiss()
-            }
-        } message: {
-            Text("Its history on this iPhone goes too. Posts already made stay.")
-        }
     }
 
     private func label(_ status: DBAutomationRun.Status) -> String {

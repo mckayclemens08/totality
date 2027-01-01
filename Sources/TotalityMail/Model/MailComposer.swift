@@ -472,6 +472,21 @@ public final class MailComposer: Identifiable {
         await model.discard(draft)
     }
 
+    /// The composer's Discard: saved as it stands first, so Undo brings all of it back.
+    public func discardWithUndo() async {
+        sending?.cancel()
+        sending = nil
+        commitAll()
+        // Saved even when nothing was typed since it opened, so a reply or forward can be put back too.
+        await saveNow()
+        phase = .discarded
+        if model.mailbox.drafts.contains(where: { $0.id == draft.id }) {
+            model.discardWithUndo(draft)
+        } else {
+            await model.discard(draft)
+        }
+    }
+
     // MARK: Sending
 
     /// The press. Checks what it can here, saves the draft so a quit can't lose it, then waits out the

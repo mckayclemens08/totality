@@ -21,7 +21,7 @@ struct ActiveWorkoutView: View {
     private struct Removed: Identifiable {
         let id = UUID()
         let text: String
-        let until = Date().addingTimeInterval(5)
+        let until = Date().addingTimeInterval(NoticeDuration.undo)
         let putBack: (inout Workout) -> Void
     }
 
