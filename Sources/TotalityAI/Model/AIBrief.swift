@@ -18,7 +18,11 @@ enum AIBriefBuilder {
         for event in context[.calendar] ?? [] {
             guard let date = event.date, date >= start, date < end else { continue }
             let time = date.formatted(.dateTime.hour().minute())
-            timed.append((date, AIBrief.Row(time: time, text: event.title, module: .calendar, source: event.reference)))
+            var row = AIBrief.Row(time: time, text: event.title, module: .calendar, source: event.reference)
+            if date > now, let travel = event.metadata["travelSeconds"].flatMap(TimeInterval.init), travel.isFinite, travel > 0 {
+                row.detail = "Leave by " + date.addingTimeInterval(-travel).formatted(.dateTime.hour().minute())
+            }
+            timed.append((date, row))
         }
         for task in context[.tasks] ?? [] {
             guard let date = task.date, date < end else { continue }

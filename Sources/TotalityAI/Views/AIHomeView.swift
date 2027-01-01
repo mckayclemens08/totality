@@ -32,6 +32,10 @@ public struct AIHomeView: View {
     @State private var dictation = AIDictation()
     /// Stays on after the first part is allowed, so the others are still one tap each.
     @State private var offeringAccess = false
+    @State private var attached: [AskAttachment] = []
+    @State private var attaching = false
+    /// The name of the thing the sheet was opened over, when Ask may already read it.
+    @State private var aboutTitle: String?
     /// Which conversation is open; the entry screen when none is.
     @State private var open: AskOpen = .entry
     /// Words typed into a search's field, by message.
@@ -124,7 +128,7 @@ public struct AIHomeView: View {
                                     if model.phase == .thinking {
                                         thinkingCard
                                     }
-                                    if let missing = model.missingGrant(in: conversationKey) {
+                                    if let missing = shownMissingGrant {
                                         missingPermissionCard(for: missing)
                                     }
                                     // The end of the chat. The notice and tools sit under it, so following a
@@ -266,7 +270,7 @@ public struct AIHomeView: View {
             .onChange(of: prompt) { _, words in
                 defer { justSent = false }
                 if justSent, words.isEmpty { return }
-                if initialAbout == nil, scenePhase == .active { model.draftChanged(words) }
+                if initialAbout == nil, attached.isEmpty, scenePhase == .active { model.draftChanged(words) }
             }
             .onChange(of: scenePhase) { _, scene in
                 if scene != .active { model.dropDraft() }
@@ -286,6 +290,8 @@ public struct AIHomeView: View {
                 Text(model.notice ?? "")
             }
         }
+        .modifier(AskAttach(model: model, isPresented: $attaching, attached: $attached))
+        .onChange(of: attached) { model.dropDraft() }
         .halfSheet(initialAbout != nil, selection: $detent)
         .edgeSwipeBack(showsEntry || isScoped ? onClose : { leaveThread() })
         .task {
@@ -330,8 +336,14 @@ public struct AIHomeView: View {
             } else {
                 ModuleHeader("Ask", backTitle: isScoped ? (isSheet ? "Close" : "Home") : "Back to Ask",
                              onBack: isScoped ? onClose : { leaveThread() }) {
-                    if !isScoped {
-                        HeaderButton("New thread", systemImage: "plus") { newThread() }
+                    HStack(spacing: Space.s2) {
+                        HeaderMenu("More", systemImage: "ellipsis") {
+                            Button("Activity log", systemImage: "clock") { showingActivity = true }
+                            Button("Access settings", systemImage: "gearshape") { showingAccess = true }
+                        }
+                        if !isScoped {
+                            HeaderButton("New thread", systemImage: "plus") { newThread() }
+                        }
                     }
                 }
             }
@@ -435,6 +447,7 @@ public struct AIHomeView: View {
     private func openThread(_ conversation: UUID?) {
         startedAtBottom = false
         atBottom = true
+        attached = []
         open = .thread(conversation)
     }
 
@@ -447,6 +460,7 @@ public struct AIHomeView: View {
     private func leaveThread() {
         dictation.stop()
         isTyping = false
+        attached = []
         open = .entry
     }
 
@@ -492,11 +506,6 @@ public struct AIHomeView: View {
                 showUpcoming()
             }
         }
-        // The entry screen has these two in its header.
-        if !showsEntry {
-            HeaderPill("Activity log", systemImage: "clock.arrow.circlepath", expands: expands) { showingActivity = true }
-            HeaderPill("Access settings", systemImage: "lock", expands: expands) { showingAccess = true }
-        }
         HeaderPill("Model and privacy", systemImage: "cpu", expands: expands) { showingModel = true }
     }
 
@@ -506,28 +515,27 @@ public struct AIHomeView: View {
 
     private func aboutChip(_ item: AIAskContext) -> some View {
         let theme = Theme.current
-        return AskRow(module: item.module, title: model.grants[item.module]?.name ?? item.module.rawValue.capitalized,
+        return AskRow(module: item.module,
+                      title: aboutTitle ?? model.grants[item.module]?.name ?? item.module.rawValue.capitalized,
                       detail: "What you were on")
+            .task(id: model.grants[item.module]?.read == true) { aboutTitle = await model.title(of: item) }
             .foregroundStyle(theme.textPrimary.color)
             .padding(Space.s4)
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 
     private func quickPromptsRow(for item: AIAskContext) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Space.s2) {
-                ForEach(Self.quickPrompts(for: item.module), id: \.self) { text in
-                    HeaderPill(text, systemImage: "sparkles") {
-                        Task {
-                            guard canUse() else { return }
-                            await model.ask(text, about: item, conversationID: conversationKey)
-                        }
+        AskFlow {
+            ForEach(Self.quickPrompts(for: item.module), id: \.self) { text in
+                HeaderPill(text) {
+                    Task {
+                        guard canUse() else { return }
+                        await model.ask(text, about: item, conversationID: conversationKey)
                     }
                 }
             }
-            .padding(.vertical, Space.s1)
         }
-        .scrollClipDisabled()
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private static func quickPrompts(for module: ModuleID) -> [String] {
@@ -1196,6 +1204,32 @@ public struct AIHomeView: View {
         .itemCard()
     }
 
+    private var shownMissingGrant: ModuleID? {
+        #if DEBUG
+        if Self.samplePage == "m-grant" { return .calendar }
+        #endif
+        return model.missingGrant(in: conversationKey)
+    }
+
+    /// Off, Read, or Read and suggest, for the one part the question needs.
+    private func accessMenu(for module: ModuleID, name: String) -> some View {
+        let grant = model.grants[module]
+        let modes: [AIAccessMode] = grant?.supportsPropose == false ? [.off, .read] : AIAccessMode.allCases
+        return PillMenu("\(name) access: \((grant?.mode ?? .off).title)") {
+            ForEach(modes, id: \.self) { mode in
+                Button(mode.title) {
+                    #if DEBUG
+                    if Self.samplePage == "m-grant" { return }
+                    #endif
+                    // Reading is what the question waits for, so it's asked again.
+                    if mode == .read { retry(for: module, once: false) }
+                    else { Task { await model.setAccessMode(module, to: mode) } }
+                }
+            }
+        }
+        .disabled(grantingRead || model.phase == .thinking)
+    }
+
     private func missingPermissionCard(for module: ModuleID) -> some View {
         let theme = Theme.current
         let name = model.grants[module]?.name ?? module.rawValue.capitalized
@@ -1213,6 +1247,7 @@ public struct AIHomeView: View {
             }
             HeaderPill("Turn on for \(name)", isProminent: true) { retry(for: module, once: false) }
                 .disabled(grantingRead || model.phase == .thinking)
+            accessMenu(for: module, name: name)
         }
         .itemCard()
     }
@@ -1317,14 +1352,23 @@ public struct AIHomeView: View {
 
     private var composerBar: some View {
         let theme = Theme.current
-        return HStack(spacing: Space.s2) {
-            TextField("Ask Totality", text: $prompt, prompt: placeholder("Ask"))
-                .font(Typeface.tileRow)
-                .foregroundStyle(theme.textPrimary.color)
-                .raisedField()
-                .focused($isTyping)
-                .onSubmit { sendPrompt() }
-            composerButtons
+        return VStack(spacing: Space.s2) {
+            if !attached.isEmpty {
+                AskChips(attached: $attached)
+            }
+            HStack(spacing: Space.s2) {
+                HeaderPill("Attach", systemImage: "plus", iconOnly: true) {
+                    isTyping = false
+                    attaching = true
+                }
+                TextField("Ask Totality", text: $prompt, prompt: placeholder("Ask"))
+                    .font(Typeface.tileRow)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .raisedField()
+                    .focused($isTyping)
+                    .onSubmit { sendPrompt() }
+                composerButtons
+            }
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)
@@ -1343,9 +1387,14 @@ public struct AIHomeView: View {
             HeaderPill("Stop answer", systemImage: "stop.fill", isProminent: true, iconOnly: true) { model.stopThinking() }
         } else if hasWords || !dictation.isAvailable {
             HeaderPill("Send", systemImage: "arrow.up", isProminent: true, iconOnly: true, action: sendPrompt)
-                .disabled(!hasWords)
-                .opacity(hasWords ? 1 : 0.5)
+                .disabled(!canSend)
+                .opacity(canSend ? 1 : 0.5)
         }
+    }
+
+    /// Something Ask can't read is taken out first, so the question isn't answered from something else.
+    private var canSend: Bool {
+        !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attached.allSatisfy { $0.problem == nil }
     }
 
     private func startDictation() {
@@ -1360,7 +1409,7 @@ public struct AIHomeView: View {
     private func sendPrompt() {
         let text = prompt
         // Return while an answer is being written leaves the words in the field.
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, model.phase != .thinking else { return }
+        guard canSend, model.phase != .thinking else { return }
         if dictation.isListening { dictation.stop() }
         justSent = true
         prompt = ""
@@ -1372,8 +1421,14 @@ public struct AIHomeView: View {
         isTyping = false
         if showsEntry { openThread(UUID()) }
         let conversation = conversationKey
+        let handed = attached
+        attached = []
         Task {
             guard canUse() else { return }
+            guard handed.isEmpty else {
+                await model.ask(text, attached: handed, about: initialAbout, conversationID: conversation)
+                return
+            }
             await model.ask(text, about: initialAbout, conversationID: conversation)
         }
     }

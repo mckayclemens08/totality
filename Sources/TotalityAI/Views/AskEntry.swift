@@ -158,6 +158,7 @@ struct AskDayCard: View {
         let module: ModuleID
         let title: String
         let source: SearchHit?
+        var detail: String?
     }
 
     let brief: AIBrief
@@ -167,12 +168,12 @@ struct AskDayCard: View {
         let weather = brief.rows.filter { $0.module == .weather }
         let timed = brief.rows.filter { $0.module != .weather && $0.module != .tasks }
         let tasks = brief.rows.filter { $0.module == .tasks }
-        var lines: [(ModuleID, String, SearchHit?)] = weather.map { ($0.module, $0.text, $0.source) }
-        lines += timed.map { ($0.module, "\($0.time) \($0.text)", $0.source) }
+        var lines: [(ModuleID, String, SearchHit?, String?)] = weather.map { ($0.module, $0.text, $0.source, nil) }
+        lines += timed.map { ($0.module, "\($0.time) \($0.text)", $0.source, $0.detail) }
         if !tasks.isEmpty {
-            lines.append((.tasks, tasks.count == 1 ? "1 task left" : "\(tasks.count) tasks left", nil))
+            lines.append((.tasks, tasks.count == 1 ? "1 task left" : "\(tasks.count) tasks left", nil, nil))
         }
-        return lines.enumerated().map { Line(id: $0.offset, module: $0.element.0, title: $0.element.1, source: $0.element.2) }
+        return lines.enumerated().map { Line(id: $0.offset, module: $0.element.0, title: $0.element.1, source: $0.element.2, detail: $0.element.3) }
     }
 
     var body: some View {
@@ -180,7 +181,7 @@ struct AskDayCard: View {
         VStack(alignment: .leading, spacing: Space.s3) {
             ForEach(lines) { line in
                 if line.id > 0 { Divider() }
-                AskRow(module: line.module, title: line.title) { onOpen(line.module, line.source) }
+                AskRow(module: line.module, title: line.title, detail: line.detail) { onOpen(line.module, line.source) }
             }
             if let note = brief.note ?? (lines.isEmpty ? "Nothing on today." : nil) {
                 Text(note)

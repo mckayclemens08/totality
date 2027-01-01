@@ -9,6 +9,9 @@ public enum AIAccessMode: String, CaseIterable, Sendable {
     case off = "Off"
     case read = "Read"
     case act = "Act"
+
+    /// What the screens call it. The stored word stays as it was.
+    var title: String { self == .act ? "Read and suggest" : rawValue }
 }
 
 public enum AISensitiveSource: Codable, Hashable, Sendable {
@@ -551,6 +554,8 @@ public struct AIBrief: Codable, Sendable, Equatable {
         public let module: ModuleID
         /// The event or task itself, to open it.
         public var source: SearchHit?
+        /// "Leave by", when the travel time was already known.
+        public var detail: String?
     }
 
     public let date: Date
@@ -771,7 +776,8 @@ extension AIMessage {
         if let brief {
             copy.brief = AIBrief(
                 date: brief.date,
-                rows: brief.rows.map { AIBrief.Row(time: $0.time, text: AISecretRedactor.redact($0.text), module: $0.module, source: $0.source) },
+                rows: brief.rows.map { AIBrief.Row(time: $0.time, text: AISecretRedactor.redact($0.text), module: $0.module, source: $0.source,
+                                              detail: $0.detail) },
                 note: brief.note.map(AISecretRedactor.redact)
             )
         }

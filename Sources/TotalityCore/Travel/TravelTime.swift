@@ -50,6 +50,12 @@ public final class MapTravelTime: NSObject, TravelTiming, CLLocationManagerDeleg
         return access
     }
 
+    /// An answer still held from the last few minutes, or nil. Nothing is asked and nothing goes anywhere.
+    public func known(to place: String) -> TimeInterval? {
+        guard access == .allowed, let hit = kept[place], Date().timeIntervalSince(hit.at) < Self.lifetime else { return nil }
+        return hit.seconds
+    }
+
     public func seconds(to place: String) async -> TimeInterval? {
         guard access == .allowed else { return nil }
         if let hit = kept[place], Date().timeIntervalSince(hit.at) < Self.lifetime { return hit.seconds }

@@ -12,6 +12,7 @@ extension AIHomeView {
 
     @MainActor public static func useDebugSample(page: String?, now: Date = Date()) {
         samplePage = page
+        AIAccessView.useSampleGrants(page == "askaccess")
         let entry = page == "ask" || page == "dictate" || page == "askaccess"
         sampleThreads = entry ? [
             AskThread(conversation: UUID(uuidString: "00000000-0000-0000-0000-000000000001"),
