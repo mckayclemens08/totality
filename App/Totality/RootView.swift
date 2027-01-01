@@ -4069,6 +4069,7 @@ struct RootView: View {
             // First time, loading, offline and couldn't load: each front page's own state, over the sample.
             if let requested = requestedDebugLaunch?.state, [.empty, .loading, .failed, .offline].contains(requested) {
                 switch launch.module {
+                case .clock: clock?.applyDebugState(requested.rawValue)
                 case .weather: weather?.applyDebugState(requested.rawValue)
                 case .hiking: hiking?.applyDebugState(requested.rawValue)
                 case .health: health?.applyDebugState(requested.rawValue)

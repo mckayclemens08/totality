@@ -57,16 +57,19 @@ struct BackupFixSheet: View {
 
     var body: some View {
         let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s4) {
-            if done { finished } else { explanation }
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                if done { finished } else { explanation }
+            }
+            .padding(.horizontal, Space.s4)
+            .padding(.top, Space.s6)
+            .padding(.bottom, Space.s4)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, Space.s4)
-        .padding(.top, Space.s6)
-        .padding(.bottom, Space.s4)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Backdrop())
         .foregroundStyle(theme.textPrimary.color)
-        .presentationDragIndicator(.visible)
+        .scrollBounceBehavior(.basedOnSize)
+        .sheetFitsContent()
         .interactiveDismissDisabled(working)
         .onAppear { model.backupProblem = nil }
     }
@@ -82,18 +85,15 @@ struct BackupFixSheet: View {
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        PageScroll {
-            VStack(spacing: Space.s3) {
-                group("Stays the same") {
-                    point("checkmark", "Everything on this phone", "All your chats and messages stay right here.")
-                    point("checkmark", "From now on", "New messages are backed up again, so a new phone gets them.")
-                }
-                group("What you give up") {
-                    point("xmark", "Messages before today on a new phone", "The old backup is removed. If you switch phones, earlier messages won’t come with you.")
-                }
+        VStack(spacing: Space.s3) {
+            group("Stays the same") {
+                point("checkmark", "Everything on this phone", "All your chats and messages stay right here.")
+                point("checkmark", "From now on", "New messages are backed up again, so a new phone gets them.")
+            }
+            group("What you give up") {
+                point("xmark", "Messages before today on a new phone", "The old backup is removed. If you switch phones, earlier messages won’t come with you.")
             }
         }
-        .scrollBounceBehavior(.basedOnSize)
         if let problem = model.backupProblem {
             Text(problem)
                 .font(Typeface.caption)
@@ -118,7 +118,6 @@ struct BackupFixSheet: View {
 
     @ViewBuilder private var finished: some View {
         let theme = Theme.current
-        Spacer(minLength: 0)
         Image(systemName: "checkmark")
             .font(Typeface.title.weight(.semibold))
             .fixedIcon()
@@ -134,7 +133,6 @@ struct BackupFixSheet: View {
             .foregroundStyle(theme.textSecondary.color)
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
-        Spacer(minLength: 0)
         HeaderPill("Done", isProminent: true, expands: true, action: onClose)
     }
 

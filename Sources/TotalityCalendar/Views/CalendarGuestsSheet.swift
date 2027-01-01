@@ -89,7 +89,15 @@ struct CalendarGuestsSheet: View {
         .interactiveDismissDisabled(sending)
         .task {
             if let draftGuests { guests = draftGuests.wrappedValue }
-            else if let eventID { guests = await model.storedEvent(eventID)?.guests ?? [] }
+            else if let eventID {
+                #if DEBUG
+                if let sample = model.sampleGuests(for: eventID) {
+                    guests = sample
+                    return
+                }
+                #endif
+                guests = await model.storedEvent(eventID)?.guests ?? []
+            }
         }
     }
 

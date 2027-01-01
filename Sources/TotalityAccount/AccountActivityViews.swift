@@ -13,7 +13,7 @@ enum ActivityMetric {
     }
     var module: ModuleID { self == .reading ? .reader : .player }
     var openTitle: String { self == .reading ? "Open Reader" : "Open Music" }
-    var icon: String { self == .reading ? "book" : "waveform" }
+    var icon: String { ModuleMark.icon(module) }
 
     func total(_ day: AccountActivity.Day?) -> Double {
         guard let day else { return 0 }

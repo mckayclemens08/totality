@@ -65,7 +65,7 @@ struct RepeatElseSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Repeat")
+            .sheetHeader("Repeat", onClose: onClose)
         }
         .tint(Theme.current.accent.color)
         .onAppear {

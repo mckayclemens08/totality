@@ -93,7 +93,7 @@ public struct ActivityView: View {
 
     static func pillIcon(_ filter: Filter) -> String? {
         guard case .module(let id) = filter else { return nil }
-        return id == .social ? "heart" : ModuleEntry.all.first { $0.id == id }?.systemImage
+        return id == .social ? "heart" : ModuleMark.icon(id)
     }
 
     /// Who the entry is about, when it's about one person: named by whoever wrote it, or the username a
@@ -104,27 +104,14 @@ public struct ActivityView: View {
         return entry.target.item
     }
 
-    /// Each module's color, as on Home.
-    private static func tint(_ module: ModuleID, _ theme: Theme) -> Color {
-        switch module {
-        case .messages, .mail, .weather: theme.blue.color
-        case .tasks: theme.teal.color
-        case .social, .health, .calendar: theme.clay.color
-        case .reader, .photos: theme.gold.color
-        case .contacts, .player, .groups: theme.plum.color
-        case .hiking, .news: theme.pine.color
-        default: theme.textSecondary.color
-        }
-    }
-
     @ViewBuilder
     private func mark(_ entry: ActivityLog.Entry) -> some View {
         if let person = Self.person(of: entry) {
             PersonFace(photo: photos?(person) ?? faces?.photo(of: person), name: faces?.shownName(of: person) ?? person, diameter: Self.markSide)
                 .accessibilityHidden(true)
         } else {
-            TileIconSquare(ModuleEntry.all.first { $0.id == entry.module }?.systemImage ?? "bell",
-                           color: Self.tint(entry.module, Theme.current), size: Self.markSide)
+            TileIconSquare(ModuleMark.icon(entry.module),
+                           color: ModuleMark.color(entry.module), size: Self.markSide)
         }
     }
 

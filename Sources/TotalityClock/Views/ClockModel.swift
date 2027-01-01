@@ -1,6 +1,9 @@
 import Foundation
 import Observation
 import TotalityCore
+#if DEBUG
+import TotalityUI
+#endif
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -160,6 +163,9 @@ public final class ClockModel {
     @ObservationIgnored private var hasLeft = false
     /// The sample screens: nothing is read, written or set with iOS.
     @ObservationIgnored var isSample = false
+    #if DEBUG
+    var sampleBanner: DebugSavedState?
+    #endif
     /// The screen a debug launch asks for.
     var debugRoute: String?
     /// The steady clock and this start-up's name, which keep timers right through a change of clocks.

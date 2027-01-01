@@ -25,6 +25,11 @@ extension CalendarModel {
         rebuild()
     }
 
+    func sampleGuests(for id: UUID) -> [EventGuest]? {
+        guard debugRoute == "guests" else { return nil }
+        return events.first { $0.id == id }?.guests
+    }
+
     /// The mockup pages by name, for photographs: more of the sample week, and the view or page to open.
     public func applyDebugRoute(_ page: String?, state: String = "sample") {
         guard let page else { return }
@@ -53,7 +58,6 @@ extension CalendarModel {
         sampleFile = file
         sampleTravel = 24 * 60 + 20
         sampleWeather = HourForecast(temperature: 41, conditions: "Clear", systemImage: "cloud.sun")
-        debugEntry = connectionSampleEntry
         applyDebugSources()
         // As anyone whose events are backed up sees it.
         isSynced = true
@@ -80,10 +84,12 @@ extension CalendarModel {
         }
         if page == "guests" {
             events[0].guests = [
-                EventGuest(address: "sam@example.com", name: "Sam Okafor", answer: .yes, invited: true),
-                EventGuest(address: "jo@example.com"),
+                EventGuest(address: "dana@example.com", name: "Dana", answer: .yes, invited: true),
+                EventGuest(address: "priya@example.com", name: "Priya", answer: .maybe, invited: true),
+                EventGuest(address: "sam@example.com", name: "Sam", invited: true),
             ]
         }
+        debugEntry = connectionSampleEntry
         if page == "event-new" {
             var draft = newDraft()
             draft.guests = [EventGuest(address: "sam@example.com", name: "Sam")]

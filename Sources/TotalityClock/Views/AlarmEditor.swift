@@ -38,7 +38,7 @@ struct AlarmEditor: View {
                     HeaderButton("Save", systemImage: "checkmark", action: save)
                 }
                 .padding(.horizontal, Space.s4)
-                .padding(.top, Space.s2)
+                .headerTop()
                 ScrollView {
                     VStack(spacing: Space.s3) {
                         bigTime
@@ -69,6 +69,7 @@ struct AlarmEditor: View {
                 .topScrollFade()
             }
             .background(Backdrop())
+            .sheetFitsContent()
             #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
             #endif

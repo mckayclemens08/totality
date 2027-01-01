@@ -78,18 +78,30 @@ struct DatabaseFormsSheet: View {
         .contentShape(Rectangle())
         HStack(spacing: Space.s2) {
             if canEdit {
-                NavigationLink(value: form.id) { label }.buttonStyle(SoftPress())
-                if canRespond, form.accepting {
-                    HeaderButton("Answer \(form.title)", systemImage: "square.and.pencil") { dismiss(); onRespond(form) }
+                NavigationLink(value: form.id) {
+                    HStack(spacing: Space.s2) {
+                        label
+                        Image(systemName: "chevron.right").font(Typeface.caption).foregroundStyle(theme.textTertiary.color)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
                 }
-                Image(systemName: "chevron.right").font(Typeface.caption).foregroundStyle(theme.textTertiary.color)
-                    .accessibilityHidden(true)
+                .buttonStyle(SoftPress())
+                .standardRowActions(menuExtras: Self.answerActions(for: form, canRespond: canRespond) {
+                    dismiss()
+                    onRespond(form)
+                })
             } else {
                 Button { dismiss(); onRespond(form) } label: { label }
                     .buttonStyle(SoftPress())
                     .disabled(!canRespond || !form.accepting)
             }
         }
+    }
+
+    static func answerActions(for form: DBForm, canRespond: Bool, answer: @escaping () -> Void) -> [RowAction] {
+        guard canRespond, form.accepting else { return [] }
+        return [RowAction("Answer \(form.title)", systemImage: "square.and.pencil", action: answer)]
     }
 
     @ViewBuilder private func page(_ id: UUID) -> some View {
