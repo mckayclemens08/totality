@@ -18,16 +18,16 @@ enum AIBriefBuilder {
         for event in context[.calendar] ?? [] {
             guard let date = event.date, date >= start, date < end else { continue }
             let time = date.formatted(.dateTime.hour().minute())
-            timed.append((date, AIBrief.Row(time: time, text: event.title, module: .calendar)))
+            timed.append((date, AIBrief.Row(time: time, text: event.title, module: .calendar, source: event.reference)))
         }
         for task in context[.tasks] ?? [] {
             guard let date = task.date, date < end else { continue }
             let label = date < start ? "Overdue" : "Today"
-            untimed.append(AIBrief.Row(time: label, text: task.title, module: .tasks))
+            untimed.append(AIBrief.Row(time: label, text: task.title, module: .tasks, source: task.reference))
         }
         if let weather = context[.weather]?.first {
             untimed.append(AIBrief.Row(time: "Weather", text: [weather.title, weather.detail].filter { !$0.isEmpty }
-                .joined(separator: " · "), module: .weather))
+                .joined(separator: " · "), module: .weather, source: weather.reference))
         }
         let rows = timed.sorted { $0.0 < $1.0 }.map(\.1) + untimed
         return AIBrief(date: now, rows: Array(rows.prefix(8)), note: nil)

@@ -24,6 +24,21 @@ final class AIDictation {
     @ObservationIgnored private var task: SFSpeechRecognitionTask?
     #endif
 
+    /// Only iPhone Settings can undo a no.
+    private(set) var needsSettings = false
+
+    func clearProblem() {
+        problem = nil
+        needsSettings = false
+    }
+
+    #if DEBUG
+    func showDeniedMicrophone() {
+        problem = "The microphone is off for Totality"
+        needsSettings = true
+    }
+    #endif
+
     var isAvailable: Bool {
         #if os(iOS)
         recognizer?.supportsOnDeviceRecognition == true
@@ -36,20 +51,22 @@ final class AIDictation {
     func start(onText: @escaping @MainActor @Sendable (String) -> Void) async {
         #if os(iOS)
         guard !isListening, let recognizer, recognizer.supportsOnDeviceRecognition else { return }
-        problem = nil
+        clearProblem()
         turn += 1
         heard = false
         let mine = turn
         let speech = await Self.speechAccess()
         guard mine == turn else { return }
         guard speech == .authorized else {
-            problem = "Allow Speech Recognition for Totality in Settings to dictate."
+            problem = "Speech Recognition is off for Totality"
+            needsSettings = true
             return
         }
         let microphone = await AVAudioApplication.requestRecordPermission()
         guard mine == turn else { return }
         guard microphone else {
-            problem = "Allow the microphone for Totality in Settings to dictate."
+            problem = "The microphone is off for Totality"
+            needsSettings = true
             return
         }
         do {

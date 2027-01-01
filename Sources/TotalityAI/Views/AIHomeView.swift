@@ -32,8 +32,11 @@ public struct AIHomeView: View {
     @State private var dictation = AIDictation()
     /// Stays on after the first part is allowed, so the others are still one tap each.
     @State private var offeringAccess = false
-    @State private var reviewingSearch: UUID?
-    @State private var searchQuery = ""
+    /// Which conversation is open; the entry screen when none is.
+    @State private var open: AskOpen = .entry
+    /// Words typed into a search's field, by message.
+    @State private var searchEdits: [UUID: String] = [:]
+    @State private var suggested: [AskSuggestion] = []
     @State private var atBottom = true
     @State private var startedAtBottom = false
     /// Brings a just-sent message all the way into view. A finger on the page stops it.
@@ -59,20 +62,31 @@ public struct AIHomeView: View {
         self.canUse = canUse
     }
 
-    private var scopedConversation: UUID? { initialAbout != nil || autoSummarize ? conversation : nil }
+    private enum AskOpen: Equatable {
+        case entry
+        case thread(UUID?)
+    }
+
+    /// Opened about one thing, which is a conversation of its own.
+    private var isScoped: Bool { initialAbout != nil || autoSummarize }
+    private var showsEntry: Bool { !isScoped && open == .entry }
+
+    private var conversationKey: UUID? {
+        if isScoped { return conversation }
+        if case .thread(let id) = open { return id }
+        return nil
+    }
 
     private var visibleMessages: [AIMessage] {
         #if DEBUG
         if let sample = Self.sampleThread { return sample }
         #endif
-        guard let scopedConversation else { return model.messages }
-        return model.messages.filter { $0.conversationID == scopedConversation }
+        return model.messages.filter { $0.conversationID == conversationKey }
     }
 
     /// The answer being written in this conversation.
     private var writing: AIMessage? {
-        guard let partial = model.partial,
-              scopedConversation == nil || partial.conversationID == scopedConversation else { return nil }
+        guard let partial = model.partial, partial.conversationID == conversationKey else { return nil }
         return partial
     }
 
@@ -80,9 +94,9 @@ public struct AIHomeView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 header
-                if model.phase != .idle, model.phase != .loading {
-                    privacyBanner
-                }
+                if showsEntry, model.phase != .idle, model.phase != .loading {
+                    entryPage
+                } else {
                 GeometryReader { geo in
                     ScrollViewReader { proxy in
                         ScrollView {
@@ -98,7 +112,7 @@ public struct AIHomeView: View {
                                         }
                                     } else if visibleMessages.isEmpty {
                                         if model.hasAnyGrant, !offeringAccess {
-                                            readyEmptyState
+                                            suggestionPills
                                         } else {
                                             emptyGrantState
                                         }
@@ -110,7 +124,7 @@ public struct AIHomeView: View {
                                     if model.phase == .thinking {
                                         thinkingCard
                                     }
-                                    if let missing = model.missingGrant(in: scopedConversation) {
+                                    if let missing = model.missingGrant(in: conversationKey) {
                                         missingPermissionCard(for: missing)
                                     }
                                     // The end of the chat. The notice and tools sit under it, so following a
@@ -134,7 +148,7 @@ public struct AIHomeView: View {
                         .defaultScrollAnchor(visibleMessages.isEmpty ? .top : .bottom)
                         .bottomScrollFade()
                         .topScrollFade()
-                        .onChange(of: model.missingGrant(in: scopedConversation)) { _, missing in
+                        .onChange(of: model.missingGrant(in: conversationKey)) { _, missing in
                             // The card with its button comes after the message, so make room for all of it.
                             guard missing != nil else { return }
                             Task {
@@ -145,7 +159,9 @@ public struct AIHomeView: View {
                         .scrollDismissesKeyboard(.interactively)
                         .simultaneousGesture(DragGesture(minimumDistance: Space.s2).onChanged { _ in following?.cancel() })
                         .task(id: model.requestedReview) {
-                            guard scopedConversation == nil, let id = model.requestedReview else { return }
+                            guard !isScoped, let id = model.requestedReview,
+                                  let found = model.messages.first(where: { $0.id == id }) else { return }
+                            open = .thread(found.conversationID)
                             startedAtBottom = true
                             atBottom = false
                             await Task.yield()
@@ -216,8 +232,10 @@ public struct AIHomeView: View {
                     }
                 }
                 composerBar
+                }
             }
             .clearsBottomBar()
+            .hidesModuleBar(!showsEntry)
             .background { Backdrop().ignoresSafeArea() }
             .navigationBarBackButtonHidden(true)
             .sheet(isPresented: $showingAccess) {
@@ -237,8 +255,8 @@ public struct AIHomeView: View {
                 }
             }
             #endif
-            .sheet(isPresented: Binding(get: { reviewingSearch != nil }, set: { if !$0 { reviewingSearch = nil } })) {
-                if let id = reviewingSearch { searchSheet(messageID: id) }
+            .sheet(isPresented: Binding(get: { dictation.problem != nil }, set: { if !$0 { dictation.clearProblem() } })) {
+                dictationProblemSheet
             }
             .onDisappear {
                 dictation.stop()
@@ -255,7 +273,7 @@ public struct AIHomeView: View {
             }
             .onChange(of: model.requestedReminder, initial: true) {
                 // A reply alert lands where everything planned is listed: Tasks' Upcoming.
-                if scopedConversation == nil, let id = model.requestedFollowUp, let showUpcoming = model.onShowUpcoming {
+                if !isScoped, let id = model.requestedFollowUp, let showUpcoming = model.onShowUpcoming {
                     model.highlightedFollowUp = id
                     // Handed over once, so opening Ask later stays in Ask.
                     model.requestedReminder = nil
@@ -269,7 +287,7 @@ public struct AIHomeView: View {
             }
         }
         .halfSheet(initialAbout != nil, selection: $detent)
-        .edgeSwipeBack(onClose)
+        .edgeSwipeBack(showsEntry || isScoped ? onClose : { leaveThread() })
         .task {
             guard canUse() else { return }
             await model.load()
@@ -277,13 +295,46 @@ public struct AIHomeView: View {
             Task { await model.prepare() }
             guard autoSummarize, !didSummarize else { return }
             didSummarize = true
-            await model.summarize(initialAbout, conversationID: scopedConversation)
+            await model.summarize(initialAbout, conversationID: conversationKey)
         }
+        // A reply alert or reminder can arrive while the entry screen is up.
+        .task(id: ReviewKey(message: model.requestedReview, ready: model.phase == .ready)) {
+            guard showsEntry, let id = model.requestedReview,
+                  let found = model.messages.first(where: { $0.id == id }) else { return }
+            openThread(found.conversationID)
+        }
+        .task(id: SuggestionKey(modules: model.grantedReadModules, ready: model.phase == .ready)) {
+            #if DEBUG
+            if let sample = Self.sampleSuggestions {
+                suggested = sample
+                return
+            }
+            #endif
+            guard initialAbout == nil, canUse(), model.phase == .ready else { return }
+            suggested = await model.suggestions()
+        }
+        #if DEBUG
+        .task { applyDebugRoute() }
+        #endif
     }
 
     private var header: some View {
-        ModuleHeader("Ask Totality", backTitle: isSheet ? "Close" : "Home", onBack: onClose) {
-            HeaderButton("Access settings", systemImage: "lock") { showingAccess = true }
+        Group {
+            if showsEntry {
+                ModuleHeader("Ask", backTitle: isSheet ? "Close" : "Home", onBack: onClose) {
+                    HStack(spacing: Space.s2) {
+                        HeaderButton("Activity log", systemImage: "clock") { showingActivity = true }
+                        HeaderButton("Access settings", systemImage: "gearshape") { showingAccess = true }
+                    }
+                }
+            } else {
+                ModuleHeader("Ask", backTitle: isScoped ? (isSheet ? "Close" : "Home") : "Back to Ask",
+                             onBack: isScoped ? onClose : { leaveThread() }) {
+                    if !isScoped {
+                        HeaderButton("New thread", systemImage: "plus") { newThread() }
+                    }
+                }
+            }
         }
         .padding(.horizontal, Space.s4)
         .headerTop()
@@ -293,10 +344,129 @@ public struct AIHomeView: View {
     private var privacyBanner: some View {
         let names = model.orderedGrants.filter(\.read).map(\.name)
         let access = names.isEmpty ? "No read access" : names.count > 3 ? "Can read \(names.count) areas" : "Can read: \(names.joined(separator: ", "))"
-        return GlassChip("\(access) · runs on this device", wraps: true)
+        return GlassChip("\(access) · runs on this device · history stays here", wraps: true)
             .accessibilityLabel(names.isEmpty ? "No read access, runs on this device" : "Can read \(names.joined(separator: ", ")), runs on this device")
             .frame(maxWidth: .infinity)
             .padding(.horizontal, Space.s4)
+    }
+
+    private var entryThreads: [AskThread] {
+        #if DEBUG
+        if let sample = Self.sampleThreads { return sample }
+        #endif
+        return model.threads
+    }
+
+    /// Ready to type, with what was asked before under it.
+    private var entryPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Metric.tileGap) {
+                entryField
+                if model.hasAnyGrant, !offeringAccess {
+                    suggestionPills
+                } else {
+                    emptyGrantState
+                }
+                AskEarlierList(threads: entryThreads, onNew: newThread,
+                               onOpen: { openThread($0.conversation) },
+                               onDelete: { thread in Task { await model.deleteThread(thread.conversation) } })
+                if !model.localModelStatus.isReady {
+                    modelNoticeCard
+                }
+                conversationTools
+                privacyBanner
+            }
+            .padding(Space.s4)
+        }
+        .bottomScrollFade()
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom) {
+            if let deleted = model.deletedThread {
+                UndoBar("Deleted “\(deleted.title)”", until: deleted.until) { Task { await model.undoThreadDelete() } }
+                    .padding(.horizontal, Space.s4)
+                    .padding(.bottom, Space.s2)
+            }
+        }
+    }
+
+    private var entryField: some View {
+        let theme = Theme.current
+        return HStack(spacing: Space.s3) {
+            Image(systemName: "sparkles")
+                .foregroundStyle(theme.textSecondary.color)
+                .accessibilityHidden(true)
+            TextField("Ask Totality", text: $prompt, prompt: placeholder("Ask anything"), axis: .vertical)
+                .font(Typeface.tileRow)
+                .foregroundStyle(theme.textPrimary.color)
+                .focused($isTyping)
+                .submitLabel(.send)
+                .onSubmit { sendPrompt() }
+                // A field that wraps gets a new line from Return instead of a submit.
+                .onChange(of: prompt) { _, words in
+                    guard words.contains("\n") else { return }
+                    prompt = words.replacingOccurrences(of: "\n", with: "")
+                    sendPrompt()
+                }
+            composerButtons
+        }
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s3)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+    }
+
+    @ViewBuilder private var suggestionPills: some View {
+        // Taken away the moment access is, not when the next ones are read.
+        let shown = suggested.filter { suggestion in
+            #if DEBUG
+            if Self.sampleSuggestions != nil { return true }
+            #endif
+            return model.grantedReadModules.contains(suggestion.module)
+        }
+        if !shown.isEmpty {
+            AskFlow {
+                ForEach(shown) { suggestion in
+                    HeaderPill(suggestion.title) { send(suggestion.question) }
+                }
+            }
+        }
+    }
+
+    /// Each conversation opens at its own newest message.
+    private func openThread(_ conversation: UUID?) {
+        startedAtBottom = false
+        atBottom = true
+        open = .thread(conversation)
+    }
+
+    private func newThread() {
+        dictation.stop()
+        openThread(UUID())
+        isTyping = true
+    }
+
+    private func leaveThread() {
+        dictation.stop()
+        isTyping = false
+        open = .entry
+    }
+
+    private var dictationProblemSheet: some View {
+        VStack(spacing: Metric.tileGap) {
+            ModuleHeader("Can’t hear you", backTitle: "Close") { dictation.clearProblem() }
+            EmptyCard(dictation.problem ?? "", systemImage: "mic") {
+                if dictation.needsSettings {
+                    SystemSettingsPill()
+                } else {
+                    HeaderPill("Try again", isProminent: true) {
+                        dictation.clearProblem()
+                        startDictation()
+                    }
+                }
+            }
+        }
+        .padding(Space.s4)
+        .sheetFitsContent()
+        .presentationBackground { Backdrop() }
     }
 
     private var conversationTools: some View {
@@ -311,9 +481,9 @@ public struct AIHomeView: View {
         if initialAbout != nil, detent == .medium {
             HeaderPill("Expand", systemImage: "arrow.up.left.and.arrow.down.right", expands: expands) { detent = .large }
         }
-        if model.canRetryRead(in: scopedConversation) {
+        if model.canRetryRead(in: conversationKey) {
             HeaderPill("Try again", systemImage: "arrow.clockwise", expands: expands) {
-                Task { if canUse() { await model.retryRead(in: scopedConversation) } }
+                Task { if canUse() { await model.retryRead(in: conversationKey) } }
             }
         }
         if !model.laterItems.isEmpty, let showUpcoming = model.onShowUpcoming {
@@ -322,7 +492,11 @@ public struct AIHomeView: View {
                 showUpcoming()
             }
         }
-        HeaderPill("Activity log", systemImage: "clock.arrow.circlepath", expands: expands) { showingActivity = true }
+        // The entry screen has these two in its header.
+        if !showsEntry {
+            HeaderPill("Activity log", systemImage: "clock.arrow.circlepath", expands: expands) { showingActivity = true }
+            HeaderPill("Access settings", systemImage: "lock", expands: expands) { showingAccess = true }
+        }
         HeaderPill("Model and privacy", systemImage: "cpu", expands: expands) { showingModel = true }
     }
 
@@ -332,20 +506,11 @@ public struct AIHomeView: View {
 
     private func aboutChip(_ item: AIAskContext) -> some View {
         let theme = Theme.current
-        return Label {
-            Text(model.grants[item.module]?.name ?? item.module.rawValue.capitalized)
-                .font(Typeface.callout.weight(.semibold))
-                .multilineTextAlignment(.leading)
-        } icon: {
-            Image(systemName: "doc.text")
-                .foregroundStyle(theme.textSecondary.color)
-                .accessibilityHidden(true)
-        }
-        .foregroundStyle(theme.textPrimary.color)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Space.s3)
-        .padding(.vertical, Space.s3)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+        return AskRow(module: item.module, title: model.grants[item.module]?.name ?? item.module.rawValue.capitalized,
+                      detail: "What you were on")
+            .foregroundStyle(theme.textPrimary.color)
+            .padding(Space.s4)
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 
     private func quickPromptsRow(for item: AIAskContext) -> some View {
@@ -355,7 +520,7 @@ public struct AIHomeView: View {
                     HeaderPill(text, systemImage: "sparkles") {
                         Task {
                             guard canUse() else { return }
-                            await model.ask(text, about: item, conversationID: scopedConversation)
+                            await model.ask(text, about: item, conversationID: conversationKey)
                         }
                     }
                 }
@@ -412,12 +577,6 @@ public struct AIHomeView: View {
         }
     }
 
-    private var readyEmptyState: some View {
-        EmptyCard(
-            "No messages yet", systemImage: "bubble.left"
-        )
-    }
-
     @ViewBuilder
     private func messageRow(_ message: AIMessage) -> some View {
         let theme = Theme.current
@@ -446,7 +605,10 @@ public struct AIHomeView: View {
             VStack(alignment: .leading, spacing: Metric.tileGap) {
                 replyCard(message)
                 if let brief = message.brief {
-                    briefCard(brief)
+                    AskDayCard(brief: brief) { module, hit in
+                        guard canUse() else { return }
+                        openSource(module, hit)
+                    }
                 }
                 if let search = message.webSearch {
                     searchCard(messageID: message.id, search: search)
@@ -466,12 +628,27 @@ public struct AIHomeView: View {
     private func replyCard(_ message: AIMessage) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
-            Text(message.text)
-                .font(Typeface.tileRow)
-                .foregroundStyle(theme.textPrimary.color)
-                .lineSpacing(Space.s1)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
+            if let claims = message.claims, !claims.isEmpty {
+                ForEach(Array(claims.enumerated()), id: \.offset) { _, claim in
+                    answerText(claim.text)
+                    if let source = claim.source {
+                        Divider()
+                        AskRow(module: source.module, title: source.title,
+                               detail: model.grants[source.module]?.name ?? source.module.rawValue.capitalized) {
+                            guard canUse() else { return }
+                            openSource(source.module, source.hit)
+                        }
+                    } else {
+                        Text("Ask’s own words, not from a source")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                }
+                // An answer stopped part way says so after its parts.
+                if message.text.hasSuffix(AIModel.stoppedNote) { answerText(AIModel.stoppedNote) }
+            } else {
+                answerText(message.text)
+            }
             if let source = message.sourcesRead.first {
                 let label = message.sourcesRead.count == 1 ? source.label : "Sources read (\(message.sourcesRead.count))"
                 DisclosureGroup {
@@ -508,6 +685,26 @@ public struct AIHomeView: View {
             topLeadingRadius: Radius.card, bottomLeadingRadius: Metric.tileBleed,
             bottomTrailingRadius: Radius.card, topTrailingRadius: Radius.card
         ))
+    }
+
+    private func answerText(_ text: String) -> some View {
+        Text(text)
+            .font(Typeface.tileRow)
+            .foregroundStyle(Theme.current.textPrimary.color)
+            .lineSpacing(Space.s1)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+    }
+
+    /// Opens the thing itself, checked now. Without one, its part of the app.
+    private func openSource(_ module: ModuleID, _ hit: SearchHit?) {
+        if let hit {
+            if model.mayOpenSource(hit) { onOpenActivitySource?(hit) }
+        } else if model.grantedReadModules.contains(module) {
+            onOpenModule?(module)
+        } else {
+            model.notice = "Ask can’t read that anymore, so it wasn’t opened."
+        }
     }
 
     private func proposalCard(messageID: UUID, proposal: AIProposedAction) -> some View {
@@ -876,129 +1073,52 @@ public struct AIHomeView: View {
         }
     }
 
-    /// A web search waiting for the person to review the exact query.
+    /// The exact words, editable, before they leave the iPhone. Nothing is asked of the web until Search.
     private func searchCard(messageID: UUID, search: AIWebSearch) -> some View {
         let theme = Theme.current
+        let words = Binding(get: { searchEdits[messageID] ?? search.query }, set: { searchEdits[messageID] = $0 })
+        let trimmed = words.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let offered = search.status == .pending || search.status == .failed && search.problem?.canRetry == true
         return VStack(alignment: .leading, spacing: Space.s2) {
-            HStack(spacing: Space.s2) {
-                Text("Web search")
-                    .font(Typeface.tileLabel)
-                    .tracking(Typeface.tileLabelTracking)
-                    .textCase(.uppercase)
-                    .foregroundStyle(theme.textSecondary.color)
-                Spacer(minLength: 0)
-                GlassChip(searchBadge(search.status))
-            }
-            Text("“\(search.query)”")
-                .font(Typeface.body)
-                .foregroundStyle(theme.textPrimary.color)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(search.status == .searched ? "Searched the web for" : "Search the web for")
+                .font(Typeface.caption.weight(.semibold))
+                .foregroundStyle(theme.textSecondary.color)
             if search.status == .failed, let problem = search.problem {
                 Label(problem.localizedDescription, systemImage: "exclamationmark.triangle")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            // Trying again shows the words again first.
-            if search.status == .pending || search.problem?.canRetry == true && search.status == .failed {
-                HeaderPill(search.status == .failed ? "Try again" : "Review web search", systemImage: "magnifyingglass",
-                           isProminent: true, expands: true) {
-                    searchQuery = search.query
-                    reviewingSearch = messageID
-                }
-            }
-        }
-        .padding(Space.s4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile))
-    }
-
-    private func searchBadge(_ status: AIWebSearch.Status) -> String {
-        switch status {
-        case .pending: "Needs approval"
-        case .searched: "Searched"
-        case .cancelled: "Cancelled"
-        case .failed: "Didn't run"
-        }
-    }
-
-    /// The disclosure sheet: the exact query, the provider, and what leaves the iPhone.
-    private func searchSheet(messageID: UUID) -> some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            Text("Review web search")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-            VStack(alignment: .leading, spacing: Space.s1) {
-                Text("Search provider")
-                    .font(Typeface.tileLabel)
-                    .tracking(Typeface.tileLabelTracking)
-                    .textCase(.uppercase)
+            if offered {
+                WritingBox("Words sent to web search", text: words, height: Space.s8)
+                Text("Only these words leave your iPhone, to Totality Web Search (SearXNG).")
+                    .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
-                Text("Totality Web Search · SearXNG")
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
-            }
-            Text("Query sent to the provider")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-            WritingBox("Query sent to the provider", text: $searchQuery)
-            Text("This text leaves your iPhone when you approve. Private module content is included only if you add it to the query.")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: Space.s2) {
-                HeaderPill("Approve search", isProminent: true, expands: true) {
-                    let query = searchQuery
-                    reviewingSearch = nil
-                    Task {
-                        guard canUse() else { return }
-                        await model.runWebSearch(messageID: messageID, query: query)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: Space.s2) {
+                    HeaderPill(search.status == .failed ? "Try again" : "Search", isProminent: true, expands: true) {
+                        let query = words.wrappedValue
+                        Task {
+                            guard canUse() else { return }
+                            await model.runWebSearch(messageID: messageID, query: query)
+                        }
+                    }
+                    .disabled(trimmed.isEmpty || words.wrappedValue.count > 300)
+                    if search.status == .pending {
+                        HeaderPill("No", expands: true) { Task { await model.cancelWebSearch(messageID: messageID) } }
+                            .accessibilityLabel("No, don’t search")
                     }
                 }
-                .disabled(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || searchQuery.count > 300)
-                HeaderPill("Cancel", expands: true) {
-                    reviewingSearch = nil
-                    Task { await model.cancelWebSearch(messageID: messageID) }
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(Space.s4)
-        .presentationDetents([.medium])
-        .presentationBackground { Backdrop() }
-    }
-
-    /// The day at a glance. Every row names the module it came from.
-    private func briefCard(_ brief: AIBrief) -> some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            Text(brief.date.formatted(.dateTime.weekday(.wide).month(.wide).day()))
-                .font(Typeface.tileLabel)
-                .tracking(Typeface.tileLabelTracking)
-                .textCase(.uppercase)
-                .foregroundStyle(theme.textSecondary.color)
-            Text("Your daily brief")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-            ForEach(Array(brief.rows.enumerated()), id: \.offset) { _, row in
-                HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
-                    Text(row.time)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .frame(minWidth: Space.s8 * 2, alignment: .leading)
-                    Text("\(row.text) · \(model.grants[row.module]?.name ?? row.module.rawValue.capitalized)")
-                        .font(Typeface.body)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .accessibilityElement(children: .combine)
-            }
-            if let note = brief.note {
-                Text(note)
+            } else {
+                Text("“\(search.query)”")
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
+                if search.status == .cancelled {
+                    HeaderPill("Search the web", systemImage: "magnifyingglass", expands: true) {
+                        Task { await model.offerWebSearch(messageID: messageID) }
+                    }
+                }
             }
         }
         .padding(Space.s4)
@@ -1072,7 +1192,6 @@ public struct AIHomeView: View {
                 .font(Typeface.callout)
                 .foregroundStyle(theme.textSecondary.color)
             Spacer(minLength: 0)
-            HeaderPill("Stop") { model.stopThinking() }
         }
         .itemCard()
     }
@@ -1088,7 +1207,7 @@ public struct AIHomeView: View {
                 .font(Typeface.body)
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
-            if model.canAllowOnce(for: module, in: scopedConversation) {
+            if model.canAllowOnce(for: module, in: conversationKey) {
                 HeaderPill("Allow this once", isProminent: true) { retry(for: module, once: true) }
                     .disabled(grantingRead || model.phase == .thinking)
             }
@@ -1102,7 +1221,7 @@ public struct AIHomeView: View {
         grantingRead = true
         Task {
             defer { grantingRead = false }
-            await model.retryWithAccess(to: module, once: once, conversationID: scopedConversation, canUse: canUse)
+            await model.retryWithAccess(to: module, once: once, conversationID: conversationKey, canUse: canUse)
         }
     }
 
@@ -1198,52 +1317,88 @@ public struct AIHomeView: View {
 
     private var composerBar: some View {
         let theme = Theme.current
-        let canSend = !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.phase != .thinking
         return HStack(spacing: Space.s2) {
-            TextField("Ask Totality", text: $prompt, prompt: placeholder("Ask anything"))
+            TextField("Ask Totality", text: $prompt, prompt: placeholder("Ask"))
                 .font(Typeface.tileRow)
                 .foregroundStyle(theme.textPrimary.color)
                 .raisedField()
                 .focused($isTyping)
                 .onSubmit { sendPrompt() }
-            if dictation.isAvailable {
-                HeaderPill(dictation.isListening ? "Stop dictation" : "Start on-device dictation",
-                           systemImage: dictation.isListening ? "stop.fill" : "mic", isProminent: dictation.isListening,
-                           iconOnly: true) {
-                    if dictation.isListening {
-                        dictation.stop()
-                    } else {
-                        let before = prompt
-                        Task {
-                            await dictation.start { text in
-                                prompt = before.isEmpty ? text : before + " " + text
-                            }
-                        }
-                    }
-                }
-            }
-            HeaderPill("Send", systemImage: "arrow.up", isProminent: true, iconOnly: true, action: sendPrompt)
-                .disabled(!canSend)
-                .opacity(canSend ? 1 : 0.5)
+            composerButtons
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)
         .background(Backdrop())
     }
 
+    /// The mic, Send once there are words, and Stop while listening or answering.
+    @ViewBuilder private var composerButtons: some View {
+        let hasWords = !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if dictation.isListening {
+            HeaderPill("Stop listening", systemImage: "stop.fill", isProminent: true, iconOnly: true) { dictation.stop() }
+        } else if dictation.isAvailable {
+            HeaderPill("Start on-device dictation", systemImage: "mic", iconOnly: true) { startDictation() }
+        }
+        if model.phase == .thinking {
+            HeaderPill("Stop answer", systemImage: "stop.fill", isProminent: true, iconOnly: true) { model.stopThinking() }
+        } else if hasWords || !dictation.isAvailable {
+            HeaderPill("Send", systemImage: "arrow.up", isProminent: true, iconOnly: true, action: sendPrompt)
+                .disabled(!hasWords)
+                .opacity(hasWords ? 1 : 0.5)
+        }
+    }
+
+    private func startDictation() {
+        let before = prompt
+        Task {
+            await dictation.start { text in
+                prompt = before.isEmpty ? text : before + " " + text
+            }
+        }
+    }
+
     private func sendPrompt() {
         let text = prompt
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        // Return while an answer is being written leaves the words in the field.
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, model.phase != .thinking else { return }
         if dictation.isListening { dictation.stop() }
         justSent = true
         prompt = ""
+        send(text)
+    }
+
+    private func send(_ text: String) {
         // The answer and its buttons need the room the keyboard takes.
         isTyping = false
+        if showsEntry { openThread(UUID()) }
+        let conversation = conversationKey
         Task {
             guard canUse() else { return }
-            await model.ask(text, about: initialAbout, conversationID: scopedConversation)
+            await model.ask(text, about: initialAbout, conversationID: conversation)
         }
     }
+
+    #if DEBUG
+    /// Opens the sheet or thread a picture asks for, over made-up data.
+    private func applyDebugRoute() {
+        switch Self.samplePage {
+        case "ask-on", "ask-day", "ask-here", "ask-do", "ask-all", "m-grant": open = .thread(nil)
+        case "dictate": dictation.showDeniedMicrophone()
+        case "askaccess": showingAccess = true
+        default: break
+        }
+    }
+    #endif
+}
+
+private struct ReviewKey: Equatable {
+    let message: UUID?
+    let ready: Bool
+}
+
+private struct SuggestionKey: Equatable {
+    let modules: Set<ModuleID>
+    let ready: Bool
 }
 
 /// Where Ask Totality's conversation scrolls to on open and while messages arrive.
