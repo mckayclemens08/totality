@@ -315,7 +315,8 @@ public struct HomeView: View {
                 // Kept in place, so the sheets it holds stay up.
                 groupBar
                     .frame(height: hidesGroupBar ? 0 : nil)
-                    .clipped()
+                    // Room for the buttons' shadows, which were cut off in a straight line.
+                    .clipShape(Rectangle().inset(by: hidesGroupBar ? 0 : -Space.s6))
                     .opacity(hidesGroupBar ? 0 : 1)
                     .accessibilityHidden(hidesGroupBar)
             } else {

@@ -100,17 +100,7 @@ public struct SavedGroupPillRow: View {
                 .padding(.vertical, Space.s2)
                 .padding(.trailing, Space.s5)
             }
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .black, location: 0),
-                        .init(color: .black, location: 0.90),
-                        .init(color: .clear, location: 1),
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-            )
+            .modifier(PillRowEdge())
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Button(action: onAdd) {
@@ -258,17 +248,7 @@ public struct GroupPillRow: View {
                 .padding(.trailing, Space.s5)
             }
             // Fade the right edge cleanly before + so wide pill rows never cut off abruptly (Closing 39).
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .black, location: 0),
-                        .init(color: .black, location: 0.90),
-                        .init(color: .clear, location: 1),
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-            )
+            .modifier(PillRowEdge())
             .frame(maxWidth: .infinity, alignment: .leading)
 
             // In a group the + is that group's Add; its menu keeps everything below.
@@ -423,5 +403,26 @@ struct GroupMuteButton: View {
             Task { await model.muteGroup(group, muted: !muted) }
         }
         .disabled(model.updatingMutes)
+    }
+}
+
+/// Fades a row of pills out before the buttons at its right, and leaves room for the pills' shadows.
+private struct PillRowEdge: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .scrollClipDisabled()
+            .mask {
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: 0.90),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .padding(.vertical, -Space.s6)
+                .padding(.leading, -Space.s4)
+            }
     }
 }

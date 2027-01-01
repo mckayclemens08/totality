@@ -46,6 +46,8 @@ private struct EdgeSwipeBack: ViewModifier {
                 // Not while the module is moving, when everything in it is smaller and lower.
                 if moduleDrag?.kind == ModuleDrag.Kind.none || headerTop == 0 { headerTop = top }
             }
+            // The blank part of a header counts too, not only its title and buttons.
+            .contentShape(Rectangle())
             .simultaneousGesture(pullDown, including: drag == nil ? .subviews : .all)
         #else
         content

@@ -23,7 +23,7 @@ struct RecentCallsCard: View {
                             .foregroundStyle(theme.textSecondary.color)
                     }
                     .buttonStyle(TextPress())
-                    .accessibilityLabel("See all \(model.calls.count) calls")
+                    .accessibilityLabel(model.calls.count == 1 ? "See all calls" : "See all \(model.calls.count) calls")
                 }
             }
             .padding(.bottom, Space.s1)
